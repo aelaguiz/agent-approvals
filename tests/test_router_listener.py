@@ -638,7 +638,9 @@ def test_overdue_answers_and_exclusions(monkeypatch):
     core.enqueue(queued, "feedback", "next in line")
     queued["outbox"][0]["created"] = store.iso(now - timedelta(seconds=90))
     assert core.overdue([busy, queued], now) == []
-    busy["outbox"][0]["delivered_at"] = store.iso(now - timedelta(seconds=120))   # nothing reached it for two minutes
+    busy["outbox"][0]["delivered_at"] = store.iso(now - timedelta(seconds=120))   # a paced gap: still moving (AP-3162, Nov 29)
+    assert core.overdue([busy, queued], now) == []
+    busy["outbox"][0]["delivered_at"] = store.iso(now - timedelta(seconds=200))   # nothing reached it for over three minutes
     assert [i["ref"] for _, i, _ in core.overdue([busy, queued], now)] == [queued["outbox"][0]["ref"]]
 
 
