@@ -189,7 +189,7 @@ def msg_decision(rec, verdict, where, choice=None, items=None, edited=None, memb
     if verdict == "approved" and choice is not None:
         o = next(o for o in c["options"] if o["name"] == choice)
         return (f'{head(rec)} {name} picked {choice}' + (f' ("{o["title"]}")' if o.get("title") else "") + f' ({where}, {t}). '
-                f'{ack_step(rec, "what you are about to do")} Then do exactly what the card describes for {choice}, nothing else, and {done_step(rec)}')
+                f'{ack_step(rec, "what you are about to do")} Then take the step the card describes for {choice}, nothing else (what comes after it stays yours), and {done_step(rec)}')
     if verdict == "approved" and items is not None:
         names = [cards.item_name(it) for it in c["items"]]
         keep = "; ".join(f"{i} {names[i - 1]}" for i in items)
@@ -197,15 +197,15 @@ def msg_decision(rec, verdict, where, choice=None, items=None, edited=None, memb
         what = f'approved all {len(names)} items' if not left else f'approved {len(items)} of the {len(names)} items'
         where = "Pick which in Slack" if where.startswith("picked") else where
         return (f'{head(rec)} {name} {what} ({where}, {t}). Do these: {keep}.' + (f' Leave out: {"; ".join(left)}.' if left else '')
-                + f' {ack_step(rec, "what you are about to do")} Then do exactly what the card describes for those items only, and {done_step(rec)}')
+                + f' {ack_step(rec, "what you are about to do")} Then take the steps the card describes for those items only (what comes after them stays yours), and {done_step(rec)}')
     if verdict == "approved" and edited is not None:
         edited_words = f"{member}'s edited words" if member else "his own edited words"
         return (f'{head(rec)} {name} approved it with {edited_words} ({where}, {t}). Use exactly these words, not the card\'s; '
                 f'here they are as a JSON string: {json.dumps(edited, ensure_ascii=False)}. {ack_step(rec, "what you are about to do")} '
-                f'Then do what the card describes with those words, and {done_step(rec)}')
+                f'Then take the step the card describes, with those words (what comes after it stays yours), and {done_step(rec)}')
     if verdict == "approved":
         return (f'{head(rec)} {name} approved it ({where}, {t}). {ack_step(rec, "what you are about to do")} '
-                f'Then do exactly what the card describes, and {done_step(rec)}')
+                f'Then take the step as the card describes it, nothing more (what comes after it stays yours), and {done_step(rec)}')
     if verdict == "declined":
         return (f'{head(rec)} {name} declined it ({where}, {t}). {ack_step(rec, "that you are dropping it")} '
                 "Then drop this proposal and don't send it again. If what it was for still matters, the next proposal is a "
@@ -255,7 +255,7 @@ def msg_part(rec, j, a):
     name = answerer(rec, a)
     if a["verdict"] == "approved":
         return (f'{top} {name} approved this part ({where}, {t}). {scope} {ack_step(rec, "what you are about to do")} '
-                f'Then do exactly what part {j} describes, nothing more; post its progress with `approvals status {rid} "<what happened>" --part {j}`, '
+                f'Then take the step part {j} describes, nothing more (what comes after it stays yours); post its progress with `approvals status {rid} "<what happened>" --part {j}`, '
                 f'and run `approvals done {rid} "<what you did and how you checked it>"` once every approved part is real.')
     if a["verdict"] == "chose":
         return (f'{top} {name} chose "{a["choice"]}" for this part ({where}, {t}). {scope} {ack_step(rec, "what you are about to do")} '
@@ -274,7 +274,7 @@ def msg_all(rec, js, member=None):
     listed = "; ".join(f'part {j} "{c["parts"][j - 1]["title"]}"' for j in js)
     rest = _others(rec, set(js))
     return (f'{head(rec)} {member or who(rec)} approved {len(js)} parts at once (Approve all in Slack, {t}): {listed}. Any other parts: {rest}. '
-            f'{ack_step(rec, "what you are about to do")} Then do exactly what each of those parts describes, nothing more; post progress with '
+            f'{ack_step(rec, "what you are about to do")} Then take the steps those parts describe, nothing more (what comes after them stays yours); post progress with '
             f'`approvals status {rec["id"]} "<what happened>" --part <n>`, and run `approvals done {rec["id"]} "<what you did>"` once every approved part is real.')
 
 
@@ -872,18 +872,19 @@ def msg_auto(rec, by, why):
     c = card(rec)
     n = len(rec["versions"])
     choice = (rec.get("decision") or {}).get("choice")
-    took, do = "", "do exactly what the card describes"
+    took, do = "", "take the step as the card describes it, nothing more (what comes after it stays yours)"
     if choice is not None:
         o = next(o for o in c["options"] if o["name"] == choice)
         took = f' It took the pick the card names, {choice}' + (f' ("{o["title"]}")' if o.get("title") else "") + "."
-        do = f"do exactly what the card describes for {choice}, nothing else"
+        do = f"take the step the card describes for {choice}, nothing else (what comes after it stays yours)"
     answers = rec.get("answers") or {}
     rows = [(j, a["choice"]) for j, p in enumerate(c.get("parts") or [], 1)
             for a in [answers.get(cards.part_id(p, j)) or {}]
             if a.get("where") == "deputy" and a.get("version") == n and a.get("verdict") == "chose"]
     if rows:
         took = " " + " ".join(f'On part {j} it took the pick the card names, "{ch}".' for j, ch in rows)
-        do = "do exactly what the card describes, with " + ("that pick" if len(rows) == 1 else "those picks")
+        do = ("take the step the card describes, with " + ("that pick" if len(rows) == 1 else "those picks")
+              + " (what comes after it stays yours)")
     return (f'{head(rec)} approved for {who(rec)} by his deputy, {by} (auto-approval, {cards.when(store.now())}). '
             f'Why: "{one_line(why)}". Act on it as on his yes, for exactly what the card describes; he has not seen it, '
             f"so to him it is 'your deputy approved it', never 'you approved'.{took} "
