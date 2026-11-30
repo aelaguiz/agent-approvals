@@ -230,7 +230,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, {"count": store.local_inbox_count(q["session"][0])})
             if parts == ["records"]:
                 if method == "GET":
-                    recs = store.local_all()
+                    # Read-only, so it takes the copy readers share rather than queueing behind a slow look: a
+                    # machine's follow() timed out here at 30 s and Amir's answer on AP-2917 waited (November 30).
+                    recs = store.local_all(shared=True)
                     if q.get("waiting"):
                         recs = [r for r in recs if store.waiting(r)]
                     return self._send(200, {"records": recs})
