@@ -1265,21 +1265,37 @@ def set_pos(rec):
 
 
 def frame_line(rec, card):
-    """What the card belongs to, where it sits in its set, and who sent it. Part of is set in place on the record
-    (`approvals status --part-of`), else the card's own, followed by the id of the pod dashboard's thing the card
-    decides (`about`). A card from a Process V2's stop names the process, the stop's place and the action in place of
-    Part of, as the record reads them (store.Record.came_from). A card from before the frame line, never given one,
-    has none."""
+    """A stop the card came from, what it decides and serves, or an older card's Part of line."""
     pos = set_pos(rec)
     about = card.get("about")
     came = rec.get("from")
-    if not came and not has_frame(rec, card) and not pos and not about:
+    decides = rec.get("decides")
+    if not came and not decides and not has_frame(rec, card) and not pos and not about:
         return None
     name = part_of(rec, card)
     if came:
         head = [f"From {esc(came['process']['title'])} {esc(came['process']['id'])} · Stop {came['stop']['place']}"
                 f" · {esc(came['action']['on'])}"]
-    elif about:   # the record's thing his answer lands on, by the id the pod dashboard shows it under
+    elif decides:
+        upkeep = {"pay": "pay", "tax": "a tax", "filing": "a filing", "bill": "a bill",
+                  "contract": "a contract", "account": "an account"}
+        if decides.get("upkeep"):
+            head = [f"Decides the company's upkeep · {upkeep[decides['upkeep']]}"]
+        else:
+            subject_id = esc(decides["id"])
+            head = [f"Decides *{esc(decides['title'])}* ({subject_id})"]
+            line = decides["line"]
+            if line["missing"]:
+                head.append(f"nothing says what {subject_id} is for")
+            elif line["ask"]:
+                ask = line["ask"]
+                head.append(f"for Amir's ask “{esc(ask['words'])}” ({esc(ask['id'])})")
+            elif line["upkeep"]:
+                head.append(f"for the company's upkeep · {upkeep[line['upkeep']]}")
+            elif line["steps"]:
+                top = line["steps"][0]
+                head.append(f"for *{esc(top['title'])}* ({esc(top['id'])})")
+    elif about:
         head = [f"Part of: {esc(name)} · {esc(about)}" if name else f"Part of: {esc(about)}"]
     else:
         head = [f"Part of: {esc(name)}"] if name else [] if pos else ["Stands alone"]

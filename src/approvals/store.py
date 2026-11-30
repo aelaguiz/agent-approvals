@@ -677,12 +677,11 @@ class Record:
 
     @staticmethod
     def came_from(body):
-        """The card the record answered with, carrying the Process V2 stop and action it came from under "from" when
-        it names one (the record computes it from the card's stop and action; the frame line names it). It is never
-        written back: put sends the card without it."""
+        """Carry the record's frame-line facts for display. Put sends the card without them."""
         rec = body["record"]
-        if body.get("from"):
-            rec["from"] = body["from"]
+        for key in ("from", "decides"):
+            if body.get(key):
+                rec[key] = body[key]
         return rec
 
     @staticmethod
@@ -710,7 +709,7 @@ class Record:
     def put(self, rec, rev=None, media=None):
         """The new revision, or None when the card changed since rev. Without rev, written over what is there."""
         self.keep_views(rec)
-        doc = {k: v for k, v in rec.items() if k != "from"}
+        doc = {k: v for k, v in rec.items() if k not in ("from", "decides")}
         while True:
             at = rev if rev is not None else self.read(rec["id"])[1]
             code, body = self.call("PUT", f"/api/cards/{rec['id']}", {"record": doc, "rev": at, "media": media or []})

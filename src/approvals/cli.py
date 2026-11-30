@@ -51,12 +51,6 @@ def _suggest_names(name, rid=None, **where):
         print(f'To move this card: approvals status {rid} --part-of "<name>"', file=sys.stderr)
 
 
-# A card that names no thing it decides still goes up; its answer then shows only on the card, so the asker is asked
-# here, and again by the pod dashboard (pd mine) until it names one.
-_ABOUT_ASKED = ("{id} names no thing it decides (\"about\"), so the approver's answer on it will show on no feature, "
-                "test or process in the pod dashboard. Name the narrowest thing its yes decides, your pod when nothing "
-                "narrower fits: pd tie <id> {id} (pd search <its name> finds the id). pd mine asks until you do.")
-
 # A card that sends our words to someone outside the company moves that person's last word and turn in the pod
 # dashboard's record when it is done (approvals done), for each person it names: its "about", a person tied to it, or a
 # person whose route is one of its recipients' handles exactly (never one under "other", which matches no route).
@@ -413,8 +407,6 @@ def cmd_submit(a):
             print(f"{posted[-1]['id']} named none or not all of its type's open corrections in corrections_seen.",
                   file=sys.stderr)
             _print_corrections(card["type"], unnamed[i - 1], sys.stderr)
-        if not card.get("about"):
-            print(_ABOUT_ASKED.format(id=posted[-1]["id"]), file=sys.stderr)
         if card.get("type") in ("email", "reply") and not str(card.get("about") or "").startswith("PER-"):
             print(_PERSON_ASKED.format(id=posted[-1]["id"], to=cards.recipients_line(card)), file=sys.stderr)
     for rec in posted:
@@ -459,7 +451,10 @@ def _submit_one(card, a, set_pos, thread=None):
         rec["thread"] = thread
     if set_pos:
         rec["set"] = set_pos
-    rec = store.create(rec, media)
+    try:
+        rec = store.create(rec, media)
+    except store.Refused as refused:
+        _die(str(refused))
     try:
         ts = slackapi.post(cards.card_blocks(rec, 1, "open"), cards.card_text(rec, 1), **config.channel_args(rec))
     except Exception:
