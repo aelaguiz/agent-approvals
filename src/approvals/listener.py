@@ -149,7 +149,7 @@ class Listener:
                 store.ACTOR.reset(acting)
             client.send_socket_mode_response(SocketModeResponse(envelope_id=req.envelope_id, payload=answer))
             if follow_up:
-                threading.Thread(target=follow_up, daemon=True).start()
+                self.later(follow_up)
             return
         client.send_socket_mode_response(SocketModeResponse(envelope_id=req.envelope_id))
         if req.type == "events_api":
@@ -207,9 +207,10 @@ class Listener:
             n = int(n)
         except ValueError:
             return None   # a link button: Slack opens it
-        thread_ts = ((payload.get("container") or {}).get("thread_ts")
-                     or (payload.get("message") or {}).get("thread_ts"))
-        channel_id = (payload.get("channel") or {}).get("id") or (payload.get("container") or {}).get("channel_id")
+        container, message = payload.get("container") or {}, payload.get("message") or {}
+        thread_ts = container.get("thread_ts") or message.get("thread_ts")
+        message_ts = container.get("message_ts") or message.get("ts")
+        channel_id = (payload.get("channel") or {}).get("id") or container.get("channel_id")
         trigger = payload.get("trigger_id")
         rec = None if rid == "deputy" else store.load(rid)
         target = config.target() if rec is None else config.card_target(rec)
@@ -227,11 +228,64 @@ class Listener:
         if refused:
             return lambda: slackapi.ephemeral(user, refused, thread_ts, channel_id=channel_id)
         if what in ("change", "edit", "items") or what.endswith(":change"):
-            return lambda: self.open_view(rid, n, what, trigger, user, thread_ts, channel_id)
+            return lambda: self.open_view(rid, n, what, trigger, user, thread_ts, channel_id, message_ts)
         r, follow_up = self.press(rec, n, what, user)
         if r != "ok":
             return lambda: slackapi.ephemeral(user, self.REFUSED.get(r, r), thread_ts, channel_id=channel_id)
-        return follow_up
+        return self.slack_decision_follow_up(rec, what, user, follow_up, channel_id, thread_ts or message_ts)
+
+    def slack_decision_follow_up(self, rec, what, user, follow_up, channel_id=None, thread_ts=None):
+        action, _, rest = what.partition(":")
+        row_decision = (action.startswith("p") and action[1:].isdigit()
+                        and rest.partition(":")[0] in ("approve", "decline", "pick"))
+        if action not in ("approve", "decline", "pick", "all", "edit", "items") and not row_decision:
+            return follow_up
+
+        def after():
+            try:
+                if follow_up:
+                    follow_up()
+            finally:
+                self.remind_open(rec, user, channel_id, thread_ts)
+        return after
+
+    def remind_open(self, rec, user, channel_id=None, thread_ts=None):
+        """Privately show a teammate the other Slack cards still waiting on them, oldest assignment first."""
+        rid = rec["id"]
+        try:
+            if not any(p["user"] == user and p.get("remind_open") is True for p in config.settings()["team"].values()):
+                return
+            waiting = []
+            for other in store.all_records(shared=True):
+                if other["id"] == rid or other["status"] not in ("pending", "question"):
+                    continue
+                send = cards.also_on(other, len(other["versions"]))
+                if not send or send["user"] != user or send.get("returned_at") or send.get("handed_back_at"):
+                    continue
+                at = send["handed"]["at"] if send.get("handed") else send.get("sent_at")
+                if at:
+                    waiting.append((store.parse(at), other, send))
+            if not waiting:
+                return
+
+            now = store.now()
+            lines = ["Other cards waiting on you"]
+            for at, other, send in sorted(waiting, key=lambda entry: entry[0]):
+                if send.get("channel") and send.get("ts"):
+                    link = slackapi.permalink(send["ts"], channel_id=send["channel"])
+                else:
+                    link = slackapi.permalink(other["thread_ts"], channel_id=config.card_target(other)["channel"])
+                hours, minutes = divmod(max(0, int((now - at).total_seconds() // 60)), 60)
+                days, hours = divmod(hours, 24)
+                age = f"{days}d {hours}h" if days else f"{hours}h {minutes}m" if hours else f"{minutes}m"
+                title = cards.esc(core.one_line(other["title"]))
+                lines.append(f"• <{link}|{other['id']}> {title} · {age}")
+
+            if not channel_id or not thread_ts:
+                channel_id, thread_ts = config.card_target(rec)["channel"], rec.get("thread_ts")
+            slackapi.ephemeral(user, "\n".join(lines), thread_ts, channel_id=channel_id)
+        except Exception as e:
+            log.warning("reminder for %s after %s failed: %s", user, rid, e)
 
     def press(self, rec, n, what, user, words=None, until=None):
         """A press of one of the card's buttons, saved, as (result, what follows it): the card and the list redrawn,
@@ -295,7 +349,7 @@ class Listener:
         except Exception as e:
             log.warning("the list's refresh after a press failed, the sweep will retry: %s", e)
 
-    def open_view(self, rid, n, what, trigger, user, thread_ts, channel_id=None):
+    def open_view(self, rid, n, what, trigger, user, thread_ts, channel_id=None, message_ts=None):
         """Open the pop-up a button asks for, unless the card moved on since it was drawn."""
         rec = store.load(rid)
         if what != "see" and not what.startswith(("read:", "pic:")):
@@ -322,6 +376,8 @@ class Listener:
             view = cards.items_view(rec, n)
         else:
             view = cards.change_view(rec, n, int(what[1:].split(":")[0]) if what.startswith("p") else None)
+        if what in ("edit", "items") and channel_id and (thread_ts or message_ts):
+            view["private_metadata"] += f"|{channel_id}|{thread_ts or message_ts}"
         slackapi.views_open(trigger, view)
 
     def recount_items(self, payload):
@@ -332,7 +388,9 @@ class Listener:
         if self.answer_refusal(rec, int(n), "items", payload["user"]["id"]):
             return
         ticked = self._ticked(view)
-        slackapi.views_update(view["id"], cards.items_view(rec, int(n), ticked), view.get("hash"))
+        counted = cards.items_view(rec, int(n), ticked)
+        counted["private_metadata"] = view["private_metadata"]
+        slackapi.views_update(view["id"], counted, view.get("hash"))
 
     @staticmethod
     def _ticked(view):
@@ -346,7 +404,7 @@ class Listener:
         view = payload.get("view") or {}
         if view.get("callback_id") != "approvals":
             return None, None
-        rid, n, what = view["private_metadata"].split("|", 2)
+        rid, n, what, *origin = view["private_metadata"].split("|", 4)
         n = int(n)
         values = (view.get("state") or {}).get("values") or {}
         if what == "see" or what.startswith(("read:", "pic:")):
@@ -368,7 +426,7 @@ class Listener:
         r, follow_up = self.submit(rec, n, what, words, user, "view:" + view.get("id", ""), ticked)
         if r != "ok":
             return {"response_action": "errors", "errors": {first: self.REFUSED.get(r, r)}}, None
-        return None, follow_up
+        return None, self.slack_decision_follow_up(rec, what, user, follow_up, *origin)
 
     def submit(self, rec, n, what, words, user, key, ticked=None):
         """A pop-up's answer saved, as (result, what follows it): the items he ticked, his own words, or his change,
@@ -978,6 +1036,10 @@ class Listener:
             store.ACTOR.reset(acting)
         log.info("answer %s on %s v%s by %s %s -> %s", a["id"], rid, n, via, what, r)
         if r == "ok":
+            if via == "slack":
+                detail = a.get("detail") or {}
+                follow_up = self.slack_decision_follow_up(rec, what, user, follow_up,
+                                                         detail.get("channel"), detail.get("thread_ts"))
             if follow_up:
                 self.later(follow_up)
             return None

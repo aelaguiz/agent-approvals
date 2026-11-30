@@ -10,8 +10,8 @@ import pytest
 
 from approvals import cli, config, core, digest, listener, slackapi, store
 from test_deputy import DEPUTY, to
-from test_kinds import submit_payload
-from test_team import NOW, RID, USER, card, click, latest, slack, team
+from test_kinds import press_payload, run, submit_payload
+from test_team import DM, NOW, RID, USER, card, click, latest, slack, team
 
 
 APPROVER = "UAPPROVER"
@@ -159,6 +159,99 @@ def test_an_answer_from_the_record_saves_and_redraws_what_the_slack_press_does(t
     # Every event the carrying write added names the answer, so the record marked it carried out, once.
     assert {e.get("answer") for e in from_record["events"] if e.get("actor") == APPROVER} == {1}
     assert fake.rows[0]["carried"] and fake.answers() == []
+
+
+def test_open_card_reminder_uses_current_assignments_oldest_first(team, slack, monkeypatch):
+    team["team"]["riley"]["remind_open"] = True
+    config.CONFIG.write_text(json.dumps(team))
+
+    def stamp(minutes):
+        return store.iso(NOW - timedelta(minutes=minutes))
+
+    def add(num, minutes, *, status="pending", version=1, title="Review the card", **send):
+        rec = card(f"AP-{num:04d}", status=status, title=title)
+        rec["also"] = [{"version": 1, "user": USER, "sent_at": stamp(minutes), **send}]
+        if version == 2:
+            rec["versions"].append(dict(rec["versions"][0], n=2))
+        store.save(rec)
+        return rec
+
+    answered = add(1, 600)
+    add(2, 95, channel=DM, ts="2.2", at=stamp(3000), title="A & B\n<new>")
+    add(3, 0, sent_at=None, handed={"at": stamp(1620)}, status="question", title="Send the draft")
+    add(4, 15, channel=DM, ts="4.2", handed={"at": stamp(120)}, title="Review the screen")
+    add(5, 600, user="UTEAM2")
+    add(6, 600, version=2)
+    add(7, 600, closed_at=stamp(5))
+    add(8, 600, returned_at=stamp(5), handed={"at": stamp(600)})
+    add(9, 600, handed_back_at=stamp(5))
+    add(10, 600, status="approved")
+    add(11, 0, sent_at=None, at=stamp(600))
+
+    posts = []
+    monkeypatch.setattr(slackapi, "permalink", lambda ts, channel_id: f"https://slack.test/{channel_id}/{ts}")
+    monkeypatch.setattr(slackapi, "ephemeral", lambda user, text, ts, channel_id: posts.append((user, text, ts, channel_id)))
+    listener.Listener().remind_open(answered, USER, DM, "1.3")
+    [(user, text, ts, channel)] = posts
+    assert (user, ts, channel) == (USER, "1.3", DM)
+    assert text.splitlines()[1:] == [
+        "• <https://slack.test/CTEST/3.1|AP-0003> Send the draft · 1d 3h",
+        "• <https://slack.test/DTEAM1/4.2|AP-0004> Review the screen · 2h 0m",
+        "• <https://slack.test/DTEAM1/2.2|AP-0002> A &amp; B / &lt;new&gt; · 1h 35m",
+    ]
+
+
+@pytest.mark.parametrize("route,opt_in", [("approve", True), ("approve", False), ("items", True), ("record", True)])
+def test_slack_decision_reminder_uses_the_decision_thread_after_the_redraw(team, slack, monkeypatch, route, opt_in):
+    if opt_in:
+        team["team"]["riley"]["remind_open"] = True
+    config.CONFIG.write_text(json.dumps(team))
+    if route == "record":
+        fake = FakeRecord()
+        monkeypatch.setattr(store, "record", lambda: fake)
+        config.forget_lists()
+
+    rec = card(kind="batch" if route == "items" else None)
+    send = {"version": 1, "user": USER, "name": "Riley", "sent_at": store.iso(), "channel": DM, "ts": "1.8"}
+    rec["also"] = [send]
+    store.save(rec)
+    waiting = card("AP-0002")
+    waiting["also"] = [dict(send, ts="2.8")]
+    store.save(waiting)
+
+    L = listener.Listener()
+    events = []
+    L.try_refresh = lambda rid: events.append("redraw")
+    monkeypatch.setattr(slackapi, "permalink", lambda ts, channel_id: "https://slack.test/waiting")
+    monkeypatch.setattr(slackapi, "ephemeral", lambda user, text, ts, channel_id: events.append((user, ts, channel_id)))
+
+    if route == "record":
+        scheduled = []
+        L.later = scheduled.append
+        expected_ts = "1.5"
+        assert carried(L, fake, "approve", by=USER, via="slack",
+                       detail={"channel": DM, "thread_ts": expected_ts}) is None
+        [follow_up] = scheduled
+    elif route == "items":
+        expected_ts = "1.7"
+        payload = press_payload(f"{RID}|1|items", user=USER)
+        payload.update(channel={"id": DM}, container={"thread_ts": expected_ts, "message_ts": "1.8"})
+        run(L.handle_click(payload))
+        state = {"items0": {"items": {"selected_options": [{"value": "1"}]}}}
+        submission = submit_payload(slack.views[-1]["private_metadata"], state, user=USER)
+        run(L.handle_click(dict(submission, actions=[{"action_id": "items"}])))
+        submission["view"]["private_metadata"] = slack.views[-1]["private_metadata"]
+        response, follow_up = L.handle_submission(submission)
+        assert response is None
+    else:
+        expected_ts = "1.8"
+        payload = press_payload(f"{RID}|1|approve", user=USER)
+        payload["container"] = {"channel_id": DM, "message_ts": expected_ts}
+        follow_up = L.handle_click(payload)
+
+    assert store.load(RID)["status"] == "approved" and not events
+    follow_up()
+    assert events == ["redraw"] + ([(USER, expected_ts, DM)] if opt_in else [])
 
 
 def test_the_asker_hears_the_pod_dashboard_named_where_he_answered_there(hub, record):
@@ -393,7 +486,8 @@ def test_the_summary_shows_the_switch_when_the_record_says_auto_approval_changed
 
 def test_who_may_answer_and_each_teammates_hours_come_from_the_record(record, monkeypatch):
     s = config.file_settings()
-    s["team"]["riley"]["quiet"] = ["18:00", "05:00"]   # this machine's own hours for the same person count for nothing
+    s["team"]["justin"] = {"user": USER, "quiet": ["18:00", "05:00"], "remind_open": True}
+    s["team"]["joey"] = {"user": "UFORMER", "remind_open": True}
     config.CONFIG.write_text(json.dumps(s))
     hours = {"name": "Justin", "days": [1, 2, 3, 4, 5], "from": "09:00:00", "to": "18:00:00", "zone": "America/Chicago",
              "list_at": "12:00:00", "local_now": "2026-01-12T06:00:00-06:00", "inside": False}
@@ -407,7 +501,7 @@ def test_who_may_answer_and_each_teammates_hours_come_from_the_record(record, mo
     assert list(held["team"]) == ["justin", "joey"]
     assert held["team"]["justin"] == {"user": USER, "name": "Justin", "work": ["09:00:00", "18:00:00"],
                                       "quiet": ["18:00:00", "09:00:00"], "days": [1, 2, 3, 4, 5],
-                                      "zone": "America/Chicago"}
+                                      "zone": "America/Chicago", "remind_open": True}
     assert held["team"]["joey"] == {"user": "UTEAM2", "name": "Joey"}
 
 

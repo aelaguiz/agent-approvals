@@ -142,6 +142,10 @@ def lists():
             if record:
                 held = record.who()
                 held["team"] = {k: record_hours(p) for k, p in held["team"].items()}
+                for name, local in (file_settings().get("team") or {}).items():
+                    person = held["team"].get(name)
+                    if person and local.get("user") == person["user"] and "remind_open" in local:
+                        person["remind_open"] = local["remind_open"]
             else:
                 held = hub.Client().who()
             _lists[key] = (time.monotonic(), held)

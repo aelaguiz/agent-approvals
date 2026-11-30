@@ -219,6 +219,8 @@ A revision carries an unreturned hand-off to the same person with fresh delivery
 
 Once the current send is delivered on an open card, a hand-off or a teammate's response makes the DM thread part of the conversation. The listener quotes the approver's typed replies and pop-up words in that thread, and `answer`, `ack` and `ask` use the same text, blocks and sender in both threads.
 
+After a Slack decision is saved, the listener's follow-up checks `team.<name>.remind_open` for the person who decided. It lists the other pending or question cards currently sent or handed to them on the newest version. It uses the hand-off or sent time to order the cards and show how long each has waited. It posts the list as a private Slack reply where the person decided and logs reminder failures.
+
 ## Acknowledgements
 
 📨 means one thing: the service saw its message in the agent's transcript. That proves delivery, not understanding.
