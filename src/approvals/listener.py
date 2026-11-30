@@ -1007,13 +1007,19 @@ class Listener:
         address in the record with his reply."""
         rid = rec["id"]
         name = core.answerer(rec, {"by": user, "version": len(rec["versions"])})
+        images = [p for p in pictures if not cards.is_video(p)]
+        videos = [p for p in pictures if cards.is_video(p)]
         text = f"💬 {cards.esc(name)} replied on the card:" + (f"\n{cards.quoted(words)}" if words else "")
+        if videos:
+            public_url = (config.settings().get("public_record_url") or store.record().url).rstrip("/")
+            label = f"Watch {len(videos)} videos on the card" if len(videos) > 1 else "Watch video on the card"
+            text += f"\n▶️ <{public_url}/#/thing/{rid}|{label}>"
         ts = store.comment_post(answer_id)
         if ts is None:
             try:
-                if pictures:
+                if images:
                     files = [slackapi.upload_private_picture(store.record().picture(picture), picture, f"Picture {n}")
-                             for n, picture in enumerate(pictures, 1)]
+                             for n, picture in enumerate(images, 1)]
                     blocks = [cards.md(part) for part in sections(text)] + [
                         cards.picture(file, f"Picture {n}") for n, file in enumerate(files, 1)]
                     ts = slackapi.post(blocks, text, thread_ts=rec["thread_ts"], **config.channel_args(rec))

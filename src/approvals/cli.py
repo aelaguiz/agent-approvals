@@ -199,7 +199,7 @@ def _prepare_media(card, version):
     if card.get("video"):
         version["video_url"] = slackapi.share_video(card["video"], card["title"], card.get("video_note") or "A video waiting for approval.")
     videos = {}
-    for key, path in cards.gallery_videos(card):
+    for key, path in cards.gallery_videos(card) + cards.part_videos(card) + cards.option_videos(card):
         url = slackapi.share_video(path, card["title"], "A clip waiting for approval.")
         if url:
             videos[key] = url
@@ -227,10 +227,12 @@ def _picture_files(card, maps):
 
 
 def _media(card, n, image):
-    """Send version n's pictures and videos from this machine to where the cards are kept, as Slack shows them, so
-    the write that puts up the version carries them (store.send_media). image: the picture as uploaded."""
-    files = ([("image", image)] if image else []) + ([("video", card["video"])] if card.get("video") else [])
-    files += cards.gallery_videos(card)
+    """Send version n's pictures and videos from this machine to where the cards are kept, so the write that puts up
+    the version carries them (store.send_media). image: the picture as uploaded; skipped here when card.video is set
+    because the dashboard generates its own poster and plays the video inline."""
+    files = [("video", card["video"])] if card.get("video") else ([("image", image)] if image else [])
+    for key, path in cards.gallery_videos(card) + cards.part_videos(card) + cards.option_videos(card):
+        files.append((f"{key}:video", path))
     with ExitStack() as maps:
         files += [(key, path) for key, path in _picture_files(card, maps) if not key.endswith(":card")]
         return store.send_media(n, files)
@@ -270,7 +272,8 @@ def _video_in_thread(rid, n):
     v = rec["versions"][n - 1]
     card = v["card"]
     todo = [("video", card["video"])] if card.get("video") and not v.get("video_url") else []
-    todo += [(k, path) for k, path in cards.gallery_videos(card) if not (v.get("videos") or {}).get(k)]
+    all_vids = cards.gallery_videos(card) + cards.part_videos(card) + cards.option_videos(card)
+    todo += [(k, path) for k, path in all_vids if not (v.get("videos") or {}).get(k)]
     if not todo:
         return
     links = {k: slackapi.upload_to_thread(path, rec["thread_ts"], card["title"], "The video, to play here.", **config.channel_args(rec)) for k, path in todo}

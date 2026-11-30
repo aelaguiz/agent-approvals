@@ -13,6 +13,17 @@ def lines(v, pad="  "):
     if isinstance(v, list): return "\n".join(pad + "- " + str(x) for x in v)
     return str(v)
 
+def _media_note(item):
+    has_img, has_vid = bool(item.get("image")), bool(item.get("video"))
+    if has_img and has_vid:
+        return " (with picture and video)"
+    if has_vid:
+        return " (with video)"
+    if has_img:
+        return " (with picture)"
+    return ""
+
+
 def card_text(c):
     L = [f"[{c.get('type', '')} card]", f"TITLE: {c.get('title')}"]
     if c.get("part_of"): L.append(f"PART OF: {c['part_of']}")
@@ -32,9 +43,10 @@ def card_text(c):
         for r in t.get("rows", []): L.append("  " + " | ".join(str(x) for x in r))
     for o in c.get("options") or []:
         L.append(f"CHOICE BUTTON: {o.get('name')}" + (" (the writer's pick)" if o.get("name") == c.get("pick") else "")
+                 + _media_note(o)
                  + (f"\n  (line above the buttons: {o['title']})" if o.get("title") else ""))
     for j, p in enumerate(c.get("parts") or [], 1):
-        L.append(f"ROW {j}: {p.get('title')}" + (f" ({p['note']})" if p.get("note") else ""))
+        L.append(f"ROW {j}: {p.get('title')}" + (f" ({p['note']})" if p.get("note") else "") + _media_note(p))
         for q in p.get("quotes") or []:
             L.append(f"    SHOWN WORD FOR WORD ({q.get('label') or q.get('who') or ''}):\n{q.get('text')}" + (f"\n      (note: {q['note']})" if q.get("note") else ""))
         for f in p.get("facts") or []: L.append(f"    {f[0]}: {lines(f[1], '      ')}" if isinstance(f, (list, tuple)) and len(f) >= 2 else "    " + str(f))
@@ -72,7 +84,10 @@ def card_text(c):
                         L.append(f"    Then ({entry.get(side, journey.PATH_NAMES[side])}): {tap[side]}")
                 else:
                     L.append(f"    Then: {tap}")
-    for g in c.get("gallery") or []: L.append(f"PICTURE: {g.get('label') or g.get('caption') or ''}")
+    for g in c.get("gallery") or []:
+        label = g.get("label") or g.get("caption") or ""
+        kind = "PICTURE + VIDEO" if g.get("image") and g.get("video") else "VIDEO" if g.get("video") else "PICTURE"
+        L.append(f"{kind}: {label}")
     if c.get("image"): L.append("PICTURE (one image)")
     if c.get("video"): L.append("VIDEO (plays on the card)")
     if c.get("if_no_answer"): L.append(f"IF NO ANSWER: {c['if_no_answer']}")

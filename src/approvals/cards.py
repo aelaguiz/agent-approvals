@@ -124,6 +124,8 @@ GALLERY_MAX, PARTS_MAX, OPTIONS_MAX, ITEMS_MAX, LINKS_MAX, SET_MAX = 10, 10, 10,
 LABEL_MAX, NOTE_MAX, BUTTON_MAX, EDIT_MAX, BLOCKS_MAX, WHY_MAX = 150, 200, 75, 3000, 50, 400
 ACTIONS_MAX = 25
 SHAPES = ("parts", "options", "items")
+IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".gif", ".webp"}
+VIDEO_EXTS = {".mp4", ".mov"}
 
 
 # ---------- the parts of a card ----------
@@ -159,11 +161,16 @@ def editable_quote(card):
     return next((i for i, q in enumerate(card.get("quotes") or []) if q.get("edit")), None)
 
 
+def is_video(path):
+    return bool(path) and Path(str(path)).suffix.lower() in VIDEO_EXTS
+
+
 def pictures(card):
     """(key, path, mark) for every picture the card uploads: the gallery's, each row's and each option's."""
     out = []
     for i, g in enumerate(card.get("gallery") or []):
-        out.append((f"gallery:{i}", g["image"], g.get("mark")))
+        if g.get("image"):
+            out.append((f"gallery:{i}", g["image"], g.get("mark")))
     for j, p in enumerate(card.get("parts") or [], 1):
         if p.get("image"):
             out.append((f"part:{j}", p["image"], None))
@@ -180,6 +187,14 @@ def in_carousel(card, key):
 
 def gallery_videos(card):
     return [(f"gallery:{i}", g["video"]) for i, g in enumerate(card.get("gallery") or []) if g.get("video")]
+
+
+def part_videos(card):
+    return [(f"part:{j}", p["video"]) for j, p in enumerate(card.get("parts") or [], 1) if p.get("video")]
+
+
+def option_videos(card):
+    return [(f"option:{i}", o["video"]) for i, o in enumerate(card.get("options") or []) if o.get("video")]
 
 
 # ---------- validation ----------
@@ -212,6 +227,26 @@ def _file(path):
         return False
 
 
+def _video_error(path, where):
+    if not _file(path):
+        return f"{where}: no video file at {path}"
+    ext = Path(str(path)).suffix.lower()
+    if ext not in VIDEO_EXTS:
+        got = ext or "no extension"
+        return f"{where}: must be an .mp4 or .mov video file (got {got})"
+    return None
+
+
+def _has_media(card):
+    if any(card.get(k) for k in ("image", "video", "gallery", "journey")):
+        return True
+    for key in ("parts", "options"):
+        items = card.get(key)
+        if isinstance(items, list) and any(isinstance(x, dict) and (x.get("image") or x.get("video")) for x in items):
+            return True
+    return False
+
+
 def validate(card, revision=False):
     errs = []
     t = card.get("type")
@@ -241,7 +276,7 @@ def validate(card, revision=False):
         errs.append("facts must be a list of [label, value] pairs, at least one")
     quotes = card.get("quotes") or []
     for need in TYPES[t]["needs"]:
-        if need == "media" and not any(card.get(k) for k in ("image", "video", "gallery", "journey")):
+        if need == "media" and not _has_media(card):
             errs.append("needs " + NEED_TEXT[need])
         if need == "quotes2" and len(quotes) < 2:
             errs.append("needs " + NEED_TEXT[need])
@@ -330,9 +365,11 @@ def _validate_shapes(card):
     used = [k for k in SHAPES if card.get(k)]
     if len(used) > 1:
         errs.append(f"a card is answered one way: use one of {', '.join(used)}, not several")
-    for key in ("image", "video"):
-        if card.get(key) and not _file(card[key]):
-            errs.append(f"{key}: no file at {card[key]}")
+    if card.get("image") and not _file(card["image"]):
+        errs.append(f"image: no file at {card['image']}")
+    if card.get("video"):
+        if err := _video_error(card["video"], "video"):
+            errs.append(err)
     for key in ("if_no_answer", "from", "change_label", "pick_label", "offer"):
         if key in card and not _text(card[key], 300):
             errs.append(f"{key} must be text, under 300 characters")
@@ -346,22 +383,31 @@ def _validate_shapes(card):
     g = card.get("gallery")
     if g is not None:
         if not isinstance(g, list) or not 1 <= len(g) <= GALLERY_MAX:
-            errs.append(f"gallery must be a list of 1 to {GALLERY_MAX} pictures")
+            errs.append(f"gallery must be a list of 1 to {GALLERY_MAX} items")
         else:
             for i, x in enumerate(g, 1):
-                if not isinstance(x, dict) or not _file(x.get("image")):
-                    errs.append(f"gallery picture {i}: image must be the path of a picture file that exists")
+                if not isinstance(x, dict):
+                    errs.append(f"gallery item {i}: must be an object with image, video, or both")
                     continue
+                if not x.get("image") and not x.get("video"):
+                    errs.append(f"gallery item {i}: needs image, video, or both")
+                    continue
+                if x.get("image") and not _file(x["image"]):
+                    errs.append(f"gallery item {i}: image must be the path of a picture file that exists")
+                if x.get("video"):
+                    if err := _video_error(x["video"], f"gallery item {i}"):
+                        errs.append(err)
                 if not _text(x.get("label"), LABEL_MAX):
-                    errs.append(f"gallery picture {i}: label is required, under {LABEL_MAX} characters "
+                    errs.append(f"gallery item {i}: label is required, under {LABEL_MAX} characters "
                                 "(what it is: today or after, real or mock, which phone and build)")
                 if x.get("note") is not None and not _text(x["note"], NOTE_MAX):
-                    errs.append(f"gallery picture {i}: note must be under {NOTE_MAX} characters")
+                    errs.append(f"gallery item {i}: note must be under {NOTE_MAX} characters")
                 m = x.get("mark")
-                if m is not None and not (isinstance(m, list) and len(m) == 4 and all(isinstance(v, (int, float)) and v >= 0 for v in m)):
-                    errs.append(f"gallery picture {i}: mark is [x, y, width, height] in the picture's pixels")
-                if x.get("video") and not _file(x["video"]):
-                    errs.append(f"gallery picture {i}: no video file at {x['video']}")
+                if m is not None:
+                    if not x.get("image"):
+                        errs.append(f"gallery item {i}: mark requires an image")
+                    elif not (isinstance(m, list) and len(m) == 4 and all(isinstance(v, (int, float)) and v >= 0 for v in m)):
+                        errs.append(f"gallery item {i}: mark is [x, y, width, height] in the picture's pixels")
 
     parts = card.get("parts")
     if parts is not None:
@@ -377,6 +423,9 @@ def _validate_shapes(card):
                     continue
                 if p.get("image") and not _file(p["image"]):
                     errs.append(f"row {j}: no file at {p['image']}")
+                if p.get("video"):
+                    if err := _video_error(p["video"], f"row {j}"):
+                        errs.append(err)
                 for key in ("yes_label", "no_label"):
                     if p.get(key) and len(p[key]) > BUTTON_MAX:
                         errs.append(f"row {j}: {key} is a button: keep it under {BUTTON_MAX} characters")
@@ -548,6 +597,11 @@ def _validate_options(options, pick, where, pictures):
                 errs.append(f"{where}: a row's options are buttons; put the picture on the row")
             elif not _file(o["image"]):
                 errs.append(f"{where}: option {i}: no file at {o['image']}")
+        if o.get("video"):
+            if not pictures:
+                errs.append(f"{where}: a row's options are buttons; put the video on the row")
+            elif err := _video_error(o["video"], f"{where}: option {i}"):
+                errs.append(err)
         if len(option_button(o)) > BUTTON_MAX:
             errs.append(f"{where}: option {i}'s button must be under {BUTTON_MAX} characters")
     if len(set(names)) != len(names):
@@ -560,6 +614,11 @@ def _validate_options(options, pick, where, pictures):
 def _stub(card):
     files = {k: "F0" for k, _, _ in pictures(card)}
     version = {"n": 1, "card": card, "files": files}
+    if card.get("video"):
+        version["video_url"] = "https://example.com/video"
+    videos = {k: "https://example.com/video" for k, _ in gallery_videos(card) + part_videos(card) + option_videos(card)}
+    if videos:
+        version["videos"] = videos
     if entries := journey.entries(card):
         files.update((f"journey:{e}:map", "F0") for e in range(len(entries)))
         version["journey_url"] = "https://example.com/journey"
@@ -1227,7 +1286,7 @@ def _body(rec, n, mode, compact=False):
         blocks.append(md(f"▶️ *<{v['video_url']}|Play the video>*" + (f" · {esc(card['video_note'])}" if card.get("video_note") else "")))
     blocks += _journey(rec, n)
     blocks += _gallery(rec, n, stacked=mode == "view")
-    if card.get("options") and any(o.get("image") for o in card["options"]):
+    if card.get("options") and any(o.get("image") or o.get("video") for o in card["options"]):
         blocks += _option_cards(rec, n, mode)
     for s in card.get("sections") or []:
         lines = [f"*{esc(s['title'])}*"]
@@ -1249,7 +1308,7 @@ def _body(rec, n, mode, compact=False):
     if card.get("items"):
         blocks += _items(card, rec.get("decision") if mode == "final" else None)
     opts = card.get("options")
-    if opts and not any(o.get("image") for o in opts) and (mode == "view" or any(o.get("title") for o in opts)):
+    if opts and not any(o.get("image") or o.get("video") for o in opts) and (mode == "view" or any(o.get("title") for o in opts)):
         blocks.append(option_lines(opts, card.get("pick")))
     return blocks
 
@@ -1269,19 +1328,25 @@ def _journey(rec, n):
 
 
 def _gallery(rec, n, stacked=False):
-    """One picture full width with its label; several as a carousel, each fitted to its card with a button that
+    """One item full width with its label; several as a carousel, each fitted to its card with a button that
     opens it full size. A pop-up can't hold a carousel, so there they stack."""
     v = rec["versions"][n - 1]
     card = v["card"]
     files, videos = v.get("files") or {}, v.get("videos") or {}
-    shown = [(i, g) for i, g in enumerate(card.get("gallery") or []) if files.get(f"gallery:{i}")]
+    shown = [(i, g) for i, g in enumerate(card.get("gallery") or [])
+             if files.get(f"gallery:{i}") or videos.get(f"gallery:{i}")]
     if len(shown) == 1 or (stacked and shown):
         out = []
         for i, g in shown:
-            out.append(dict(picture(files[f"gallery:{i}"], g["label"]), title=plain(g["label"], 1900)))
-            extra = ([esc(g["note"])] if g.get("note") else []) + ([f"▶️ *<{videos[f'gallery:{i}']}|Play it>*"] if videos.get(f"gallery:{i}") else [])
-            if extra:
-                out.append(ctx(" · ".join(extra)))
+            key = f"gallery:{i}"
+            if files.get(key):
+                out.append(dict(picture(files[key], g["label"]), title=plain(g["label"], 1900)))
+                extra = ([esc(g["note"])] if g.get("note") else []) + ([f"▶️ *<{videos[key]}|Play it>*"] if videos.get(key) else [])
+                if extra:
+                    out.append(ctx(" · ".join(extra)))
+            else:
+                line = f"*{esc(g['label'])}*\n▶️ *<{videos[key]}|Play it>*" + (f" · {esc(g['note'])}" if g.get("note") else "")
+                out.append(md(line))
         return out
     if not shown:
         return []
@@ -1290,41 +1355,62 @@ def _gallery(rec, n, stacked=False):
         key = f"gallery:{i}"
         # A card's title is cut to one line; its body and subtext wrap, so the label (which says real or mock, which
         # phone and build) goes in the body.
-        c = {"type": "card", "block_id": f"g{i}", "hero_image": picture(files.get(key + ":card") or files[key], g["label"], hero=True),
+        c = {"type": "card", "block_id": f"g{i}",
              "body": {"type": "mrkdwn", "text": f"*{esc(g['label'])}*"[:NOTE_MAX]}}
+        if files.get(key):
+            c["hero_image"] = picture(files.get(key + ":card") or files[key], g["label"], hero=True)
         if g.get("note"):
             c["subtext"] = {"type": "mrkdwn", "text": esc(g["note"])[:NOTE_MAX]}
-        c["actions"] = [full_size("Full size", rec, n, key)]
+        actions = []
+        if files.get(key):
+            actions.append(full_size("Full size", rec, n, key))
         if videos.get(key):
-            c["actions"].append(button("▶ Play it", url=videos[key], action_id=f"play{i}"))
+            actions.append(button("▶ Play it", url=videos[key], action_id=f"play{i}"))
+        if actions:
+            c["actions"] = actions
         slides.append(c)
     return [{"type": "carousel", "block_id": "gallery", "elements": slides}]
 
 
 def _option_cards(rec, n, mode):
-    """Options with pictures, side by side, each with its own button and the sender's pick marked."""
+    """Options with pictures or videos, side by side, each with its own button and the sender's pick marked."""
     v = rec["versions"][n - 1]
-    card, files = v["card"], v.get("files") or {}
+    card, files, videos = v["card"], v.get("files") or {}, v.get("videos") or {}
     slides = []
     for i, o in enumerate(card["options"]):
+        key = f"option:{i}"
         c = {"type": "card", "block_id": f"o{i}", "body": {"type": "mrkdwn", "text": (f"*{esc(o['name'])}*" + (f" · {esc(o['title'])}" if o.get("title") else ""))[:NOTE_MAX]}}
-        if files.get(f"option:{i}"):
-            c["hero_image"] = picture(files.get(f"option:{i}:card") or files[f"option:{i}"], o.get("title") or o["name"], hero=True)
+        if files.get(key):
+            c["hero_image"] = picture(files.get(key + ":card") or files[key], o.get("title") or o["name"], hero=True)
         if o["name"] == card.get("pick"):
             c["subtitle"] = {"type": "mrkdwn", "text": "🔹 *Our pick*"}
         if o.get("note"):
             c["subtext"] = {"type": "mrkdwn", "text": esc(o["note"])[:NOTE_MAX]}
         c["actions"] = [button(option_button(o), f"{rec['id']}|{n}|pick:{i}", "primary" if o["name"] == card.get("pick") else None)] if mode == "open" else []
-        if files.get(f"option:{i}"):
-            c["actions"].append(full_size("Full size", rec, n, f"option:{i}"))
+        if files.get(key):
+            c["actions"].append(full_size("Full size", rec, n, key))
+        if videos.get(key):
+            c["actions"].append(button("▶ Play it", url=videos[key], action_id=f"oplay{i}"))
         if not c["actions"]:
             del c["actions"]
         slides.append(c)
     if mode == "view":   # a pop-up can't hold a carousel
         out = []
         for i, o in enumerate(card["options"]):
-            if files.get(f"option:{i}"):
-                out.append(dict(picture(files[f"option:{i}"], o["name"]), title=plain(f"{o['name']} · {o.get('title') or ''}", 1900)))
+            key = f"option:{i}"
+            if files.get(key):
+                out.append(dict(picture(files[key], o["name"]), title=plain(f"{o['name']} · {o.get('title') or ''}", 1900)))
+                if videos.get(key):
+                    out.append(ctx(f"▶️ *<{videos[key]}|Play it>*"))
+            elif videos.get(key):
+                line = (f"*{esc(o['name'])}*" + (" · our pick" if o["name"] == card.get("pick") else "")
+                        + (f": {esc(o['title'])}" if o.get("title") else "")
+                        + f"\n▶️ *<{videos[key]}|Play it>*" + (f" · {esc(o['note'])}" if o.get("note") else ""))
+                out.append(md(line))
+            else:
+                line = (f"*{esc(o['name'])}*" + (" · our pick" if o["name"] == card.get("pick") else "")
+                        + (f": {esc(o['title'])}" if o.get("title") else ""))
+                out.append(md(line))
         return out
     return [{"type": "carousel", "block_id": "options", "elements": slides}]
 
@@ -1342,7 +1428,7 @@ def _items(card, decision=None):
 def _rows(rec, n, mode):
     """A set: each row with its own answer."""
     v = rec["versions"][n - 1]
-    card, files = v["card"], v.get("files") or {}
+    card, files, videos = v["card"], v.get("files") or {}, v.get("videos") or {}
     prev = rec["versions"][n - 2]["card"].get("parts") or [] if n > 1 else []
     prev_by_id = {part_id(p, j): p for j, p in enumerate(prev, 1)}
     answers = rec.get("answers") or {} if mode in ("open", "final", "view") else {}
@@ -1354,6 +1440,8 @@ def _rows(rec, n, mode):
         new = n > 1 and prev_by_id.get(pid) != p
         title = re.sub(rf"^{j}\s*[.·:)]\s*", "", p["title"])   # the card numbers its rows; drop a number the agent wrote too
         text = f"{'🆕 ' if new else ''}*{j} · {esc(title)}*" + (f"\n{esc(p['note'])}" if p.get("note") else "")
+        if videos.get(f"part:{j}"):
+            text += f"\n▶️ *<{videos[f'part:{j}']}|Play video>*"
         sec = md(text)
         if files.get(f"part:{j}"):
             sec["accessory"] = picture(files[f"part:{j}"], p["title"])
@@ -1413,7 +1501,7 @@ def _buttons(rec, n):
         return ([button(f"Approve all {len(rows)}", f"{base}|all", "primary")] if len(rows) >= 2 else []) + reads
     row = []
     if card.get("options"):
-        if not any(o.get("image") for o in card["options"]):
+        if not any(o.get("image") or o.get("video") for o in card["options"]):
             row = [button(option_button(o), f"{base}|pick:{i}", "primary" if o["name"] == card.get("pick") else None)
                    for i, o in enumerate(card["options"])]
     else:

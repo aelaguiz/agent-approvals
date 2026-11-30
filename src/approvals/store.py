@@ -8,6 +8,7 @@ import contextlib
 import contextvars
 import fcntl
 import hashlib
+import http.client
 import json
 import marshal
 import os
@@ -19,14 +20,15 @@ import urllib.error
 import urllib.request
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 from . import config
 
 STATUSES = {"pending", "question", "revising", "approved", "declined", "expired", "done"}
 OPEN = {"pending", "question", "revising", "expired", "approved"}  # threads still watched for replies
 UPDATE_TRIES = 20
-FILE_TIMEOUT = 300   # a card's video can be 100 MB
+FILE_TIMEOUT = 300   # a card's video can be 250 MB
+CHUNK_SIZE = 256 * 1024
 _records_cache = {}
 _records_cache_lock = threading.Lock()
 _shared = (None, [])   # (requests folder's mtime, the cards as of then): one copy every reader that only reads shares
@@ -139,6 +141,47 @@ def waiting_records():
     return h.records(waiting=True) if h else [r for r in local_all() if waiting(r)]
 
 
+def put_stream(url, headers, source, length, timeout=FILE_TIMEOUT):
+    """Stream `length` bytes from a binary file-like object or bytes buffer with an HTTP PUT and explicit Content-Length."""
+    u = urlsplit(url)
+    conn_cls = http.client.HTTPSConnection if u.scheme.lower() == "https" else http.client.HTTPConnection
+    path = (u.path or "/") + (f"?{u.query}" if u.query else "")
+    conn = conn_cls(u.hostname, u.port, timeout=timeout)
+    try:
+        conn.putrequest("PUT", path)
+        for k, v in headers.items():
+            conn.putheader(k, v)
+        conn.putheader("Content-Length", str(length))
+        conn.endheaders()
+        try:
+            if isinstance(source, (bytes, bytearray, memoryview)):
+                mv = memoryview(source)
+                for off in range(0, length, CHUNK_SIZE):
+                    conn.send(mv[off:off + CHUNK_SIZE])
+            else:
+                remaining = length
+                while remaining > 0:
+                    chunk = source.read(min(CHUNK_SIZE, remaining))
+                    if not chunk:
+                        break
+                    conn.send(chunk)
+                    remaining -= len(chunk)
+                if remaining != 0:
+                    raise OSError(f"short read: expected {length} bytes, {remaining} unread")
+        except (BrokenPipeError, ConnectionResetError) as err:
+            try:
+                resp = conn.getresponse()
+                resp.read()
+                return resp.status
+            except Exception:
+                raise err
+        resp = conn.getresponse()
+        resp.read()
+        return resp.status
+    finally:
+        conn.close()
+
+
 def send_media(n, files):
     """Send version n's pictures and videos, (key, path) on this machine, to where the cards are kept, each file once
     under its sha256 and extension. Returns how a card's write names them, [{"version", "key", "address"}]: none when
@@ -155,12 +198,14 @@ def send_media(n, files):
     kept, media = {}, []
     for key, path in files:
         path = Path(path).expanduser()
-        data = path.read_bytes()
-        name = hashlib.sha256(data).hexdigest() + path.suffix.lower()
-        if name not in kept:
-            kept[name] = send(name, data)
-            if not kept[name]:
-                print(f"(the record didn't keep {path}; the card shows without it there)", file=sys.stderr)
+        size = os.path.getsize(path)
+        with open(path, "rb") as f:
+            name = hashlib.file_digest(f, "sha256").hexdigest() + path.suffix.lower()
+            if name not in kept:
+                f.seek(0)
+                kept[name] = send(name, f, size)
+                if not kept[name]:
+                    print(f"(the record didn't keep {path}; the card shows without it there)", file=sys.stderr)
         if kept[name]:
             media.append({"version": n, "key": key, "address": name})
     return media
@@ -728,17 +773,18 @@ class Record:
         except (urllib.error.URLError, OSError) as e:
             raise StoreError(f"the record ({self.url}) didn't give picture {name}: {e}")
 
-    def put_file(self, name, data):
+    def put_file(self, name, data, length=None):
         """Keep one picture or video, named by its sha256 and extension; True when the record has it."""
-        req = urllib.request.Request(f"{self.url}/api/cards/files/{name}", data=data, method="PUT",
-                                     headers={"X-Hub-Token": self.token, "Content-Type": "application/octet-stream"})
+        if length is None:
+            if isinstance(data, (bytes, bytearray, memoryview)):
+                length = len(data)
+            else:
+                raise ValueError("length is required when streaming put_file")
         try:
-            with urllib.request.urlopen(req, timeout=FILE_TIMEOUT) as r:
-                return r.status == 200
-        except urllib.error.HTTPError as e:
-            e.close()
-            return False
-        except (urllib.error.URLError, OSError):
+            return put_stream(f"{self.url}/api/cards/files/{name}",
+                              {"X-Hub-Token": self.token, "Content-Type": "application/octet-stream"},
+                              data, length, timeout=FILE_TIMEOUT) == 200
+        except (http.client.HTTPException, OSError):
             return False
 
 

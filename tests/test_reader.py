@@ -36,6 +36,42 @@ def test_card_drawing_keeps_the_words_and_table_whole():
         assert part in text
 
 
+def test_card_drawing_labels_gallery_part_and_option_videos():
+    card = {
+        "type": "creative", "title": "Review clips", "why": "Decides which ad runs.",
+        "gallery": [
+            {"image": "/abs/a.png", "label": "Still frame"},
+            {"video": "/abs/b.mp4", "label": "Video only"},
+            {"image": "/abs/c.png", "video": "/abs/c.mp4", "label": "Still and clip"},
+        ],
+        "options": [
+            {"name": "Run clip A", "video": "/abs/a.mp4"},
+            {"name": "Run still B", "image": "/abs/b.png"},
+            {"name": "Run both C", "image": "/abs/c.png", "video": "/abs/c.mp4"},
+        ],
+        "pick": "Run clip A",
+        "parts": [
+            {"title": "Ad 1", "video": "/abs/1.mp4"},
+            {"title": "Ad 2", "note": "9:16", "image": "/abs/2.png"},
+            {"title": "Ad 3", "image": "/abs/3.png", "video": "/abs/3.mp4"},
+        ],
+        "approves": "Each clip", "does_not_approve": "Anything else",
+    }
+    text = reader.card_text(card)
+    for expected in (
+        "PICTURE: Still frame",
+        "VIDEO: Video only",
+        "PICTURE + VIDEO: Still and clip",
+        "CHOICE BUTTON: Run clip A (the writer's pick) (with video)",
+        "CHOICE BUTTON: Run still B (with picture)",
+        "CHOICE BUTTON: Run both C (with picture and video)",
+        "ROW 1: Ad 1 (with video)",
+        "ROW 2: Ad 2 (9:16) (with picture)",
+        "ROW 3: Ad 3 (with picture and video)",
+    ):
+        assert expected in text
+
+
 def test_brief_selects_heading_and_includes_optional_knowledge(tmp_path):
     path = tmp_path / "rules.md"
     path.write_text("# Other\nIgnore\n## Writing to Sam\nRead once.\n### More\nDetails.\n## Next\nNot included.\n")

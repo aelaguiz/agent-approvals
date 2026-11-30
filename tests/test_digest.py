@@ -323,3 +323,10 @@ def test_a_cards_line_says_where_its_words_go_from_its_recipients(slack):
     lines = text_of(posted[0][0])
     assert "💬 On X · <" in lines and "|AP-0001>" in lines.split("💬 On X · ")[1].split("\n")[0]
     assert "✉️ <" in lines and "|AP-0002>" in lines.split("✉️ ")[1].split("\n")[0]
+
+
+def test_video_options_hide_one_tap_pick_buttons_on_the_morning_list(slack):
+    posted, _ = slack
+    shaped(1, options=[{"name": "Run clip A", "video": "a.mp4"}, {"name": "Run clip B", "video": "b.mp4"}], pick="Run clip A")
+    digest.tick(MON_8AM)
+    assert buttons_of(posted[0][0]) == [[("Deny", "AP-0001|1|decline"), ("Remove", "AP-0001|1|remove")]]

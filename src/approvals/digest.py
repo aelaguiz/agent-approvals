@@ -120,7 +120,8 @@ def _outcome(rec, day):
 def _buttons(rec):
     """One tap answers a card from the list, as the card's own buttons would: Approve says yes to all of it (every
     plain row of a set, every item of a batch; a choice gets its options instead), Deny says no, and Remove takes it
-    off the list without a verdict on the idea. A choice shown in pictures has no pick here: it's decided by looking."""
+    off the list without a verdict on the idea. A choice shown in pictures or videos has no pick here: it's decided by
+    looking."""
     c = rec["versions"][-1]["card"]
     n = len(rec["versions"])
     base = f"{rec['id']}|{n}"
@@ -137,7 +138,7 @@ def _buttons(rec):
                 yes += _row_buttons(base, j, p, named=len(left) > 1)
         yes = yes[:cards.ACTIONS_MAX - 2 - bool(menu)]   # the card has the rest
     elif c.get("options"):
-        yes = [] if any(o.get("image") for o in c["options"]) else [
+        yes = [] if any(o.get("image") or o.get("video") for o in c["options"]) else [
             cards.button(cards.option_button(o), f"{base}|pick:{i}",
                          "primary" if o["name"] == c.get("pick") else None) for i, o in enumerate(c["options"])]
     else:

@@ -2,6 +2,7 @@
 unambiguous message, a set's answers row by row."""
 import json
 from datetime import timedelta
+from pathlib import Path
 
 import pytest
 
@@ -575,3 +576,175 @@ def test_his_reply_after_a_pick_is_quoted_on_the_answered_card():
     core.take_replies(rec, [("9.0", "Yes, A, but the cards slide out from under the name label")])
     text = txt(cards.card_blocks(rec, 1, "final"))
     assert "> Yes, A, but the cards slide out" in text and rec["status"] == "approved"
+
+
+# ---------- videos on gallery, parts, options and dashboard media keys ----------
+
+def test_video_validation_accepts_mp4_mov_and_refuses_bad_formats_and_shapes(tmp_path):
+    mp4 = tmp_path / "ad.mp4"
+    mov = tmp_path / "cut.MOV"
+    webm = tmp_path / "bad.webm"
+    png = tmp_path / "frame.png"
+    for p in (mp4, mov, webm, png):
+        p.write_bytes(b"data")
+
+    # parts[].video, options[].video and still-free gallery[].video satisfy creative's media need
+    parts_card = k(type="creative", title="Approve two video cuts", why="Why.", part_of=None,
+                   facts=[["Budget", "$20"]],
+                   parts=[{"title": "Cut A", "video": str(mp4)}, {"title": "Cut B", "video": str(mov)}])
+    assert cards.validate(parts_card) == []
+    assert cards.part_videos(parts_card) == [("part:1", str(mp4)), ("part:2", str(mov))]
+
+    opts_card = k(type="creative", title="Pick a video cut", why="Why.", part_of=None,
+                  facts=[["Budget", "$20"]],
+                  options=[{"name": "Run cut A", "video": str(mp4)}, {"name": "Run cut B", "video": str(mov)}],
+                  pick="Run cut A")
+    assert cards.validate(opts_card) == []
+    assert cards.option_videos(opts_card) == [("option:0", str(mp4)), ("option:1", str(mov))]
+
+    gal_card = k(type="creative", title="Before and after clip", why="Why.", part_of=None,
+                 facts=[["What", "timing fix"]],
+                 gallery=[{"video": str(mp4), "label": "Today"}, {"video": str(mov), "label": "Proposed"}])
+    assert cards.validate(gal_card) == []
+    assert cards.pictures(gal_card) == []
+    assert cards.gallery_videos(gal_card) == [("gallery:0", str(mp4)), ("gallery:1", str(mov))]
+
+    # Refusals: .webm and non-video files, nested parts[].options video, gallery neither, gallery mark without image
+    for bad_video in (str(webm), str(png)):
+        assert any(".mp4 or .mov" in e for e in cards.validate(dict(SAMPLES["creative"], video=bad_video)))
+        assert any(".mp4 or .mov" in e for e in cards.validate(dict(gal_card, gallery=[{"video": bad_video, "label": "Bad"}])))
+        assert any(".mp4 or .mov" in e for e in cards.validate(dict(parts_card, parts=[{"title": "Cut", "video": bad_video}])))
+        assert any(".mp4 or .mov" in e for e in cards.validate(dict(opts_card, options=[{"name": "Run A", "video": bad_video}, {"name": "Run B"}])))
+
+    nested = dict(KINDS["spend"], parts=[{"title": "Row", "options": [{"name": "Run A", "video": str(mp4)}, {"name": "Run B"}]}])
+    assert any("a row's options are buttons; put the video on the row" in e for e in cards.validate(nested))
+    assert any("needs image, video, or both" in e for e in cards.validate(dict(gal_card, gallery=[{"label": "Empty"}])))
+    assert any("mark requires an image" in e for e in cards.validate(dict(gal_card, gallery=[{"video": str(mp4), "label": "Clip", "mark": [0, 0, 10, 10]}])))
+
+
+def test_video_blocks_count_toward_slacks_50_block_limit(tmp_path):
+    mp4 = tmp_path / "ad.mp4"
+    mp4.write_bytes(b"data")
+    # Build a card that sits exactly at 50 blocks (compact fallback still > 50 via sections), then add top-level video
+    base = k(type="content", title="Many sections", why="Why.", part_of=None, facts=[["One", "val"]],
+             sections=[{"title": f"S{i}", "lines": ["line"]} for i in range(42)])
+    n_without = len(cards.card_blocks(cards._stub(base), 1, "open"))
+    with_video = dict(base, video=str(mp4))
+    n_with = len(cards.card_blocks(cards._stub(with_video), 1, "open"))
+    assert n_with == n_without + 1
+    # Push right over the 50-block limit using the extra video block
+    at_limit = dict(base, sections=[{"title": f"S{i}", "lines": ["line"]} for i in range(42 + (cards.BLOCKS_MAX - n_without))])
+    assert cards.validate(at_limit) == []
+    assert any("too much for one card" in e for e in cards.validate(dict(at_limit, video=str(mp4))))
+
+
+def test_still_free_gallery_videos_parts_videos_and_option_videos_render_across_modes(tmp_path):
+    mp4 = tmp_path / "ad.mp4"
+    mp4.write_bytes(b"data")
+    img = KINDS["test"]["gallery"][0]["image"]
+
+    # 1) Still-free gallery: single video-only, multi-item mixed, and view modal
+    one_vid = k(type="creative", title="Single gallery clip", why="Why.", part_of=None, facts=[["Len", "15s"]],
+                gallery=[{"video": str(mp4), "label": "Clip 1", "note": "Cut v2"}])
+    rec = rec_for(one_vid)
+    rec["versions"][0]["videos"] = {"gallery:0": "https://example.com/v0"}
+    for mode in ("open", "view"):
+        t = txt(cards.card_blocks(rec, 1, mode))
+        assert "*Clip 1*" in t and "https://example.com/v0|Play it" in t and "Cut v2" in t
+
+    two_vids = dict(one_vid, gallery=[{"video": str(mp4), "label": "Today"}, {"video": str(mp4), "image": img, "label": "Proposed"}])
+    rec2 = rec_for(two_vids)
+    rec2["versions"][0]["videos"] = {"gallery:0": "https://example.com/v0", "gallery:1": "https://example.com/v1"}
+    open_blocks = cards.card_blocks(rec2, 1, "open")
+    slides = next(b for b in open_blocks if b["type"] == "carousel")["elements"]
+    assert "hero_image" not in slides[0] and [a["text"]["text"] for a in slides[0]["actions"]] == ["▶ Play it"]
+    assert "hero_image" in slides[1] and [a["text"]["text"] for a in slides[1]["actions"]] == ["Full size", "▶ Play it"]
+    view_txt = txt(cards.card_blocks(rec2, 1, "view"))
+    assert "https://example.com/v0|Play it" in view_txt and "https://example.com/v1|Play it" in view_txt
+
+    # 2) parts[].video: Play video visible in open, answered, final, and view modal
+    parts_card = k(type="creative", title="Batch of clips", why="Why.", part_of=None, facts=[["Count", "2"]],
+                   parts=[{"title": "Clip A", "video": str(mp4)}, {"title": "Clip B", "video": str(mp4), "image": img}])
+    prec = rec_for(parts_card)
+    prec["versions"][0]["videos"] = {"part:1": "https://example.com/p1", "part:2": "https://example.com/p2"}
+    assert "▶️ *<https://example.com/p1|Play video>*" in txt(cards.card_blocks(prec, 1, "open"))
+    core.press(prec, 1, "p1:approve", "U")
+    assert "▶️ *<https://example.com/p1|Play video>*" in txt(cards.card_blocks(prec, 1, "open"))
+    core.press(prec, 1, "p2:approve", "U")
+    for mode in ("final", "view"):
+        pt = txt(cards.card_blocks(prec, 1, mode))
+        assert "▶️ *<https://example.com/p1|Play video>*" in pt and "▶️ *<https://example.com/p2|Play video>*" in pt
+
+    # 3) options[].video: carousel with Play it + pick buttons (not duplicated in bottom actions), and view modal
+    opts_card = k(type="creative", title="Pick a video", why="Why.", part_of=None, facts=[["Goal", "CTR"]],
+                  options=[{"name": "Run Clip A", "title": "fast hook", "video": str(mp4)},
+                           {"name": "Run Clip B", "title": "slow hook", "video": str(mp4), "image": img}],
+                  pick="Run Clip A", no_label="Neither")
+    orec = rec_for(opts_card)
+    orec["versions"][0]["videos"] = {"option:0": "https://example.com/o0", "option:1": "https://example.com/o1"}
+    oblocks = cards.card_blocks(orec, 1, "open")
+    oslides = next(b for b in oblocks if b["type"] == "carousel")["elements"]
+    assert "hero_image" not in oslides[0] and [a["text"]["text"] for a in oslides[0]["actions"]] == ["Run Clip A", "▶ Play it"]
+    assert "hero_image" in oslides[1] and [a["text"]["text"] for a in oslides[1]["actions"]] == ["Run Clip B", "Full size", "▶ Play it"]
+    assert values(oblocks) == ["AP-0001|1|decline"]   # pick buttons live on the carousel slides, not the bottom row
+    oview = txt(cards.card_blocks(orec, 1, "view"))
+    assert "https://example.com/o0|Play it" in oview and "https://example.com/o1|Play it" in oview
+
+
+def test_submit_media_keys_and_single_video_suppressing_duplicate_dashboard_still(tmp_path, monkeypatch, slack):
+    mp4 = tmp_path / "ad.mp4"
+    mp4.write_bytes(b"clip")
+    img = KINDS["test"]["gallery"][0]["image"]
+    sent_batches = []
+    monkeypatch.setattr(store, "send_media", lambda n, files: sent_batches.append((n, [(k, str(p)) for k, p in files])) or [])
+    monkeypatch.setattr(slackapi, "share_video", lambda path, title, desc: f"https://share.example/{Path(path).name}")
+
+    # Single-video card with both video and image: Slack gets play-marked image + video_url, dashboard gets ONLY video
+    v = {}
+    single = dict(SAMPLES["creative"], video=str(mp4), image=img)
+    uploaded_img = cli._prepare_media(single, v)
+    assert uploaded_img and v["image_file_id"] and v["video_url"] == "https://share.example/ad.mp4"
+    cli._media(single, 1, uploaded_img)
+    assert sent_batches[-1] == (1, [("video", str(mp4))])
+
+    # Image-only card (no video): dashboard still gets ("image", img)
+    v2 = {}
+    still_only = dict(SAMPLES["creative"], image=img)
+    uploaded_img2 = cli._prepare_media(still_only, v2)
+    cli._media(still_only, 1, uploaded_img2)
+    assert sent_batches[-1] == (1, [("image", img)])
+
+    # Gallery, parts, and options: Slack keeps gallery:0 / part:1 / option:0, dashboard gets non-colliding :video keys
+    for shape, card, expected_slack_key, expected_dash_keys in (
+        ("gallery", dict(SAMPLES["creative"], image=None, gallery=[{"image": img, "video": str(mp4), "label": "Both"}]),
+         "gallery:0", {"gallery:0:video", "gallery:0"}),
+        ("parts", dict(SAMPLES["creative"], image=None, parts=[{"title": "Row 1", "image": img, "video": str(mp4)}]),
+         "part:1", {"part:1:video", "part:1"}),
+        ("options", dict(SAMPLES["creative"], image=None,
+                         options=[{"name": "Run A", "image": img, "video": str(mp4)}, {"name": "Run B"}], pick="Run A"),
+         "option:0", {"option:0:video", "option:0"}),
+    ):
+        ver = {}
+        cli._prepare_media(card, ver)
+        assert list(ver["videos"]) == [expected_slack_key], shape
+        cli._media(card, 1, None)
+        assert {k for k, _ in sent_batches[-1][1]} == expected_dash_keys, shape
+
+
+def test_video_in_thread_uploads_gallery_part_and_option_videos_when_no_share_command(tmp_path, monkeypatch, slack):
+    mp4 = tmp_path / "ad.mp4"
+    mp4.write_bytes(b"clip")
+    uploaded = []
+    monkeypatch.setattr(slackapi, "upload_to_thread",
+                        lambda path, ts, title, comment=None, **kw: uploaded.append(str(path)) or f"https://slack/v{len(uploaded)}")
+
+    for card, expected_key in (
+        (k(type="creative", title="Gallery", why="W", part_of=None, facts=[["A", "B"]], gallery=[{"video": str(mp4), "label": "Clip"}]), "gallery:0"),
+        (k(type="creative", title="Parts", why="W", part_of=None, facts=[["A", "B"]], parts=[{"title": "Row", "video": str(mp4)}]), "part:1"),
+        (k(type="creative", title="Options", why="W", part_of=None, facts=[["A", "B"]], options=[{"name": "Run A", "video": str(mp4)}, {"name": "Run B"}]), "option:0"),
+    ):
+        rec = rec_for(card)
+        store.save(rec)
+        cli._video_in_thread(rec["id"], 1)
+        saved = store.load(rec["id"])
+        assert saved["versions"][0]["videos"][expected_key].startswith("https://slack/v")

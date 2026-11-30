@@ -10,6 +10,7 @@ carries each out. An answer given on another machine (the deputy's call, one an 
 and is taken and carried out by that service; who may answer comes from the record (`/who`).
 """
 import hmac
+import http.client
 import json
 import logging
 import re
@@ -24,7 +25,27 @@ from . import config, core, store
 log = logging.getLogger("approvals")
 
 RID = re.compile(r"^[A-Z]+-\d+$")
+FILE_NAME = re.compile(r"^[0-9a-f]{64}\.[a-z0-9]+$")
 TIMEOUT = 30
+
+
+class _BoundedReader:
+    """Reads at most `remaining` bytes so HTTP/1.1 keep-alive connections never block past Content-Length."""
+
+    def __init__(self, stream, length):
+        self._stream = stream
+        self.remaining = length
+
+    def read(self, n=-1):
+        if self.remaining <= 0:
+            return b""
+        if n is None or n < 0 or n > self.remaining:
+            n = self.remaining
+        chunk = self._stream.read(n)
+        if not chunk:
+            return b""
+        self.remaining -= len(chunk)
+        return chunk
 
 
 class Client:
@@ -66,18 +87,19 @@ class Client:
         body = {"record": rec, "rev": rev, **({"media": media} if media else {})}
         return self.call("PUT", f"/records/{rec['id']}", body)[0] == 200
 
-    def put_file(self, name, data):
+    def put_file(self, name, data, length=None):
         """Hand one picture or video to the hub for the record; True when the record kept it."""
-        req = urllib.request.Request(f"{self.url}/files/{name}", data=data, method="PUT",
-                                     headers={"Authorization": f"Bearer {self.token}",
-                                              "Content-Type": "application/octet-stream"})
+        if length is None:
+            if isinstance(data, (bytes, bytearray, memoryview)):
+                length = len(data)
+            else:
+                raise ValueError("length is required when streaming put_file")
         try:
-            with urllib.request.urlopen(req, timeout=store.FILE_TIMEOUT) as r:
-                return r.status == 200
-        except urllib.error.HTTPError as e:
-            e.close()
-            return False
-        except (urllib.error.URLError, OSError) as e:
+            return store.put_stream(f"{self.url}/files/{name}",
+                                    {"Authorization": f"Bearer {self.token}",
+                                     "Content-Type": "application/octet-stream"},
+                                    data, length, timeout=store.FILE_TIMEOUT) == 200
+        except (http.client.HTTPException, OSError) as e:
             raise store.StoreError(f"the approvals hub on {config.hub()} ({self.url}) isn't answering: {e}")
 
     def records(self, waiting=False):
@@ -161,6 +183,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(code)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(data)))
+        if self.close_connection:
+            self.send_header("Connection", "close")
         self.end_headers()
         self.wfile.write(data)
 
@@ -190,9 +214,26 @@ class Handler(BaseHTTPRequestHandler):
                 except store.Refused as refused:
                     return self._send(422, {"refused": str(refused)})
             if method == "PUT" and len(parts) == 2 and parts[0] == "files":
-                data = self.rfile.read(int(self.headers.get("Content-Length") or 0))
-                kept = store.record() and store.record().put_file(parts[1], data)
-                return self._send(200, {}) if kept else self._send(502, {"error": f"the record didn't keep {parts[1]}"})
+                name = parts[1]
+                if not FILE_NAME.fullmatch(name):
+                    self.close_connection = True
+                    return self._send(400, {"error": f"bad file name: {name}"})
+                try:
+                    length = int(self.headers.get("Content-Length"))
+                    if length < 0:
+                        raise ValueError
+                except (TypeError, ValueError):
+                    self.close_connection = True
+                    return self._send(400, {"error": "Content-Length is required"})
+                rec_store = store.record()
+                if not rec_store:
+                    self.close_connection = True
+                    return self._send(502, {"error": f"the record didn't keep {name}"})
+                reader = _BoundedReader(self.rfile, length)
+                kept = rec_store.put_file(name, reader, length)
+                if reader.remaining > 0:
+                    self.close_connection = True
+                return self._send(200, {}) if kept else self._send(502, {"error": f"the record didn't keep {name}"})
             if method == "GET" and len(parts) == 2 and parts[0] == "corrections":
                 return self._send(200, {"corrections": store.local_corrections(unquote(parts[1]))})
             if method == "GET" and parts == ["due"]:

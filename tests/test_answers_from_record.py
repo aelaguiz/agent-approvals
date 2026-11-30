@@ -518,6 +518,45 @@ def test_a_comments_pictures_are_posted_under_his_words_and_given_to_the_asker(h
     assert posts[-1][1] == "💬 Sam replied on the card:" and len(posts[-1][2]) == 2
 
 
+def test_a_comments_videos_link_to_the_card_without_uploading_to_slack(hub, record, slack, monkeypatch):
+    """A comment with .mp4/.mov attachments uploads only images to Slack and appends a link to the card on
+    public_record_url (falling back to store.record().url), never fetching video bytes or calling image upload."""
+    card()
+    png = "a" * 64 + ".png"
+    mp4 = "b" * 64 + ".mp4"
+    mov = "c" * 64 + ".mov"
+    fetched, uploads, posts = [], [], []
+    real_picture = record.picture
+    monkeypatch.setattr(record, "picture", lambda name: fetched.append(name) or real_picture(name))
+    monkeypatch.setattr(slackapi, "upload_private_picture",
+                        lambda data, name, title: uploads.append((name, title)) or f"F{len(uploads)}")
+
+    def post(blocks, text, thread_ts=None, **kw):
+        posts.append((thread_ts, text, blocks))
+        return f"9.{len(posts)}"
+    monkeypatch.setattr(slackapi, "post", post)
+    posting(slack, monkeypatch)
+
+    # 1) Mixed image + video, falling back to store.record().url when public_record_url is unset
+    assert carried(hub, record, "comment", words="look at this clip", detail={"pictures": [png, mp4]}) is None
+    assert fetched == [png] and uploads == [(png, "Picture 1")]
+    expected_link = f"▶️ <http://record.test/#/thing/{RID}|Watch video on the card>"
+    assert posts[-1][1] == f"💬 Sam replied on the card:\n> look at this clip\n{expected_link}"
+    assert [b["type"] for b in posts[-1][2]] == ["section", "image"]
+    assert f"http://record.test/pictures/{png} http://record.test/pictures/{mp4}" in asker_texts()[-1]
+
+    # 2) Video-only comment with public_record_url configured: uses slackapi.note, never calls upload_private_picture
+    s = json.loads(config.CONFIG.read_text())
+    s["public_record_url"] = "https://dashboard.example/"
+    config.CONFIG.write_text(json.dumps(s))
+    fetched.clear()
+    uploads.clear()
+    assert carried(hub, record, "comment", words="two clips", detail={"pictures": [mp4, mov]}) is None
+    assert fetched == [] and uploads == []
+    assert slack.notes[-1] == ("1.1", f"💬 Sam replied on the card:\n> two clips\n▶️ <https://dashboard.example/#/thing/{RID}|Watch 2 videos on the card>")
+    assert f"http://record.test/pictures/{mp4} http://record.test/pictures/{mov}" in asker_texts()[-1]
+
+
 def test_long_words_go_in_sections_slack_takes_whole():
     text = "\n".join(["a" * 2000, "b" * 2000, "c" * 7000])
     parts = listener.sections(text)

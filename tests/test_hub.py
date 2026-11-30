@@ -436,3 +436,116 @@ def test_asks_for_every_card_that_arrive_together_share_one_look_and_a_write_end
     assert record.all(shared=True) is a and record.all() is not a   # readers share one copy; others get their own
     call("PUT", "/api/cards/AP-1", {})
     assert record.all(shared=True) is not a   # a write ends the shared copy too
+
+
+def test_streaming_file_upload_validates_names_and_reuses_keep_alive_connection(hubbox, monkeypatch, tmp_path):
+    """PUT /files/<name> validates the sha256.ext name, streams multi-chunk files without full buffering, and uses a
+    Content-Length-bounded reader so HTTP/1.1 keep-alive connections never hang on subsequent requests."""
+    import hashlib
+    import http.client
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    received = {}
+
+    class Dashboard(BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path == "/api/cards/who":
+                body = json.dumps({"channel": "CTEST", "approver": "UAPPROVER", "approver_name": "Sam",
+                                   "approvers": {}, "team": {}, "team_order": [], "team_answers_any": False,
+                                   "deputy": None}).encode()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        def do_PUT(self):
+            name = self.path.rsplit("/", 1)[1]
+            length = int(self.headers["Content-Length"])
+            data = self.rfile.read(length)
+            received[name] = data
+            body = b"{}"
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    dashboard = ThreadingHTTPServer(("127.0.0.1", 0), Dashboard)
+    threading.Thread(target=dashboard.serve_forever, daemon=True).start()
+    record = store.Record(f"http://127.0.0.1:{dashboard.server_address[1]}", "hub-token")
+    monkeypatch.setattr(store, "record", lambda: record)
+
+    # Multi-chunk payload (> 2 * 256 KB) streamed via send_media without read_bytes()
+    payload = b"0123456789abcdef" * 40_000   # 640,000 bytes
+    clip = tmp_path / "big.mp4"
+    clip.write_bytes(payload)
+    name = hashlib.sha256(payload).hexdigest() + ".mp4"
+    port = hubbox.server_address[1]
+    auth = {"Authorization": f"Bearer {config.hub_token()}"}
+
+    real_read_bytes = type(clip).read_bytes
+    def no_read_bytes(self):
+        if self == clip:
+            raise AssertionError("send_media buffered the whole file via read_bytes()")
+        return real_read_bytes(self)
+    monkeypatch.setattr(type(clip), "read_bytes", no_read_bytes)
+
+    try:
+        media = store.send_media(1, [("video", clip)])
+        assert media == [{"version": 1, "key": "video", "address": name}]
+        assert received[name] == payload
+
+        # Reused HTTP/1.1 keep-alive connection: PUT a file, immediately GET /health, then PUT another file
+        payload2 = b"second-clip-" * 30_000   # 360,000 bytes
+        name2 = hashlib.sha256(payload2).hexdigest() + ".mov"
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        try:
+            conn.request("PUT", f"/files/{name}", body=payload,
+                         headers={**auth, "Content-Type": "application/octet-stream", "Content-Length": str(len(payload))})
+            first = conn.getresponse()
+            first.read()
+            assert first.status == 200
+
+            conn.request("GET", "/health", headers=auth)
+            second = conn.getresponse()
+            health = json.loads(second.read())
+            assert second.status == 200 and health["files"] is True
+
+            conn.request("PUT", f"/files/{name2}", body=payload2,
+                         headers={**auth, "Content-Type": "application/octet-stream", "Content-Length": str(len(payload2))})
+            third = conn.getresponse()
+            third.read()
+            assert third.status == 200 and received[name2] == payload2
+        finally:
+            conn.close()
+
+        # Invalid filename rejected with 400 (uppercase hex, wrong length, missing ext)
+        for bad in ("not-a-hash.mp4", "A" * 64 + ".mp4", "a" * 63 + ".mp4", "a" * 64):
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            try:
+                conn.request("PUT", f"/files/{bad}", body=b"hi",
+                             headers={**auth, "Content-Type": "application/octet-stream", "Content-Length": "2"})
+                resp = conn.getresponse()
+                resp.read()
+                assert resp.status == 400
+            finally:
+                conn.close()
+
+        # Missing Content-Length rejected with 400
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        try:
+            conn.putrequest("PUT", f"/files/{name}")
+            for k, v in auth.items():
+                conn.putheader(k, v)
+            conn.endheaders()
+            resp = conn.getresponse()
+            resp.read()
+            assert resp.status == 400
+        finally:
+            conn.close()
+    finally:
+        dashboard.shutdown()
+        dashboard.server_close()

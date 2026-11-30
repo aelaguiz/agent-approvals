@@ -23,5 +23,6 @@
   "hub": null,
   "hub_url": null,
   "record_url": null,
+  "public_record_url": null,
   "record_token": null
 }
