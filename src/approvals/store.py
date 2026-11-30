@@ -537,6 +537,7 @@ class Record:
         self.fresh = None   # (when, revisions) of the last whole look, good for a moment and dropped by any write
         self.writes = 0
         self.shared = (None, [])   # (the look's revisions, its cards): the copy readers that only read share
+        self.shared_at = 0.0   # when that copy was made
 
     def call(self, method, path, body=None):
         """(HTTP status, JSON body). A missing card (404) and a changed one (409) are answers; a write the record's
@@ -608,22 +609,36 @@ class Record:
         moment at the record left dozens of looks queued here, each ask timed out, and the next round added more:
         no machine could reach the hub from 6:20 to 6:40 am on November 26 (Studio). So one look runs at a time, the
         asks that arrive during it take its answer, and a look stays good for two seconds unless a card is written."""
-        with self.looking:
-            fresh, writes = self.fresh, self.writes
-            if fresh and time.monotonic() - fresh[0] < 2:
-                revs = fresh[1]
-            else:
-                started = time.monotonic()
-                revs = self._look()
-                if self.writes == writes:
-                    self.fresh = (started, revs)
-            if shared and self.shared[0] is revs:
+        # A reader that only reads doesn't wait behind a slow look: with a copy under a minute old it takes that copy.
+        # A slow record held every machine's /due behind one look for over 30 s, their asks timed out, and Amir's
+        # answer on AP-3275 waited (Studio, November 30, 7:09 to 7:11 am).
+        if shared and self.shared[0] is not None and time.monotonic() - self.shared_at < 60:
+            if not self.looking.acquire(blocking=False):
                 return self.shared[1]
-            with self.lock:
-                out = [marshal.loads(self.cache[rid][1]) for rid in sorted(revs) if rid in self.cache]
-            if shared:
-                self.shared = (revs, out)
-            return out
+        else:
+            self.looking.acquire()
+        try:
+            return self._all_locked(shared)
+        finally:
+            self.looking.release()
+
+    def _all_locked(self, shared):
+        fresh, writes = self.fresh, self.writes
+        if fresh and time.monotonic() - fresh[0] < 2:
+            revs = fresh[1]
+        else:
+            started = time.monotonic()
+            revs = self._look()
+            if self.writes == writes:
+                self.fresh = (started, revs)
+        if shared and self.shared[0] is revs:
+            return self.shared[1]
+        with self.lock:
+            out = [marshal.loads(self.cache[rid][1]) for rid in sorted(revs) if rid in self.cache]
+        if shared:
+            self.shared = (revs, out)
+            self.shared_at = time.monotonic()
+        return out
 
     def _look(self):
         revs = {c["id"]: c["rev"] for c in self.call("GET", "/api/cards")[1]["cards"]}
