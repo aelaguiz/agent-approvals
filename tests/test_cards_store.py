@@ -196,12 +196,11 @@ def test_messages_to_agents_are_one_line():
 
 def test_a_reader_takes_the_last_copy_while_a_slow_look_runs():
     """A slow record held every machine's /due behind one look for over 30 s (Studio, November 30): a reader that only
-    reads, with a copy under a minute old, takes that copy instead of waiting."""
+    reads takes the last shared copy instead of waiting."""
     import threading
     from approvals.store import Record
     r = Record("http://record.invalid", "t")
     r.shared = ({"AP-1": 1}, [{"id": "AP-1"}])
-    r.shared_at = __import__("time").monotonic()
     r.looking.acquire()   # a look is running
     try:
         got = []

@@ -582,7 +582,6 @@ class Record:
         self.fresh = None   # (when, revisions) of the last whole look, good for a moment and dropped by any write
         self.writes = 0
         self.shared = (None, [])   # (the look's revisions, its cards): the copy readers that only read share
-        self.shared_at = 0.0   # when that copy was made
 
     def call(self, method, path, body=None):
         """(HTTP status, JSON body). A missing card (404) and a changed one (409) are answers; a write the record's
@@ -654,10 +653,11 @@ class Record:
         moment at the record left dozens of looks queued here, each ask timed out, and the next round added more:
         no machine could reach the hub from 6:20 to 6:40 am on November 26 (Studio). So one look runs at a time, the
         asks that arrive during it take its answer, and a look stays good for two seconds unless a card is written."""
-        # A reader that only reads doesn't wait behind a slow look: with a copy under a minute old it takes that copy.
+        # A reader that only reads doesn't wait behind a slow look: while one runs it takes the last shared copy.
         # A slow record held every machine's /due behind one look for over 30 s, their asks timed out, and Amir's
-        # answer on AP-3275 waited (Studio, November 30, 7:09 to 7:11 am).
-        if shared and self.shared[0] is not None and time.monotonic() - self.shared_at < 60:
+        # answer on AP-3275 waited (Studio, November 30, 7:09 to 7:11 am). A minute's limit on that copy's age made
+        # them wait again whenever the hub's own sweep kept the record busy past it (13:09 to 13:11 the same day).
+        if shared and self.shared[0] is not None:
             if not self.looking.acquire(blocking=False):
                 return self.shared[1]
         else:
@@ -682,7 +682,6 @@ class Record:
             out = [marshal.loads(self.cache[rid][1]) for rid in sorted(revs) if rid in self.cache]
         if shared:
             self.shared = (revs, out)
-            self.shared_at = time.monotonic()
         return out
 
     def _look(self):
