@@ -133,6 +133,9 @@ def part_id(part, j):
     return str(part.get("id") or j)
 
 
+# A Process V2 stop's address, as pd prints it under the ask: the process's number and the stop's (PV-29:9).
+STOP = re.compile(r"PV-[0-9]+:[0-9]+")
+
 # A choice named by a key ("C", "Option 2") sends him to look up what it stands for, on a card that may not say.
 KEY_NAME = re.compile(r"(?:option|choice|plan)?\s*(?:[a-z]|\d{1,2})[.):]?", re.I)
 
@@ -262,6 +265,12 @@ def validate(card, revision=False):
     ev = card.get("evidence")
     if ev is not None and not (isinstance(ev, str) or (isinstance(ev, list) and all(isinstance(x, str) for x in ev))):
         errs.append("evidence must be text, or a list of text items: notes, links, or file paths")
+    if ("stop" in card or "action" in card) and not (
+            isinstance(card.get("stop"), str) and STOP.fullmatch(card["stop"])
+            and type(card.get("action")) is int and card["action"] > 0):
+        errs.append('stop and action go together, when the card comes out of a Process V2: the stop\'s address and the '
+                    'action\'s number as pd prints them under the ask ("stop": "PV-29:9", "action": 2); a card from no '
+                    'process names neither')
     if revision and not str(card.get("changes", "")).strip():
         errs.append("changes is required on a new version: say what changed from the last one")
     errs += _validate_recipients(card)
@@ -1021,13 +1030,19 @@ def set_pos(rec):
 def frame_line(rec, card):
     """What the card belongs to, where it sits in its set, and who sent it. Part of is set in place on the record
     (`approvals status --part-of`), else the card's own, followed by the id of the pod dashboard's thing the card
-    decides (`about`). A card from before the frame line, never given one, has none."""
+    decides (`about`). A card from a Process V2's stop names the process, the stop's place and the action in place of
+    Part of, as the record reads them (store.Record.came_from). A card from before the frame line, never given one,
+    has none."""
     pos = set_pos(rec)
     about = card.get("about")
-    if not has_frame(rec, card) and not pos and not about:
+    came = rec.get("from")
+    if not came and not has_frame(rec, card) and not pos and not about:
         return None
     name = part_of(rec, card)
-    if about:   # the record's thing his answer lands on, by the id the pod dashboard shows it under
+    if came:
+        head = [f"From {esc(came['process']['title'])} {esc(came['process']['id'])} · Stop {came['stop']['place']}"
+                f" · {esc(came['action']['on'])}"]
+    elif about:   # the record's thing his answer lands on, by the id the pod dashboard shows it under
         head = [f"Part of: {esc(name)} · {esc(about)}" if name else f"Part of: {esc(about)}"]
     else:
         head = [f"Part of: {esc(name)}"] if name else [] if pos else ["Stands alone"]

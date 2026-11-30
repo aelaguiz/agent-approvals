@@ -561,6 +561,16 @@ class Record:
             raise StoreError(f"the record ({self.url}) isn't answering: {e}")
 
     @staticmethod
+    def came_from(body):
+        """The card the record answered with, carrying the Process V2 stop and action it came from under "from" when
+        it names one (the record computes it from the card's stop and action; the frame line names it). It is never
+        written back: put sends the card without it."""
+        rec = body["record"]
+        if body.get("from"):
+            rec["from"] = body["from"]
+        return rec
+
+    @staticmethod
     def keep_views(rec):
         from . import cards
         for n, v in enumerate(rec.get("versions") or [], 1):
@@ -570,20 +580,21 @@ class Record:
     def create(self, rec, media=None):
         """A new card, given its number by the record; its pop-ups are drawn by the write that follows, which knows
         the number they carry."""
-        return self.call("POST", "/api/cards", {"record": rec, "media": media or []})[1]["record"]
+        return self.came_from(self.call("POST", "/api/cards", {"record": rec, "media": media or []})[1])
 
     def read(self, rid):
         code, body = self.call("GET", f"/api/cards/{rid}")
         if code == 404:
             raise FileNotFoundError(f"no request {rid}")
-        return body["record"], body["rev"]
+        return self.came_from(body), body["rev"]
 
     def put(self, rec, rev=None, media=None):
         """The new revision, or None when the card changed since rev. Without rev, written over what is there."""
         self.keep_views(rec)
+        doc = {k: v for k, v in rec.items() if k != "from"}
         while True:
             at = rev if rev is not None else self.read(rec["id"])[1]
-            code, body = self.call("PUT", f"/api/cards/{rec['id']}", {"record": rec, "rev": at, "media": media or []})
+            code, body = self.call("PUT", f"/api/cards/{rec['id']}", {"record": doc, "rev": at, "media": media or []})
             if code == 200:
                 return body["rev"]
             if rev is not None:
@@ -622,6 +633,7 @@ class Record:
             moved = [rid for rid, rev in revs.items() if self.cache.get(rid, (None,))[0] != rev]
             for i in range(0, len(moved), 200):
                 for c in self.call("POST", "/api/cards/read", {"ids": moved[i:i + 200]})[1]["cards"]:
+                    self.came_from(c)
                     versions = c["record"].get("versions") or []
                     lacking = any("views" not in v for v in versions)
                     for v in versions:
