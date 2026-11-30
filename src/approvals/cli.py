@@ -451,10 +451,7 @@ def _submit_one(card, a, set_pos, thread=None):
         rec["thread"] = thread
     if set_pos:
         rec["set"] = set_pos
-    try:
-        rec = store.create(rec, media)
-    except store.Refused as refused:
-        _die(str(refused))
+    rec = store.create(rec, media)
     try:
         ts = slackapi.post(cards.card_blocks(rec, 1, "open"), cards.card_text(rec, 1), **config.channel_args(rec))
     except Exception:
