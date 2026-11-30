@@ -26,7 +26,9 @@ label_for = if [ "$(1)" = "$(APPROVALS_HOME)" ]; then echo $(LABEL); else echo $
 unit_for = if [ "$(1)" = "$(APPROVALS_HOME)" ]; then echo $(UNIT); else echo $(UNIT)-$$(basename $(1)); fi
 # A workspace gets a service on this machine only when this machine can post as its bot: the full service on the
 # workspace's hub, delivery to this machine's own sessions elsewhere. `approvals role` says which, or why neither.
-served = { role=$$(APPROVALS_HOME=$(1) $(BIN) role); case "$$role" in hub|delivery) true;; *) echo "== $(1): no service here ($$role)"; false;; esac; }
+# Only a plain "none: why" takes a service away. A role that gives no answer stops the install and leaves the service as
+# it was: between 1:14 and 1:23 pm on November 30, 2026, installs removed the running listeners of five machines.
+served = { role=$$(APPROVALS_HOME=$(1) $(BIN) role); case "$$role" in hub|delivery) true;; none:*) echo "== $(1): no service here ($$role)"; false;; *) echo "FAIL: approvals role gave no answer for $(1) ($$role); its service is left as it was"; exit 1;; esac; }
 
 .PHONY: install install_cli install_skill install_config machine_file install_service service_tools install_launchd install_systemd verify_install uninstall test test-live
 

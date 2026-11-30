@@ -1139,8 +1139,13 @@ def cmd_team(a):
 
 def cmd_role(a):
     """What this machine's service does for the workspace: hub, delivery, or none (with why), for the installer."""
+    # Read from this machine's files only. With require(), which also reads who may answer from the hub or the record,
+    # an install while the M5 was off the network got no answer and removed five machines' running listeners
+    # (November 30, 2026, 1:14 to 1:23 pm).
     try:
-        config.require()
+        gaps = config.missing()
+        if gaps:
+            raise config.ConfigError(f"{config.CONFIG} needs: {', '.join(gaps)} (see config.example.json)")
         config.bot_token()
     except config.ConfigError as e:
         print(f"none: {e}")
