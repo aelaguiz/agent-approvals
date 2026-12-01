@@ -621,6 +621,10 @@ class Record:
         for n, v in enumerate(rec.get("versions") or [], 1):
             if "views" not in v:
                 v["views"] = cards.views(rec, n)
+        if cards.ap_handoff(rec) and cards.handed(rec):
+            v = rec["versions"][-1]
+            if "send_to_amir" not in v["views"]:
+                v["views"]["send_to_amir"] = cards.hand_back_view(rec, len(rec["versions"]))
 
     def create(self, rec, media=None):
         """A new card, given its number by the record; its pop-ups are drawn by the write that follows, which knows

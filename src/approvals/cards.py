@@ -814,6 +814,10 @@ def handed(rec):
                 and rec["status"] in ("pending", "question"))
 
 
+def ap_handoff(rec):
+    return rec["id"].startswith("AP-")
+
+
 def responded(rec, send):
     """The teammate's latest response on this version since the hand-off."""
     at = datetime.fromisoformat(send["at"])
@@ -1042,7 +1046,8 @@ def _card_blocks(rec, n, mode, compact=False, origin=True, deputy=True):
             name = esc(send["name"])
             if send.get("handed_back_at"):
                 at = clock(datetime.fromisoformat(send["handed_back_at"]))
-                blocks.append(ctx(f"↩️ {name} handed it back, {at}."))
+                note = f"\n{name}'s note: {esc(send['return_note'])}" if send.get("return_note") else ""
+                blocks.append(ctx(f"↩️ {name} handed it back, {at}.{note}"))
             elif send.get("returned_at") and not send.get("returned_by"):
                 due = when(datetime.fromisoformat(send["return_at"]))
                 blocks.append(ctx(f"↩️ {name} hadn't answered by {due}, so it's back with you."))
@@ -1199,6 +1204,28 @@ def _small_state(rec):
     return esc(status or "")
 
 
+def hand_actions(rec, send):
+    value = f"{rec['id']}|{send['version']}"
+    approver = config.card_target(rec)["approver_name"]
+    buttons = [button(f"Send to {approver}", value + "|send_to_amir")]
+    if not send.get("snoozed_count") and not responded(rec, send):
+        buttons.append(button("+1 workday (1 left)", value + "|snooze_handoff"))
+    return {"type": "actions", "block_id": f"ap|{value}|handoff", "elements": buttons}
+
+
+def hand_warning_blocks(entries):
+    if not entries:
+        return [md("These approvals no longer need your attention here.")]
+    approver = esc(config.card_target(entries[0][0])["approver_name"])
+    blocks = [md(f"*Approvals coming due*\nThese go back to {approver} at the times below if still unanswered.")]
+    for rec, send in entries:
+        due = datetime.fromisoformat(send["return_at"])
+        local_time = f"<!date^{int(due.timestamp())}^{{date_short_pretty}} at {{time}}|{when(due)}>"
+        blocks.extend([md(f"<{rec['link']}|{rec['id']}> · {esc(rec['title'])}\nReturns {local_time}"),
+                       hand_actions(rec, send)])
+    return blocks
+
+
 def also_blocks(rec, send):
     n = send["version"]
     approver = esc(config.card_target(rec)["approver_name"])
@@ -1210,7 +1237,13 @@ def also_blocks(rec, send):
     elif n != len(rec["versions"]):
         state = "A newer version replaced this one."
     elif send.get("handed_back_at"):
-        state = f"↩️ You handed it back to {approver}, {when(datetime.fromisoformat(send['handed_back_at']))}"
+        at = when(datetime.fromisoformat(send["handed_back_at"]))
+        if send.get("handed") and ap_handoff(rec) and "return_note" in send:
+            blocks = [header(rec["versions"][n - 1]["card"]["title"]), ctx(f"↩️ Sent to {approver}, {at}.")]
+            if send["return_note"]:
+                blocks.append(ctx(f"Your note: {esc(send['return_note'])}"))
+            return [*blocks, link]
+        state = f"↩️ You handed it back to {approver}, {at}"
     elif (send.get("handed") or send.get("sent_at")) and rec["status"] in ("pending", "question"):
         last = f"{approver} has this card too. Whoever answers first has answered."
         if send.get("handed"):
@@ -1225,9 +1258,13 @@ def also_blocks(rec, send):
                 intro += "\nSent outside your working hours because it can't wait for morning."
             first = ctx(intro)
             end = [md(f"*Why you:* {esc(send['why'])}")]
-        end += [{"type": "actions", "block_id": f"ap|{rec['id']}|{n}|notmine", "elements": [
-                    button("Not mine", f"{rec['id']}|{n}|notmine")]},
-                ctx(f"{last} · <{rec['link']}|Open it in #approvals>")]
+        if send.get("handed") and ap_handoff(rec):
+            if not send.get("returned_at"):
+                end.append(hand_actions(rec, send))
+        else:
+            end.append({"type": "actions", "block_id": f"ap|{rec['id']}|{n}|notmine", "elements": [
+                button("Not mine", f"{rec['id']}|{n}|notmine")]})
+        end.append(ctx(f"{last} · <{rec['link']}|Open it in #approvals>"))
         blocks = _card_blocks(rec, n, "open", origin=False, deputy=False)
         room = BLOCKS_MAX - 1 - len(end)
         if len(blocks) > room:
@@ -1662,12 +1699,25 @@ def _offer_blocks(rec, n, card):
 
 # ---------- pop-ups ----------
 
+HANDOFF_NOTE_MAX = 500
+
+
 def _modal(title, blocks, meta, submit=None):
     view = {"type": "modal", "callback_id": "approvals", "private_metadata": meta,
             "title": plain(title, 24), "close": plain("Cancel", 24), "blocks": blocks}
     if submit:
         view["submit"] = plain(submit, 24)
     return view
+
+
+def hand_back_view(rec, n):
+    approver = config.card_target(rec)["approver_name"]
+    label = f"Send to {approver}"
+    return _modal(label, [
+        ctx(esc(rec["versions"][n - 1]["card"]["title"])),
+        {"type": "input", "block_id": "words", "optional": True, "label": plain("One-line note (optional)"),
+         "element": {"type": "plain_text_input", "action_id": "words", "max_length": HANDOFF_NOTE_MAX}},
+    ], f"{rec['id']}|{n}|send_to_amir", label)
 
 
 def change_view(rec, n, j=None):

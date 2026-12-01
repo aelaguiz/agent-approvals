@@ -24,6 +24,11 @@ def broadcasts(slack):
     return [(blocks[0]["text"]["text"], kw["thread_ts"]) for _, blocks, kw in slack.posts if kw.get("broadcast")]
 
 
+def warnings(slack):
+    return [(ts, blocks) for ts, blocks, kw in slack.posts
+            if kw.get("channel_id") == DM and slack.texts[ts].startswith("Approvals coming due:")]
+
+
 def menu(blocks):
     return [e for b in blocks if b["type"] == "actions" for e in b["elements"] if e["type"] == "overflow"]
 
@@ -218,6 +223,8 @@ def test_a_friday_evening_hand_off_starts_its_return_clock_when_it_reaches_the_t
     now += timedelta(seconds=1)
     L.sweep()
     assert slack.opens == [USER] and latest()[1]["sent_at"] == store.iso(now)
+    now = store.parse(send["return_at"]) - timedelta(hours=1)
+    L.sweep()
     now = store.parse(send["return_at"])
     L.sweep()
     assert latest()[1]["returned_at"] == store.iso(now)
@@ -446,7 +453,9 @@ def test_the_sweep_returns_an_unanswered_card_once_at_its_return_time(team, slac
     hand("morgan")
     L = listener.Listener()
     L.sweep()
-    now += timedelta(hours=3, seconds=-1)
+    now += timedelta(hours=2)
+    L.sweep()
+    now += timedelta(hours=1, seconds=-1)
     L.sweep()
     assert cards.handed(store.load(RID)) and not broadcasts(slack)
     now += timedelta(seconds=1)
@@ -456,11 +465,177 @@ def test_the_sweep_returns_an_unanswered_card_once_at_its_return_time(team, slac
     assert send["returned_at"] == store.iso(now) and "returned_by" not in send
     assert digest.waiting(rec) and core.can_answer(rec, send["user"])
     assert [e["name"] for e in rec["events"] if e["kind"] == "returned"] == ["Morgan"]
-    assert broadcasts(slack) == [("↩️ <@UAPPROVER> Morgan hasn't answered this in 3 working hours, so it's back with you.", rec["thread_ts"])]
+    assert broadcasts(slack) == [("↩️ <@UAPPROVER> Morgan hadn't answered by Mon 3:00 pm, so it's back with you.", rec["thread_ts"])]
+    assert slack.notes == [(send["ts"], "Sent back to Sam so work isn't blocked. No action needed unless you want to add context.")]
     assert "Morgan hadn't answered by Mon 3:00 pm, so it is back with Sam." in to(RID, "deputy")[-1]["text"]
     channel = txt(cards.card_blocks(rec, 1, core.mode_for(rec)))
     assert "↩️ Morgan hadn't answered by Mon 3:00 pm, so it's back with you." in channel and "left this for you" in channel
     assert BACK in txt(cards.also_blocks(rec, send)[-1])
+
+
+def test_one_warning_batches_a_teammates_cards_due_within_five_minutes(team, slack, monkeypatch):
+    now = NOW
+    monkeypatch.setattr(store, "now", lambda: now)
+    card()
+    hand()
+    L = listener.Listener()
+    L.sweep()
+    second = "AP-0002"
+    now += timedelta(minutes=3)
+    card(second)
+    click("hand:riley", user=APPROVER, channel=CHANNEL, rid=second)
+    third = "AP-0003"
+    card(third)
+    click("hand:morgan", user=APPROVER, channel=CHANNEL, rid=third)
+    L.sweep()
+
+    now = NOW + timedelta(hours=2, seconds=-1)
+    L.sweep()
+    assert not warnings(slack)
+    now += timedelta(seconds=1)
+    L.sweep()
+    listener.Listener().sweep()  # the record, not the listener process, remembers the warning
+    [(ts, blocks)] = warnings(slack)
+    assert values(blocks) == [f"{rid}|1|{action}" for rid in (RID, second) for action in ("send_to_amir", "snooze_handoff")]
+    assert "Send to Sam" in txt(blocks) and "+1 workday (1 left)" in txt(blocks)
+    for rid, delta in ((RID, timedelta()), (second, timedelta(minutes=3))):
+        _, send = latest(rid)
+        assert send["warned_at"] == store.iso(now) and send["warning_ts"] == ts
+        assert store.parse(send["return_at"]) == NOW + timedelta(hours=3) + delta
+    assert "warned_at" not in latest(third)[1]
+
+
+def test_warning_counts_working_time_across_the_weekend_in_the_teammates_zone(team, slack, monkeypatch):
+    team["team"]["riley"].update(zone="America/New_York", quiet=["18:00", "09:00"])
+    config.CONFIG.write_text(json.dumps(team))
+    now = store.parse("2026-01-16T20:30:00+00:00")  # Friday 3:30 pm for Riley
+    monkeypatch.setattr(store, "now", lambda: now)
+    card()
+    hand()
+    L = listener.Listener()
+    L.sweep()
+    assert latest()[1]["return_at"] == "2026-01-19T09:30:00-05:00"
+    now += timedelta(hours=2, seconds=-1)
+    L.sweep()
+    assert not warnings(slack)
+    now += timedelta(seconds=1)
+    L.sweep()
+    assert len(warnings(slack)) == 1 and store.parse(latest()[1]["warned_at"]) == now
+    now = store.parse("2026-01-19T09:30:00-05:00")
+    L.sweep()
+    assert latest()[1]["returned_at"] == store.iso(now)
+
+
+def test_quiet_hours_delay_the_warning_and_leave_a_full_working_hour(team, slack, monkeypatch):
+    team["team"]["riley"]["quiet"] = ["14:00", "16:00"]
+    config.CONFIG.write_text(json.dumps(team))
+    now = NOW
+    monkeypatch.setattr(store, "now", lambda: now)
+    card()
+    hand()
+    L = listener.Listener()
+    L.sweep()
+    old = store.parse(latest()[1]["return_at"])
+    now = old - timedelta(hours=1)
+    L.sweep()
+    now = old
+    L.sweep()
+    assert not warnings(slack) and not broadcasts(slack)
+
+    now = NOW + timedelta(hours=4)
+    L.sweep()
+    rec, send = latest()
+    assert len(warnings(slack)) == 1 and send["warned_at"] == store.iso(now)
+    assert store.parse(send["return_at"]) == now + timedelta(hours=1)
+    assert store.parse(rec["deadline"]) == store.parse(send["return_at"]) + timedelta(hours=48)
+    now += timedelta(hours=1)
+    L.sweep()
+    assert latest()[1]["returned_at"] == store.iso(now)
+
+
+def test_snooze_adds_eight_working_hours_once_and_warns_again(team, slack, monkeypatch):
+    friday = store.parse("2026-01-16T12:00:00+00:00")
+    now = friday
+    monkeypatch.setattr(store, "now", lambda: now)
+    card()
+    hand()
+    L = listener.Listener()
+    L.sweep()
+    now += timedelta(hours=2)
+    L.sweep()
+    [(warning_ts, blocks)] = warnings(slack)
+    snooze = f"{RID}|1|snooze_handoff"
+    assert snooze in values(blocks)
+
+    click("snooze_handoff")
+    rec, send = latest()
+    assert send["snoozed_count"] == 1 and "warned_at" not in send
+    assert send["return_at"] == "2026-01-19T14:00:00+00:00"
+    assert store.parse(rec["deadline"]) == store.parse(send["return_at"]) + timedelta(hours=48)
+    assert snooze not in values(cards.also_blocks(rec, send))
+    assert snooze not in values([b for ts, b, _ in slack.updates if ts == warning_ts][-1])
+    click("snooze_handoff")
+    assert slack.notices[-1] == "This card has already used its extra workday." and latest() == (rec, send)
+
+    now = store.parse(send["return_at"]) - timedelta(hours=1, seconds=1)
+    L.sweep()
+    assert len(warnings(slack)) == 1 and not broadcasts(slack)
+    now += timedelta(seconds=1)
+    L.sweep()
+    L.sweep()
+    assert len(warnings(slack)) == 2 and snooze not in values(warnings(slack)[-1][1])
+    assert latest()[1]["warned_at"] == store.iso(now)
+    now += timedelta(hours=1)
+    L.sweep()
+    L.sweep()
+    assert len(slack.notes) == 1 and latest()[1]["returned_at"] == store.iso(now)
+
+
+def test_a_reassignment_does_not_give_the_card_another_snooze(team, slack):
+    card()
+    hand()
+    L = listener.Listener()
+    L.sweep()
+    click("snooze_handoff")
+    hand("morgan")
+    L.sweep()
+    rec, send = latest()
+    assert send["name"] == "Morgan" and send["snoozed_count"] == 1
+    assert f"{RID}|1|snooze_handoff" not in values(cards.also_blocks(rec, send))
+    click("snooze_handoff", user=send["user"])
+    assert slack.notices[-1] == "This card has already used its extra workday."
+
+
+@pytest.mark.parametrize("words,note", [(None, ""), ("Tax & shipping\nneed a second look", "Tax & shipping need a second look")])
+def test_send_to_approver_modal_returns_the_card_with_an_optional_note(team, slack, words, note):
+    card()
+    hand()
+    L = listener.Listener()
+    L.sweep()
+    click("send_to_amir", user="UTEAM2")
+    assert not slack.views
+    click("send_to_amir")
+    [view] = slack.views
+    assert view["submit"]["text"] == "Send to Sam" and view["blocks"][1]["optional"]
+    assert "multiline" not in view["blocks"][1]["element"]
+
+    payload = submit_payload(view["private_metadata"], {"words": {"words": {"value": words}}}, user=USER)
+    answer, follow_up = L.handle_submission(payload)
+    assert answer is None
+    rec, send = latest()
+    assert send["handed_back_at"] == store.iso(NOW) and send["return_note"] == note
+    assert digest.waiting(rec) and not core.can_answer(rec, USER) and rec["status"] == "pending"
+    run(follow_up)
+    assert "Sent to Sam" in txt(cards.also_blocks(rec, send)) and not values(cards.also_blocks(rec, send))
+    [broadcast] = broadcasts(slack)
+    if note:
+        assert cards.esc(note) in txt(cards.also_blocks(rec, send))
+        assert cards.esc(note) in txt(cards.card_blocks(rec, 1, core.mode_for(rec)))
+        assert cards.quoted(note) in broadcast[0]
+    else:
+        assert "Your note" not in txt(cards.also_blocks(rec, send))
+    answer, follow_up = L.handle_submission(payload)
+    assert answer["response_action"] == "errors" and follow_up is None
 
 
 def test_a_reply_before_the_hand_off_stops_neither_its_message_nor_its_return(team, slack, monkeypatch, capsys):
@@ -483,6 +658,8 @@ def test_a_reply_before_the_hand_off_stops_neither_its_message_nor_its_return(te
     L.sweep()
     rec, send = latest()
     assert slack.opens == [USER, USER] and send["sent_at"] == store.iso(now) and cards.handed(rec)
+    now = store.parse(send["return_at"]) - timedelta(hours=1)
+    L.sweep()
     now = store.parse(send["return_at"])
     L.sweep()
     assert latest()[1]["returned_at"] == store.iso(now) and len(broadcasts(slack)) == 1
@@ -509,6 +686,8 @@ def test_a_failed_broadcast_leaves_the_card_returned_without_repeating_it(team, 
     card()
     hand()
     L = listener.Listener()
+    L.sweep()
+    monkeypatch.setattr(store, "now", lambda: NOW + timedelta(hours=2))
     L.sweep()
     monkeypatch.setattr(store, "now", lambda: NOW + timedelta(hours=4))
 
@@ -543,7 +722,8 @@ def test_the_direct_message_says_who_handed_it_over_and_when_it_goes_back(team, 
     rec, send = latest()
     blocks = slack.posts[-1][1]
     assert "Sam handed you this card from Tester. It's yours to answer." in txt(blocks[0])
-    assert "Why you" not in txt(blocks) and f"{RID}|1|notmine" in values(blocks)
+    assert "Why you" not in txt(blocks) and f"{RID}|1|notmine" not in values(blocks)
+    assert f"{RID}|1|send_to_amir" in values(blocks) and f"{RID}|1|snooze_handoff" in values(blocks)
     assert f"If it's still waiting at Mon 3:00 pm, it goes back to Sam. · <{rec['link']}|Open it in #approvals>" in txt(blocks[-1])
     assert not menu(blocks) and blocks == cards.also_blocks(rec, send)
 
@@ -605,6 +785,8 @@ def test_the_summary_and_history_name_the_hand_off_and_automatic_return(team, sl
     assert "Riley · handed by you · ⏳ with Riley, back to you Mon 3:00 pm" in txt(digest.summary(store.deputy(), since, [rec]))
     assert "Sam handed v1 to Riley, back to him Jan 12 3:00 pm if unanswered" in "\n".join(cli._happened(rec))
     L = listener.Listener()
+    L.sweep()
+    monkeypatch.setattr(store, "now", lambda: NOW + timedelta(hours=2))
     L.sweep()
     monkeypatch.setattr(store, "now", lambda: NOW + timedelta(hours=3))
     L.sweep()

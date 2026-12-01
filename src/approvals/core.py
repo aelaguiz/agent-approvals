@@ -574,10 +574,14 @@ def settle(rec):
     rec["open_question"] = None
 
 
-def press(rec, n, what, by):
+def press(rec, n, what, by, return_note=None):
     """A button press on a card: what it says, applied to the record. Pop-ups are opened elsewhere."""
     if what == "notmine":
         return hand_back(rec, n, by)
+    if what == "send_to_amir":
+        return hand_back(rec, n, by, note=return_note, require_hand=True)
+    if what == "snooze_handoff":
+        return snooze_hand(rec, n, by)
     if what == "mine":
         return take_mine(rec, n, by)
     if what.startswith("hand:"):
@@ -730,21 +734,111 @@ def send_after(now, quiet, days=WEEKDAYS, zone=None):
     return store.iso(datetime.combine(day, end, local.tzinfo))
 
 
-def work_after(start, hours, work, days=WEEKDAYS, zone=None):
+def _work_spans(work, quiet=None):
     opens, closes = (time.fromisoformat(t) for t in work)
     if opens >= closes:
         raise ValueError("work must start before it ends on the same day")
+    if not quiet:
+        return [(opens, closes)]
+    start, end = (time.fromisoformat(t) for t in quiet)
+    if start > end:
+        spans = [(max(opens, end), min(closes, start))]
+    else:
+        spans = [(opens, min(closes, start)), (max(opens, end), closes)]
+    return [(a, b) for a, b in spans if a < b]
+
+
+def work_after(start, hours, work, days=WEEKDAYS, zone=None, quiet=None):
+    spans = _work_spans(work, quiet)
+    if not days or not spans:
+        raise ValueError("working hours must include time outside quiet hours")
     local = _local(start, zone)
     left = timedelta(hours=hours)
     while left > timedelta(0):
-        end = datetime.combine(local.date(), closes, local.tzinfo)
-        if local.isoweekday() in days and local < end:
-            local = max(local, datetime.combine(local.date(), opens, local.tzinfo))
-            if left <= end - local:
-                return local + left
-            left -= end - local
-        local = datetime.combine(local.date() + timedelta(days=1), opens, local.tzinfo)
+        if local.isoweekday() in days:
+            for opens, closes in spans:
+                end = datetime.combine(local.date(), closes, local.tzinfo)
+                if local < end:
+                    local = max(local, datetime.combine(local.date(), opens, local.tzinfo))
+                    if left <= end - local:
+                        return local + left
+                    left -= end - local
+        local = datetime.combine(local.date() + timedelta(days=1), spans[0][0], local.tzinfo)
     return local
+
+
+def hand_schedule(send):
+    person = next((p for p in config.settings()["team"].values() if p["user"] == send["user"]), {})
+    return person.get("work", ["09:00", "18:00"]), person.get("days", WEEKDAYS), person.get("zone"), person.get("quiet")
+
+
+def hand_warning_at(send):
+    """Walk back one working hour, counting the previous workday if the return is early in the day."""
+    work, days, zone, _ = hand_schedule(send)
+    opens, closes = (time.fromisoformat(t) for t in work)
+    local = _local(store.parse(send["return_at"]), zone)
+    left = timedelta(hours=1)
+    while True:
+        start = datetime.combine(local.date(), opens, local.tzinfo)
+        if local.isoweekday() in days and local > start:
+            local = min(local, datetime.combine(local.date(), closes, local.tzinfo))
+            if left <= local - start:
+                return local - left
+            left -= local - start
+        local = datetime.combine(local.date() - timedelta(days=1), closes, local.tzinfo)
+
+
+def hand_warning_open(send, now):
+    work, days, zone, quiet = hand_schedule(send)
+    local = _local(now, zone)
+    return local.isoweekday() in days and any(a <= local.time() < b for a, b in _work_spans(work, quiet))
+
+
+def extend_card_deadline(rec, due):
+    c = card(rec)
+    hours = c.get("deadline_hours") or cards.TYPES[c["type"]]["hours"]
+    deadline = due.astimezone(store.parse(rec["deadline"]).tzinfo) + timedelta(hours=hours)
+    rec["deadline"] = store.iso(max(store.parse(rec["deadline"]), deadline))
+
+
+def set_hand_return(rec, send, due):
+    send["return_at"] = store.iso(due)
+    extend_card_deadline(rec, due)
+    rec["card_dirty"] = True
+
+
+def awaiting_hand_return(rec):
+    """The current delivered hand-off, only while it still awaits a first answer."""
+    if cards.handed(rec):
+        send = cards.also_on(rec, len(rec["versions"]))
+        if send.get("sent_at") and not _not_callable(rec, send["version"], send["at"]):
+            return send
+
+
+def check_hand_action(rec, n, by):
+    if bad := _check(rec, n):
+        return bad
+    if not cards.ap_handoff(rec) or not cards.handed(rec):
+        return "gone"
+    send = cards.also_on(rec, n)
+    if send["user"] != by or not send.get("sent_at"):
+        return "gone"
+
+
+def snooze_hand(rec, n, by):
+    if bad := check_hand_action(rec, n, by):
+        return bad
+    send = cards.also_on(rec, n)
+    if send.get("snoozed_count", 0) >= 1:
+        return "This card has already used its extra workday."
+    if not awaiting_hand_return(rec):
+        return "gone"
+    due = work_after(store.parse(send["return_at"]), 8, *hand_schedule(send))
+    set_hand_return(rec, send, due)
+    send["snoozed_count"] = 1
+    send.pop("warned_at", None)
+    store.event(rec, "handoff_snoozed", version=n, name=send["name"], return_at=send["return_at"])
+    return "ok"
 
 
 def add_hand(rec, n, by, person):
@@ -756,12 +850,11 @@ def add_hand(rec, n, by, person):
     at, return_at = store.iso(now), store.iso(due)
     send = {"version": n, "name": person["name"], "user": person["user"], "why": "", "at": at,
             "send_after": after, "handed": {"by": by, "at": at}, "return_at": return_at}
+    if cards.ap_handoff(rec) and any(old.get("snoozed_count") for old in rec.get("also", [])):
+        send["snoozed_count"] = 1
     rec.setdefault("also", []).append(send)
     end_sleep(rec)
-    c = card(rec)
-    hours = c.get("deadline_hours") or cards.TYPES[c["type"]]["hours"]
-    deadline = due.astimezone(now.tzinfo) + timedelta(hours=hours)
-    rec["deadline"] = store.iso(max(store.parse(rec["deadline"]), deadline))
+    extend_card_deadline(rec, due)
     store.event(rec, "handed", version=n, name=send["name"], return_at=return_at)
     rec["card_dirty"] = True
     return send
@@ -934,7 +1027,7 @@ def call(rec, what, why, by, live, also=None, urgent=False):
     return "ok"
 
 
-def hand_back(rec, n, by):
+def hand_back(rec, n, by, note=None, require_hand=False):
     bad = _check(rec, n)
     if bad:
         return bad
@@ -943,12 +1036,21 @@ def hand_back(rec, n, by):
         return "gone"
     if rec["status"] not in ("pending", "question"):
         return "already"
+    if require_hand and (bad := check_hand_action(rec, n, by)):
+        return bad
+    note = " ".join(note.split()) if note else ""
+    if len(note) > cards.HANDOFF_NOTE_MAX:
+        return f"Keep the note to {cards.HANDOFF_NOTE_MAX} characters."
     now = store.now()
     send["handed_back_at"] = store.iso(now)
-    store.event(rec, "also_handed_back", version=n, name=send["name"])
+    if require_hand:
+        send["return_note"] = note
+    store.event(rec, "also_handed_back", version=n, name=send["name"], **({"text": note} if note else {}))
     rec["card_dirty"] = True
     name = send["name"]
-    tell_deputy(rec, f"{name} handed it back as not {name}'s to answer (button {said_in()}, {cards.when(now)}). "
+    reason = f" as not {name}'s to answer" if not require_hand else ""
+    why = f' Note: "{note}".' if note else ""
+    tell_deputy(rec, f"{name} handed it back{reason} (button {said_in()}, {cards.when(now)}).{why} "
                      f"It stays with {who(rec)}; there is nothing to call.")
     return "ok"
 

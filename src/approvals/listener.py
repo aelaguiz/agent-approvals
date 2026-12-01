@@ -65,6 +65,7 @@ ACK_MINUTES = 10         # a delivered answer the agent hasn't acknowledged by t
 ASK_AGAIN_MINUTES = 30   # after that, a reply it hasn't answered is typed in again this often, until it posts on the card
 FETCH_SECONDS = 5        # how often a machine other than the hub asks it for answers to deliver
 WAITING = "hourglass_flowing_sand"   # ⏳ on a card while its decision waits for the agent to catch up
+HAND_WARNING_BATCH = timedelta(minutes=5)
 STRAY_SECONDS = 60       # how often a machine looks for answers whose session turned up on it
 QUIET = 60               # reconnect when Slack hasn't answered a ping for this long
 HELLO = 30               # reconnect when a new connection hasn't heard Slack's hello, which comes within a second or two
@@ -176,6 +177,9 @@ class Listener:
     }
 
     def answer_refusal(self, rec, n, what, user):
+        if what in ("send_to_amir", "snooze_handoff"):
+            bad = core.check_hand_action(rec, n, user)
+            return self.REFUSED[bad] if bad else None
         target = config.card_target(rec)
         if user == target["approver"]:
             return None
@@ -227,7 +231,7 @@ class Listener:
         refused = self.answer_refusal(rec, n, what, user)
         if refused:
             return lambda: slackapi.ephemeral(user, refused, thread_ts, channel_id=channel_id)
-        if what in ("change", "edit", "items") or what.endswith(":change"):
+        if what in ("change", "edit", "items", "send_to_amir") or what.endswith(":change"):
             return lambda: self.open_view(rid, n, what, trigger, user, thread_ts, channel_id, message_ts)
         r, follow_up = self.press(rec, n, what, user)
         if r != "ok":
@@ -289,7 +293,7 @@ class Listener:
 
     def press(self, rec, n, what, user, words=None, until=None):
         """A press of one of the card's buttons, saved, as (result, what follows it): the card and the list redrawn,
-        and for Not mine the line in the thread. The pod dashboard's presses come here too (`approvals press`), and
+        and for a hand-back the line in the thread. The pod dashboard's presses come here too (`approvals press`), and
         its yes or no with a note adds his words as a reply in the thread, in the same write: the two things he does
         in Slack for the same result. Sleep and Wake now are the dashboard's own; they redraw nothing."""
         rid = rec["id"]
@@ -299,11 +303,13 @@ class Listener:
                 return self.answer_refusal(r, n, what, user) or core.sleep(r, n, user, until), None
             if what == "wake":
                 return self.answer_refusal(r, n, what, user) or core.wake(r, n, user), None
-            dm = core.conversation_send(r) if words and user == config.card_target(r)["approver"] else None
-            result = self.answer_refusal(r, n, what, user) or core.press(r, n, what, by=user)
-            if result == "ok" and words:
+            return_note = words if what == "send_to_amir" else None
+            hand_action = what in ("notmine", "send_to_amir", "snooze_handoff")
+            dm = core.conversation_send(r) if words and not hand_action and user == config.card_target(r)["approver"] else None
+            result = self.answer_refusal(r, n, what, user) or core.press(r, n, what, by=user, return_note=return_note)
+            if result == "ok" and words and not hand_action:
                 core.take_replies(r, [(None, words)], react_ts=core.card_ts(r), by=user)
-            send = cards.also_on(r, n) if result == "ok" and what == "notmine" else dm
+            send = cards.also_on(r, n) if result == "ok" and hand_action else dm
             return result, send
         r, send = store.update(rid, apply)
         log.info("click %s v%s %s -> %s", rid, n, what, r)
@@ -311,11 +317,21 @@ class Listener:
             return r, None
         if what in ("sleep", "wake"):
             return r, None
-        if what == "notmine" and send:
-            if send.get("handed"):
-                text = f"{cards.esc(send['name'])} handed this back, so it's back with you."
-                return r, lambda: (self.broadcast_return(rec, text), self.try_refresh(rid), self.refresh_list())
-            return r, lambda: self.try_refresh(rid)
+        if what in ("notmine", "send_to_amir", "snooze_handoff") and send:
+            if not send.get("handed"):
+                return r, lambda: self.try_refresh(rid)
+
+            def after_hand_action():
+                if what != "snooze_handoff":
+                    text = f"{cards.esc(send['name'])} handed this back, so it's back with you."
+                    if note := send.get("return_note"):
+                        text += f"\n{cards.quoted(note)}"
+                    self.broadcast_return(rec, text)
+                self.try_refresh(rid)
+                self.refresh_hand_warning(send)
+                self.refresh_list()
+
+            return r, after_hand_action
         if words:
             name = core.answerer(rec, {"by": user, "version": n})
             return r, lambda: (self.after_submission(rid, "note", words, "dashboard:" + store.iso(), name, send),
@@ -374,6 +390,8 @@ class Listener:
             view = cards.edit_view(rec, n)
         elif what == "items":
             view = cards.items_view(rec, n)
+        elif what == "send_to_amir":
+            view = cards.hand_back_view(rec, n)
         else:
             view = cards.change_view(rec, n, int(what[1:].split(":")[0]) if what.startswith("p") else None)
         if what in ("edit", "items") and channel_id and (thread_ts or message_ts):
@@ -432,6 +450,8 @@ class Listener:
         """A pop-up's answer saved, as (result, what follows it): the items he ticked, his own words, or his change,
         then the card redrawn and his words in the thread. The pod dashboard's Change and Edit the words come here
         too (`approvals press`)."""
+        if what == "send_to_amir":
+            return self.press(rec, n, what, user, words=words)
         rid = rec["id"]
         if what == "items":
             apply = lambda rec: core.decide(rec, n, "approved", by=user, where="pop-up", items=ticked)
@@ -629,6 +649,7 @@ class Listener:
                 return True
 
         records = store.all_records()
+        warnings = collections.defaultdict(list)
         for i, rec in enumerate(records):
             if not rec.get("thread_ts"):
                 continue
@@ -643,19 +664,29 @@ class Listener:
                     and (not send.get("send_after") or store.parse(send["send_after"]) <= store.now())):
                 self.send_also(rec, send)
                 rec = store.load(rec["id"])
-                send = cards.also_on(rec, len(rec["versions"]))
-            if (cards.handed(rec) and send.get("sent_at") and store.parse(send["return_at"]) <= store.now()
-                    and not core._not_callable(rec, send["version"], send["at"])):
-                if store.record():
-                    self.give_own(rec, "return", f"return:{rec['id']}:{send['at']}")
-                else:
-                    self.return_hand(rec)
-                rec = store.load(rec["id"])
+            if send := core.awaiting_hand_return(rec):
+                now = store.now()
+                if cards.ap_handoff(rec) and not send.get("warned_at"):
+                    if core.hand_warning_open(send, now):
+                        at = core.hand_warning_at(send)
+                        if at <= now or (at <= now + HAND_WARNING_BATCH and core.hand_warning_open(send, at)):
+                            warnings[send["user"], send["channel"]].append((at, rec, send))
+                elif store.parse(send["return_at"]) <= now:
+                    if store.record():
+                        key = f"return:{rec['id']}:{send['at']}"
+                        self.give_own(rec, "return", f"{key}:{send['return_at']}" if cards.ap_handoff(rec) else key)
+                    else:
+                        self.return_hand(rec)
+                    rec = store.load(rec["id"])
             if rec.get("card_dirty"):
                 self.try_refresh(rec["id"])
             self.warn_unacknowledged(rec)
             self.ask_again(rec)
             records[i] = rec
+
+        for (_, channel), entries in warnings.items():
+            if min(at for at, _, _ in entries) <= store.now():
+                self.warn_hands(channel, sorted(entries, key=lambda entry: entry[0]))
 
         if config.is_hub():
             for rid in groups.refresh(records):
@@ -687,28 +718,100 @@ class Listener:
         except Exception as e:
             log.warning("direct message for %s failed, will retry: %s", rid, e)
 
-    def return_hand(self, rec):
-        def apply(r):
-            if not cards.handed(r):
-                return
-            n = len(r["versions"])
-            send = cards.also_on(r, n)
+    def warn_hands(self, channel, entries):
+        """One direct message for the teammate's next warnings, with one action row per card."""
+        def current(rec, expected):
+            send = core.awaiting_hand_return(rec)
+            if send and not send.get("warned_at") and (send["ts"], send["return_at"]) == (expected["ts"], expected["return_at"]):
+                return send
+
+        def prepare(rec, expected):
+            send = current(rec, expected)
             now = store.now()
-            if (not send.get("sent_at") or store.parse(send["return_at"]) > now
-                    or core._not_callable(r, n, send["at"])):
+            if not send or not core.hand_warning_open(send, now):
+                return
+            due = core.work_after(now, 1, *core.hand_schedule(send))
+            if due > store.parse(send["return_at"]):
+                core.set_hand_return(rec, send, due)
+            return rec, send
+
+        def save(rec, expected, ts, at):
+            if send := current(rec, expected):
+                due = core.work_after(at, 1, *core.hand_schedule(send))
+                shifted = due > store.parse(send["return_at"])
+                if shifted:
+                    core.set_hand_return(rec, send, due)
+                send.update(warned_at=store.iso(at), warning_ts=ts)
+                rec["card_dirty"] = True
+                return shifted
+            return True  # the card changed while this warning was going out; drop its old buttons
+
+        size = (cards.BLOCKS_MAX - 1) // 2
+        for i in range(0, len(entries), size):
+            chunk = entries[i:i + size]
+            try:
+                batch = [pair for _, rec, send in chunk
+                         if (pair := store.update(rec["id"], lambda r: prepare(r, send)))]
+                if not batch:
+                    continue
+                text = "Approvals coming due: " + ", ".join(rec["id"] for rec, _ in batch)
+                ts = slackapi.post(cards.hand_warning_blocks(batch), text, channel_id=channel)
+                at = store.now().replace(microsecond=0)
+                changed = False
+                for rec, send in batch:
+                    changed = store.update(rec["id"], lambda r: save(r, send, ts, at)) or changed
+                if changed:
+                    self.refresh_hand_warning(dict(channel=channel, warning_ts=ts))
+            except Exception:
+                log.exception("hand-off warning for %s failed", ", ".join(rec["id"] for _, rec, _ in chunk))
+
+    def refresh_hand_warning(self, send):
+        if not (ts := send.get("warning_ts")):
+            return
+        channel = send["channel"]
+        try:
+            entries = []
+            for rec in store.all_records():
+                current = core.awaiting_hand_return(rec)
+                if current and (current.get("channel"), current.get("warning_ts")) == (channel, ts):
+                    entries.append((rec, current))
+            blocks = cards.hand_warning_blocks(entries)
+            slackapi.update(ts, blocks, "Approvals coming due" if entries else "These approvals no longer need your attention here.",
+                            channel_id=channel)
+        except Exception:
+            log.exception("refreshing hand-off warning failed")
+
+    def return_hand(self, rec):
+        expected = cards.also_on(rec, len(rec["versions"]))
+
+        def apply(r):
+            send = core.awaiting_hand_return(r)
+            now = store.now()
+            if (not send or not expected or send["ts"] != expected.get("ts") or store.parse(send["return_at"]) > now
+                    or (cards.ap_handoff(r) and not send.get("warned_at"))):
                 return
             send["returned_at"] = store.iso(now)
             name = send["name"]
             due = cards.when(store.parse(send["return_at"]))
-            store.event(r, "returned", version=n, name=name)
+            store.event(r, "returned", version=send["version"], name=name)
             r["card_dirty"] = True
             core.tell_deputy(r, f"{name} hadn't answered by {due}, so it is back with {core.who(r)}.")
-            return name
-        name = store.update(rec["id"], apply)
-        if name:
-            hours = config.settings()["handoff_hours"]
-            self.broadcast_return(rec, f"{cards.esc(name)} hasn't answered this in {hours} working hours, so it's back with you.")
-        return name
+            return send
+        send = store.update(rec["id"], apply)
+        if send:
+            name = cards.esc(send["name"])
+            if cards.ap_handoff(rec):
+                self.broadcast_return(rec, f"{name} hadn't answered by {cards.when(store.parse(send['return_at']))}, so it's back with you.")
+                receipt = f"Sent back to {core.who(rec)} so work isn't blocked. No action needed unless you want to add context."
+                try:
+                    slackapi.note(send["ts"], receipt, channel_id=send["channel"])
+                except Exception:
+                    log.exception("hand-off receipt for %s failed", rec["id"])
+                self.refresh_hand_warning(send)
+            else:
+                hours = config.settings()["handoff_hours"]
+                self.broadcast_return(rec, f"{name} hasn't answered this in {hours} working hours, so it's back with you.")
+        return send
 
     def broadcast_return(self, rec, words):
         approver = config.card_target(rec)["approver"]
@@ -1001,7 +1104,7 @@ class Listener:
                 if what == "comment":
                     r, follow_up = self.comment(rec, user, words or "", a["id"],
                                                 (a.get("detail") or {}).get("pictures") or [])
-                elif what in ("change", "edit", "items") or what.endswith(":change"):
+                elif what in ("change", "edit", "items", "send_to_amir") or what.endswith(":change"):
                     r, follow_up = self.submit(rec, n, what, words or "", user, f"answer:{a['id']}", a.get("items"))
                 else:
                     r, follow_up = self.press(rec, n, what, user, words=words, until=a.get("until_at"))
@@ -1022,7 +1125,7 @@ class Listener:
                 r = store.update(rid, expire_due)
                 follow_up = lambda: (self.try_refresh(rid), self.refresh_list())
             elif what == "return":
-                r = "ok" if self.return_hand(rec) else "gone"
+                r = "ok" if n == len(rec["versions"]) and self.return_hand(rec) else "gone"
                 follow_up = lambda: (self.try_refresh(rid), self.refresh_list())
             else:
                 detail = a["detail"]

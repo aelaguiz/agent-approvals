@@ -375,11 +375,27 @@ def test_a_hand_off_not_answered_in_time_comes_back_through_the_record(hub, reco
     carried(hub, record, "hand:riley")
     hub.sweep()
     _, send = latest()
+    monkeypatch.setattr(store, "now", lambda: store.parse(send["return_at"]) - timedelta(hours=1))
+    hub.sweep()
     monkeypatch.setattr(store, "now", lambda: store.parse(send["return_at"]) + timedelta(minutes=1))
     hub.sweep()
     row = record.rows[-1]
     assert (row["via"], row["what"]) == ("timer", "return") and row.get("carried")
     assert store.load(RID)["events"][-1]["kind"] == "returned"
+
+
+def test_handoff_actions_are_carried_out_from_the_record(hub, record, slack):
+    card()
+    assert "send_to_amir" not in store.load(RID)["versions"][0]["views"]
+    carried(hub, record, "hand:riley")
+    hub.sweep()
+    rec, send = latest()
+    assert rec["versions"][0]["views"]["send_to_amir"]["private_metadata"] == f"{RID}|1|send_to_amir"
+    assert carried(hub, record, "snooze_handoff", via="slack", by=USER) is None
+    assert record.rows[-1].get("carried") and latest()[1]["snoozed_count"] == 1
+    assert carried(hub, record, "snooze_handoff", via="slack", by=USER) == "This card has already used its extra workday."
+    assert carried(hub, record, "send_to_amir", via="slack", by=USER, words="Check the revised total.") is None
+    assert record.rows[-1].get("carried") and latest()[1]["return_note"] == "Check the revised total."
 
 
 def test_the_deputys_call_is_taken_by_the_record_and_carried_out_by_the_hub(hub, record, monkeypatch, capsys):
