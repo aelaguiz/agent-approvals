@@ -125,6 +125,50 @@ def cmd_guide(a):
           "references/cards.md.")
 
 
+def _found_citations(card, skip_id=None):
+    found = []
+    for cited in core.cited_cards(card, skip_id=skip_id):
+        if cited.get("missing"):
+            print(f"Warning: cannot read cited card {cited['id']}: {core.one_line(cited['error'])}", file=sys.stderr)
+        else:
+            found.append(cited)
+    return found
+
+
+def _check_cited_attribution(card, skip_id=None):
+    card = {k: v for k, v in card.items() if k != "corrections_seen"}
+    cited = _found_citations(card, skip_id=skip_id)
+    if not cited:
+        return
+
+    text = "\n".join(core.card_strings(card))
+
+    def mentions(word, in_text):
+        return re.search(rf"\b{re.escape(word)}\b", in_text, re.I)
+
+    deputies = [c["id"] for c in cited if c["decision"]["kind"] == "deputy"]
+    # Keep semicolons inside a sentence, including in a parenthetical about a cited card.
+    deputy_claims = [sentence for line in text.splitlines() for sentence in re.split(r"(?<=[.!?])\s+", line)
+                     if re.search(r"\b(deputy|has not seen|hasn't seen|did not see|didn't see|never saw)\b", sentence, re.I)
+                     and not any(mentions(cid, sentence) for cid in deputies)]
+    errors, fixes = [], []
+    for c in cited:
+        cid, d = c["id"], c["decision"]
+        kind, name = d["kind"], d["name"]
+        if kind == "deputy" and not (mentions("deputy", text) or mentions(name, text)):
+            error, fix = "the card doesn't credit the deputy", f"credit {name} as deputy"
+        elif kind == "teammate" and name and not mentions(name, text):
+            error, fix = "the card doesn't name the teammate who approved it", f"credit {name} by name"
+        elif kind == "approver" and any(mentions(cid, sentence) for sentence in deputy_claims):
+            error, fix = "the card credits a deputy or says the approver did not see it", f"credit {name} directly"
+        else:
+            continue
+        errors.append(f"{cid}: {d['text']}, but {error}.")
+        fixes.append(f"{cid}: {fix}.")
+    if errors:
+        _die("Card refused:\n- " + "\n- ".join(errors) + "\nFix cited approvals: " + " ".join(fixes))
+
+
 def cmd_read(a):
     loaded = []
     for path in a.card:
@@ -143,7 +187,8 @@ def cmd_read(a):
         _die(f"Cannot read the open corrections: {e}")
     try:
         settings = config.settings()
-        briefs = [reader.brief(card, settings) for card in loaded]
+        cited_per_card = [_found_citations(card) for card in loaded]
+        briefs = [reader.brief(card, settings, cited=cited) for card, cited in zip(loaded, cited_per_card)]
     except (OSError, UnicodeError, ValueError, TypeError, KeyError, AttributeError) as e:
         print(f"Cannot prepare reader: {e}", file=sys.stderr)
         raise SystemExit(2)
@@ -177,10 +222,15 @@ def cmd_read(a):
                     stderr = stderr.decode(errors="replace")
                 tail = "\n".join((output + "\n" + stderr).strip().splitlines()[-20:])
                 print(f"{path}: reader {reason}" + (f"\n{tail}" if tail else ""), file=sys.stderr)
-    for path, card, open_ones in zip(a.card, loaded, unnamed):
-        if open_ones:
+    for path, card, open_ones, cited in zip(a.card, loaded, unnamed, cited_per_card):
+        if open_ones or cited:
             print(f"\n{path}:" if len(loaded) > 1 else "")
+        if open_ones:
             _print_corrections(card["type"], open_ones, sys.stdout)
+        if cited:
+            print("Cited cards:")
+            for c in cited:
+                print(f"- {c['id']}: {c['decision']['text']} — {c['title']}")
     if failed:
         raise SystemExit(1)
     channel = settings.get("channel")
@@ -337,6 +387,7 @@ def cmd_submit(a):
         if errs:
             which = f"Card {i} of {len(loaded)} ({a.card[i - 1]}) refused; nothing was posted" if len(loaded) > 1 else "Card refused"
             _die(which + ":\n- " + "\n- ".join(errs))
+        _check_cited_attribution(card)
     for thread in threads:
         if thread:
             try:
@@ -511,6 +562,7 @@ def cmd_revise(a):
     errs = cards.validate(dict(card, stands=cards.stands_for(rec, card)), revision=True)
     if errs:
         _die("Card refused:\n- " + "\n- ".join(errs))
+    _check_cited_attribution(card, skip_id=a.id)
     if rec["status"] in ("declined", "done", "withdrawn"):
         _die(f"{a.id} is {rec['status']}; a different proposal is a new card: approvals submit <card.json>.")
     n = len(rec["versions"]) + 1
@@ -1078,7 +1130,9 @@ def cmd_inbox(a):
 
 def cmd_show(a):
     rec = store.load(a.id)
-    print(json.dumps(rec, indent=1, ensure_ascii=False))
+    out = {"id": rec["id"], "approved_by": core.approved_by_text(rec)}
+    out.update((k, v) for k, v in rec.items() if k not in out)
+    print(json.dumps(out, indent=1, ensure_ascii=False))
 
 
 def cmd_list(a):

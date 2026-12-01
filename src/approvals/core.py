@@ -38,6 +38,84 @@ def answerer(rec, answer):
     return cards.teammate(rec, answer) or who(rec)
 
 
+def _approval_by(rec, answer):
+    if answer.get("where") == "deputy":
+        return "deputy", answer.get("by") or "the deputy"
+    if member := cards.teammate(rec, answer):
+        return "teammate", member
+    return "approver", who(rec)
+
+
+def resolved_decision(rec):
+    """What this card actually approved, and who gave the approval."""
+    d = rec.get("decision") or {}
+    if rec.get("taken_back"):
+        name = answerer(rec, d)
+        return dict(kind="unapproved", name=name, text=f"declined by {name} (took back the auto-approval)")
+
+    status = rec.get("status") or "unknown"
+    where = d.get("where") or ""
+    verdict = d.get("verdict") or status
+    # A 'rows' decision records the last person to answer, who may not have approved anything.
+    if not d or (where == "rows" and verdict == "approved"):
+        parts = [a for a in (rec.get("answers") or {}).values() if a.get("verdict") in ("approved", "chose")]
+        if parts and all(a.get("where") == "deputy" for a in parts):
+            name = next((a["by"] for a in parts if a.get("by")), "the deputy")
+            return dict(kind="deputy", name=name, text=f"parts approved for {who(rec)} by his deputy, {name} (deputy)")
+        approved = dict.fromkeys(_approval_by(rec, a) for a in parts)
+        if len(approved) == 1:
+            (kind, name), = approved
+            return dict(kind=kind, name=name, text=f"parts approved by {name}")
+        if approved:
+            names = ", ".join(f"{name} (deputy for {who(rec)})" if kind == "deputy" else name
+                              for kind, name in approved)
+            return dict(kind="unapproved", name=None, text=f"parts approved by {names}")
+        if not d:
+            return dict(kind="unapproved", name=None, text=status)
+
+    source = f" ({where})" if where else ""
+    if verdict == "approved":
+        kind, name = _approval_by(rec, d)
+        text = (f"approved for {who(rec)} by his deputy, {name} (deputy)" if kind == "deputy"
+                else f"approved by {name}{source}")
+        return dict(kind=kind, name=name, text=text)
+    name = (d.get("by") or "the deputy") if where == "deputy" else answerer(rec, d)
+    return dict(kind="unapproved", name=name, text=verdict if verdict == "expired" else f"{verdict} by {name}{source}")
+
+
+def approved_by_text(rec):
+    return resolved_decision(rec)["text"]
+
+
+def card_strings(value):
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for v in value.values():
+            yield from card_strings(v)
+    elif isinstance(value, (list, tuple)):
+        for v in value:
+            yield from card_strings(v)
+
+
+def cited_cards(draft, skip_id=None):
+    prefix = config.settings()["id_prefix"]
+    pattern = re.compile(rf"\b{re.escape(prefix)}-(\d+)\b", re.I)
+    ids = dict.fromkeys(f"{prefix}-{digits}" for value in card_strings(draft) for digits in pattern.findall(value))
+    cited = []
+    for cid in ids:
+        if skip_id and cid.casefold() == skip_id.casefold():
+            continue
+        try:
+            rec = store.load(cid)
+        except (store.StoreError, OSError, KeyError) as e:
+            cited.append(dict(id=cid, missing=True, error=str(e)))
+        else:
+            cited.append(dict(id=cid, title=card(rec).get("title") or rec.get("title") or "",
+                              status=rec.get("status"), decision=resolved_decision(rec)))
+    return cited
+
+
 FINAL = {"approved", "declined", "expired", "done", "withdrawn"}
 CLOSED = {"approved", "declined", "done", "withdrawn"}   # a reply now is about a settled request
 REPLIES = {"feedback", "answer", "comment"}
@@ -182,6 +260,15 @@ def done_step(rec):
             f'before that on the card with `approvals status {rec["id"]} "<what happened>"`.')
 
 
+def _from_note(c):
+    if c.get("type") == "email":
+        for fact in c.get("facts") or []:
+            if isinstance(fact, (list, tuple)) and len(fact) == 2 and str(fact[0]).strip().lower() == "from":
+                if value := one_line(fact[1]):
+                    return f" Card From: {value} (pass --from explicitly on gws gmail +send/+reply)."
+    return ""
+
+
 def msg_decision(rec, verdict, where, choice=None, items=None, edited=None, member=None):
     t = cards.when(store.now())
     c = card(rec)
@@ -189,7 +276,7 @@ def msg_decision(rec, verdict, where, choice=None, items=None, edited=None, memb
     if verdict == "approved" and choice is not None:
         o = next(o for o in c["options"] if o["name"] == choice)
         return (f'{head(rec)} {name} picked {choice}' + (f' ("{o["title"]}")' if o.get("title") else "") + f' ({where}, {t}). '
-                f'{ack_step(rec, "what you are about to do")} Then take the step the card describes for {choice}, nothing else (what comes after it stays yours), and {done_step(rec)}')
+                f'{ack_step(rec, "what you are about to do")} Then take the step the card describes for {choice}, nothing else (what comes after it stays yours), and {done_step(rec)}{_from_note(c)}')
     if verdict == "approved" and items is not None:
         names = [cards.item_name(it) for it in c["items"]]
         keep = "; ".join(f"{i} {names[i - 1]}" for i in items)
@@ -197,15 +284,15 @@ def msg_decision(rec, verdict, where, choice=None, items=None, edited=None, memb
         what = f'approved all {len(names)} items' if not left else f'approved {len(items)} of the {len(names)} items'
         where = "Pick which in Slack" if where.startswith("picked") else where
         return (f'{head(rec)} {name} {what} ({where}, {t}). Do these: {keep}.' + (f' Leave out: {"; ".join(left)}.' if left else '')
-                + f' {ack_step(rec, "what you are about to do")} Then take the steps the card describes for those items only (what comes after them stays yours), and {done_step(rec)}')
+                + f' {ack_step(rec, "what you are about to do")} Then take the steps the card describes for those items only (what comes after them stays yours), and {done_step(rec)}{_from_note(c)}')
     if verdict == "approved" and edited is not None:
         edited_words = f"{member}'s edited words" if member else "his own edited words"
         return (f'{head(rec)} {name} approved it with {edited_words} ({where}, {t}). Use exactly these words, not the card\'s; '
                 f'here they are as a JSON string: {json.dumps(edited, ensure_ascii=False)}. {ack_step(rec, "what you are about to do")} '
-                f'Then take the step the card describes, with those words (what comes after it stays yours), and {done_step(rec)}')
+                f'Then take the step the card describes, with those words (what comes after it stays yours), and {done_step(rec)}{_from_note(c)}')
     if verdict == "approved":
         return (f'{head(rec)} {name} approved it ({where}, {t}). {ack_step(rec, "what you are about to do")} '
-                f'Then take the step as the card describes it, nothing more (what comes after it stays yours), and {done_step(rec)}')
+                f'Then take the step as the card describes it, nothing more (what comes after it stays yours), and {done_step(rec)}{_from_note(c)}')
     if verdict == "declined":
         return (f'{head(rec)} {name} declined it ({where}, {t}). {ack_step(rec, "that you are dropping it")} '
                 "Then drop this proposal and don't send it again. If what it was for still matters, the next proposal is a "
@@ -888,7 +975,7 @@ def msg_auto(rec, by, why):
     return (f'{head(rec)} approved for {who(rec)} by his deputy, {by} (auto-approval, {cards.when(store.now())}). '
             f'Why: "{one_line(why)}". Act on it as on his yes, for exactly what the card describes; he has not seen it, '
             f"so to him it is 'your deputy approved it', never 'you approved'.{took} "
-            f'{ack_step(rec, "what you are about to do")} Then {do}, and {done_step(rec)}')
+            f'{ack_step(rec, "what you are about to do")} Then {do}, and {done_step(rec)}{_from_note(c)}')
 
 
 def take_back(rec, n, by):

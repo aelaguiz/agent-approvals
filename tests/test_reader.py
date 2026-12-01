@@ -99,7 +99,7 @@ def test_missing_rules_fail_before_any_reader(rules, tmp_path, monkeypatch, caps
     (tmp_path / "rules.md").write_text("# Writing\nHere\n")
     (tmp_path / "card.json").write_text("{}")
     monkeypatch.setattr(reader, "run", lambda *args: pytest.fail("reader started"))
-    monkeypatch.setattr(config, "settings", lambda: {"approver_name": "Sam", "reader_rules": rules})
+    monkeypatch.setattr(config, "settings", lambda: {"approver_name": "Sam", "reader_rules": rules, "id_prefix": "AP"})
     with pytest.raises(SystemExit) as exc:
         cli.main(["read", "card.json"])
     assert exc.value.code == 2

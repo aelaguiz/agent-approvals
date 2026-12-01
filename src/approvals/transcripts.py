@@ -55,14 +55,20 @@ def codex_transcript(thread_id):
     return max(hits, key=os.path.getmtime) if hits else None
 
 
+def agy_brain_dirs():
+    dirs = [HOME / ".gemini/antigravity-cli/brain"]
+    dirs += [Path(p) for p in glob.glob(str(HOME / ".aimgr/agy/*/home/.gemini/antigravity-cli/brain"))]
+    return [d for d in dirs if d.is_dir()]
+
+
 def agy_transcript(conversation_id):
     if not conversation_id or "/" in conversation_id or "\\" in conversation_id or conversation_id in (".", ".."):
         return None
-    logs = HOME / ".gemini/antigravity-cli/brain" / conversation_id / ".system_generated/logs"
+    logs = [d / conversation_id / ".system_generated/logs" for d in agy_brain_dirs()]
     for name in ("transcript_full.jsonl", "transcript.jsonl"):
-        p = logs / name
-        if p.is_file():
-            return str(p)
+        hits = [d / name for d in logs if (d / name).is_file()]
+        if hits:
+            return str(max(hits, key=os.path.getmtime))
     return None
 
 

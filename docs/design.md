@@ -25,6 +25,8 @@
 
 `approvals read` gives each card to a fresh headless reader with the approver's configured writing rules and knowledge, so the writer can find places that are hard to understand without the writer's context. It prints the reader's observations without posting or saving a request. The reader is not the approver and is not a gate: `submit` neither calls it nor requires it.
 
+When a draft cites cards in its workspace, `read` includes who actually approved them in the reader's brief and prints the same details after the read. `show` uses the same record for its `approved_by` field. `submit` and `revise` check attribution before posting, warning about unreadable citations and ignoring the card's own number on a revision.
+
 ## The sender
 
 An agent's Slack posts can carry its team's name and picture. The command looks for `.approvals.json` in its working folder, then each parent, and stops at the first file. Its `post_as` is `{"name": "Design team", "icon_url": "https://example.com/design.png"}`. No file, or no `post_as` in that nearest file, keeps the app's usual sender. A present sender needs a nonempty name of at most 80 characters and an HTTPS picture URL; a malformed one refuses the command before it posts.
@@ -148,7 +150,7 @@ When there's a message for the agent, the listener:
    - It checks the recorded pane first, then every pane on the machine.
    - **Claude:** each process writes the session id it's running to `<config dir>/sessions/<pid>.json`.
    - **Codex:** the session id is read from the session file the process holds open (skipping subagent rollouts).
-   - **Antigravity:** the conversation id is read from the presence lock or conversation database the process holds open.
+   - **Antigravity:** the conversation id is read from the presence lock or conversation database the process holds open. Transcript lookup checks the default home and AI Manager's pooled account homes, preferring the newest full transcript over compact ones.
    - **A different session counts as the asker only if it's a moved copy or a continuation.** A moved copy is the asker after AI Manager moved it to another account: it starts with the same first prompt and first reply (AI Manager rewrites session ids inside the text, so ids are ignored in the comparison) and has the request number in its history. A continuation carries the asker's work into a new session, as AI Manager does when an account hits its usage limit: it opens with Claude's summary, which names the transcript it continues, so the chain can be followed back. A later run of the same scheduled agent, another agent in the same folder, or a sub-agent may start the same way, but continues nothing and made none of this request.
    - **A session stopped at its usage limit can't take an answer.** Its last reply is Claude's "You've hit your ... limit" notice, or its screen shows the usage-limit menu. The service looks past it to a session continuing its work, and never types into that menu, whose third choice switches the account to paid usage credits.
 3. **If the asker is running and can work,** it types the message and presses Enter through Herdr straight away. It never starts a second copy of a session that's already running. If the session runs outside Herdr, the message waits and is retried.

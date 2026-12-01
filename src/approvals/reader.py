@@ -107,9 +107,9 @@ WHAT HE'D THINK YOU ARE ASKING: <one sentence in words he would use, or "can't t
 WHAT HE'D THINK A YES MAKES HAPPEN: <one sentence, or "can't tell">
 SHOULD THIS CARD EXIST YET: <yes, or "no: " and why, judged only from the sender's claim: if his latest words on the whole are a question, a change, a hold or an unanswered deck or thread, he is still shaping it and the answer is no>
 
-A stop is: a name or phrase the writer made up, or that only makes sense inside the writer's work; an approval, decision, card number or earlier message he is expected to remember, with no statement of what it was; a sentence where he can't tell who does what, or what is true now; a button whose words don't say what tapping it makes happen, or a choice called by a key (A, B, 2) instead of what it does; a plain-word stand-in where the real engineering or poker term would tell him more. Small roughness he would read past is not a stop. Don't suggest rewrites."""
+A stop is: a name or phrase the writer made up, or that only makes sense inside the writer's work; an approval, decision, card number or earlier message he is expected to remember, with no statement of what it was; a sentence where he can't tell who does what, or what is true now; a button whose words don't say what tapping it makes happen, or a choice called by a key (A, B, 2) instead of what it does; a plain-word stand-in where the real engineering or poker term would tell him more. Stop if the card credits him for a cited approval his deputy or a teammate gave, leaves that approval unattributed, or credits the deputy or a teammate for a cited approval he gave. Small roughness he would read past is not a stop. Don't suggest rewrites."""
 
-def brief(card, settings):
+def brief(card, settings, cited=None):
     name = settings["approver_name"]
     text = (f"You are reading one approval card exactly as its approver, {name}, will: once, cold, on a phone, "
             "between other work. You have none of the context of the agent that wrote it, on purpose. "
@@ -141,9 +141,11 @@ def brief(card, settings):
     if settings.get("reader_knows") is not None:
         text += f"What he already knows, so never count it: {settings['reader_knows']} "
     text += ("He does not know anything that happened inside the writer's work, and he does not remember approval cards by their numbers.\n\n"
-             "The card may show pictures or a video; you can't see them, so never count a missing picture against it.\n\n"
-             f"<card>\n{card_text(card)}\n</card>\n\n" + ASK_TEXT)
-    return text
+             "The card may show pictures or a video; you can't see them, so never count a missing picture against it.\n\n")
+    if cited:
+        cited_lines = "\n".join(f"- {c['id']} ({c['status']} · {c['decision']['text']}): {c['title']}" for c in cited)
+        text += f"<cited_cards>\n{cited_lines}\n</cited_cards>\n\n"
+    return text + f"<card>\n{card_text(card)}\n</card>\n\n" + ASK_TEXT
 
 
 def run(brief_text, reader):

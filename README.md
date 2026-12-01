@@ -182,6 +182,8 @@ approvals pictures AP-0001                     # saves the newest version's pict
 `reader_rules` to a Markdown file, optionally followed by `#` and a heading, and `reader_knows` to what the
 approver already knows. Both settings are optional, and the command needs no Slack credentials.
 
+`approvals show AP-0001` puts `approved_by` near the top of the card's JSON. `read` gives the cold reader the recorded decisions on any cards the draft cites and prints them after its read. `submit` and `revise` check that a draft credits a deputy or teammate who gave a cited approval and does not call the approver's own yes a deputy approval. An unreadable citation prints a warning.
+
 The name a card and its replies show is `--agent`, unless whatever started the agent set `APPROVALS_FROM` (a team's launcher, say "AI pod · lead"): that wins, so the approver can always tell which team and member sent it.
 
 Whatever creates a fork registers it in the workspace's folder and registers each later session id with `--same-as` when it moves or continues. A registered fork cannot collect or redirect answers belonging to an unregistered session or another fork family, even when their histories and agent names match. Within one family, the usual copy and continuation checks still apply; two unregistered sessions behave as before. Registry reads are cached for 15 seconds. `inbox --peek --session` asks the hub for a count without collecting answers; an operator's `inbox --all` still collects all waiting asker answers.

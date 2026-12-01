@@ -1,4 +1,5 @@
 import json
+import os
 from types import SimpleNamespace
 
 from approvals import config, reach, router, transcripts
@@ -37,6 +38,27 @@ def test_agy_transcript_prefers_full_and_rejects_traversal(tmp_path, monkeypatch
     assert transcripts.transcript("agy", SID_A) == str(full)
     assert transcripts.transcript("agy", "../escape") is None
     assert transcripts.transcript("unknown", SID_A) is None
+
+
+def test_agy_transcript_finds_the_newest_full_file_across_account_homes(tmp_path, monkeypatch):
+    monkeypatch.setattr(transcripts, "HOME", tmp_path)
+
+    def write(home, name, mtime):
+        path = home / ".gemini/antigravity-cli/brain" / SID_A / ".system_generated/logs" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text('{}\n')
+        os.utime(path, (mtime, mtime))
+        return str(path)
+
+    account_a = tmp_path / ".aimgr/agy/account-a/home"
+    account_b = tmp_path / ".aimgr/agy/account-b/home"
+    compact = write(account_a, "transcript.jsonl", 400)
+    assert transcripts.agy_transcript(SID_A) == compact
+    full = write(account_b, "transcript_full.jsonl", 300)
+    write(tmp_path, "transcript_full.jsonl", 100)
+    assert transcripts.agy_transcript(SID_A) == full
+    full = write(account_a, "transcript_full.jsonl", 500)
+    assert transcripts.agy_transcript(SID_A) == full
 
 
 def test_opening_parses_antigravity_user_request_and_first_visible_reply(tmp_path):

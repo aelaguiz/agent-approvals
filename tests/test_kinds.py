@@ -103,6 +103,32 @@ def test_the_iphone_line_carries_the_clock():
     assert "Answer by" in text and "With no answer, it stops at 72 hours" in text and "2 to answer" in text
 
 
+@pytest.mark.parametrize("verdict,details", [
+    ("approved", {}), ("approved", {"choice": "Send now"}), ("approved", {"items": [1]}),
+    ("approved", {"edited": "Updated words"}), ("declined", {}), ("expired", {}),
+])
+@pytest.mark.parametrize("card_type", ["email", "money"])
+def test_only_email_approvals_echo_the_from_fact(verdict, details, card_type):
+    rec = make_rec({"type": card_type, "title": "Send an update", "options": [{"name": "Send now"}],
+                    "items": ["Send an update"], "facts": ["From", ["From", "  "], (" fRoM ", " sender@example.test \n")]})
+    wake = core.msg_decision(rec, verdict, "button", **details)
+    note = " Card From: sender@example.test (pass --from explicitly on gws gmail +send/+reply)."
+    if verdict == "approved" and card_type == "email":
+        assert wake.endswith(note)
+    else:
+        assert "Card From:" not in wake
+
+
+@pytest.mark.parametrize("card_type,facts,has_note", [
+    ("email", [["From", "sender@example.test"]], True), ("money", [["From", "sender@example.test"]], False),
+    ("email", [["To", "recipient@example.test"], ["From", " \n"]], False), ("email", None, False),
+])
+def test_deputy_approval_echoes_the_from_fact_on_email_only(card_type, facts, has_note):
+    rec = make_rec({"type": card_type, "title": "Send an update", "facts": facts})
+    wake = core.msg_auto(rec, "Sam", "It matches the plan.")
+    assert wake.endswith(" Card From: sender@example.test (pass --from explicitly on gws gmail +send/+reply).") == has_note
+
+
 # ---------- refusals ----------
 
 def test_refusals_say_what_to_fix(tmp_path):
