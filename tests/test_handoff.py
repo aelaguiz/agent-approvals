@@ -496,7 +496,7 @@ def test_one_warning_batches_a_teammates_cards_due_within_five_minutes(team, sla
     L.sweep()
     listener.Listener().sweep()  # the record, not the listener process, remembers the warning
     [(ts, blocks)] = warnings(slack)
-    assert values(blocks) == [f"{rid}|1|{action}" for rid in (RID, second) for action in ("send_to_amir", "snooze_handoff")]
+    assert values(blocks) == [f"{rid}|1|{action}" for rid in (RID, second) for action in ("send_to_approver", "snooze_handoff")]
     assert "Send to Sam" in txt(blocks) and "+1 workday (1 left)" in txt(blocks)
     for rid, delta in ((RID, timedelta()), (second, timedelta(minutes=3))):
         _, send = latest(rid)
@@ -607,19 +607,20 @@ def test_a_reassignment_does_not_give_the_card_another_snooze(team, slack):
 
 
 @pytest.mark.parametrize("words,note", [(None, ""), ("Tax & shipping\nneed a second look", "Tax & shipping need a second look")])
-def test_send_to_approver_modal_returns_the_card_with_an_optional_note(team, slack, words, note):
+@pytest.mark.parametrize("send_action", ["send_to_approver", "send_to_sam"])
+def test_send_to_approver_modal_returns_the_card_with_an_optional_note(team, slack, words, note, send_action):
     card()
     hand()
     L = listener.Listener()
     L.sweep()
-    click("send_to_amir", user="UTEAM2")
+    click(send_action, user="UTEAM2")
     assert not slack.views
-    click("send_to_amir")
+    click(send_action)
     [view] = slack.views
     assert view["submit"]["text"] == "Send to Sam" and view["blocks"][1]["optional"]
     assert "multiline" not in view["blocks"][1]["element"]
 
-    payload = submit_payload(view["private_metadata"], {"words": {"words": {"value": words}}}, user=USER)
+    payload = submit_payload(f"{RID}|1|{send_action}", {"words": {"words": {"value": words}}}, user=USER)
     answer, follow_up = L.handle_submission(payload)
     assert answer is None
     rec, send = latest()
@@ -723,7 +724,7 @@ def test_the_direct_message_says_who_handed_it_over_and_when_it_goes_back(team, 
     blocks = slack.posts[-1][1]
     assert "Sam handed you this card from Tester. It's yours to answer." in txt(blocks[0])
     assert "Why you" not in txt(blocks) and f"{RID}|1|notmine" not in values(blocks)
-    assert f"{RID}|1|send_to_amir" in values(blocks) and f"{RID}|1|snooze_handoff" in values(blocks)
+    assert f"{RID}|1|send_to_approver" in values(blocks) and f"{RID}|1|snooze_handoff" in values(blocks)
     assert f"If it's still waiting at Mon 3:00 pm, it goes back to Sam. · <{rec['link']}|Open it in #approvals>" in txt(blocks[-1])
     assert not menu(blocks) and blocks == cards.also_blocks(rec, send)
 

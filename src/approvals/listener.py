@@ -16,6 +16,7 @@ import logging
 import logging.handlers
 import os
 import queue
+import re
 import ssl
 import subprocess
 import threading
@@ -176,8 +177,17 @@ class Listener:
         "taken": "You already took this one back.",
     }
 
+    @staticmethod
+    def hand_back_action(rec, what):
+        # Published handoff buttons and open pop-ups used the approver's first name in the action ID.
+        if what.startswith("send_to_") and what != "send_to_approver" and cards.ap_handoff(rec):
+            first = core.who(rec).lower().split(maxsplit=1)
+            if first and what == "send_to_" + first[0]:
+                return "send_to_approver"
+        return what
+
     def answer_refusal(self, rec, n, what, user):
-        if what in ("send_to_amir", "snooze_handoff"):
+        if what in ("send_to_approver", "snooze_handoff"):
             bad = core.check_hand_action(rec, n, user)
             return self.REFUSED[bad] if bad else None
         target = config.card_target(rec)
@@ -217,6 +227,8 @@ class Listener:
         channel_id = (payload.get("channel") or {}).get("id") or container.get("channel_id")
         trigger = payload.get("trigger_id")
         rec = None if rid == "deputy" else store.load(rid)
+        if rec is not None:
+            what = self.hand_back_action(rec, what)
         target = config.target() if rec is None else config.card_target(rec)
         source_channel = ((rec or {}).get("thread") or {}).get("channel")
         send = cards.also_on(rec, n) if rec else None
@@ -231,7 +243,7 @@ class Listener:
         refused = self.answer_refusal(rec, n, what, user)
         if refused:
             return lambda: slackapi.ephemeral(user, refused, thread_ts, channel_id=channel_id)
-        if what in ("change", "edit", "items", "send_to_amir") or what.endswith(":change"):
+        if what in ("change", "edit", "items", "send_to_approver") or what.endswith(":change"):
             return lambda: self.open_view(rid, n, what, trigger, user, thread_ts, channel_id, message_ts)
         r, follow_up = self.press(rec, n, what, user)
         if r != "ok":
@@ -303,8 +315,8 @@ class Listener:
                 return self.answer_refusal(r, n, what, user) or core.sleep(r, n, user, until), None
             if what == "wake":
                 return self.answer_refusal(r, n, what, user) or core.wake(r, n, user), None
-            return_note = words if what == "send_to_amir" else None
-            hand_action = what in ("notmine", "send_to_amir", "snooze_handoff")
+            return_note = words if what == "send_to_approver" else None
+            hand_action = what in ("notmine", "send_to_approver", "snooze_handoff")
             dm = core.conversation_send(r) if words and not hand_action and user == config.card_target(r)["approver"] else None
             result = self.answer_refusal(r, n, what, user) or core.press(r, n, what, by=user, return_note=return_note)
             if result == "ok" and words and not hand_action:
@@ -317,7 +329,7 @@ class Listener:
             return r, None
         if what in ("sleep", "wake"):
             return r, None
-        if what in ("notmine", "send_to_amir", "snooze_handoff") and send:
+        if what in ("notmine", "send_to_approver", "snooze_handoff") and send:
             if not send.get("handed"):
                 return r, lambda: self.try_refresh(rid)
 
@@ -390,7 +402,7 @@ class Listener:
             view = cards.edit_view(rec, n)
         elif what == "items":
             view = cards.items_view(rec, n)
-        elif what == "send_to_amir":
+        elif what == "send_to_approver":
             view = cards.hand_back_view(rec, n)
         else:
             view = cards.change_view(rec, n, int(what[1:].split(":")[0]) if what.startswith("p") else None)
@@ -429,6 +441,7 @@ class Listener:
             return None, None
         first = next(iter(values), "words")
         rec = store.load(rid)
+        what = self.hand_back_action(rec, what)
         refused = self.answer_refusal(rec, n, what, user)
         if refused:
             return {"response_action": "errors", "errors": {first: refused}}, None
@@ -450,7 +463,7 @@ class Listener:
         """A pop-up's answer saved, as (result, what follows it): the items he ticked, his own words, or his change,
         then the card redrawn and his words in the thread. The pod dashboard's Change and Edit the words come here
         too (`approvals press`)."""
-        if what == "send_to_amir":
+        if what == "send_to_approver":
             return self.press(rec, n, what, user, words=words)
         rid = rec["id"]
         if what == "items":
@@ -666,7 +679,9 @@ class Listener:
                 rec = store.load(rec["id"])
             if send := core.awaiting_hand_return(rec):
                 now = store.now()
-                if cards.ap_handoff(rec) and not send.get("warned_at"):
+                fixed_due = "hours" in send["handed"]
+                if (cards.ap_handoff(rec) and not send.get("warned_at")
+                        and not (fixed_due and store.parse(send["return_at"]) <= now)):
                     if core.hand_warning_open(send, now):
                         at = core.hand_warning_at(send)
                         if at <= now or (at <= now + HAND_WARNING_BATCH and core.hand_warning_open(send, at)):
@@ -730,17 +745,20 @@ class Listener:
             now = store.now()
             if not send or not core.hand_warning_open(send, now):
                 return
-            due = core.work_after(now, 1, *core.hand_schedule(send))
-            if due > store.parse(send["return_at"]):
-                core.set_hand_return(rec, send, due)
+            if "hours" not in send["handed"]:
+                due = core.work_after(now, 1, *core.hand_schedule(send))
+                if due > store.parse(send["return_at"]):
+                    core.set_hand_return(rec, send, due)
             return rec, send
 
         def save(rec, expected, ts, at):
             if send := current(rec, expected):
-                due = core.work_after(at, 1, *core.hand_schedule(send))
-                shifted = due > store.parse(send["return_at"])
-                if shifted:
-                    core.set_hand_return(rec, send, due)
+                shifted = False
+                if "hours" not in send["handed"]:
+                    due = core.work_after(at, 1, *core.hand_schedule(send))
+                    shifted = due > store.parse(send["return_at"])
+                    if shifted:
+                        core.set_hand_return(rec, send, due)
                 send.update(warned_at=store.iso(at), warning_ts=ts)
                 rec["card_dirty"] = True
                 return shifted
@@ -788,7 +806,7 @@ class Listener:
             send = core.awaiting_hand_return(r)
             now = store.now()
             if (not send or not expected or send["ts"] != expected.get("ts") or store.parse(send["return_at"]) > now
-                    or (cards.ap_handoff(r) and not send.get("warned_at"))):
+                    or (cards.ap_handoff(r) and not send.get("warned_at") and "hours" not in send["handed"])):
                 return
             send["returned_at"] = store.iso(now)
             name = send["name"]
@@ -809,8 +827,8 @@ class Listener:
                     log.exception("hand-off receipt for %s failed", rec["id"])
                 self.refresh_hand_warning(send)
             else:
-                hours = config.settings()["handoff_hours"]
-                self.broadcast_return(rec, f"{name} hasn't answered this in {hours} working hours, so it's back with you.")
+                hours = send["handed"].get("hours", config.settings()["handoff_hours"])
+                self.broadcast_return(rec, f"{name} hasn't answered this in {hours:g} working hours, so it's back with you.")
         return send
 
     def broadcast_return(self, rec, words):
@@ -1093,46 +1111,62 @@ class Listener:
         """One answer the record took, carried out by the press code its button runs here, in a write that names it.
         None once carried out, or the words of this hub's own refusal, which are marked on the answer and, for a press
         in Slack, shown to the presser where the card is."""
-        rid, n, what, user, words = a["card"], a["version"], a["what"], a.get("slack_user"), a.get("words")
-        rec = store.load(rid)
-        via = a["via"]
+        rid, n, what, user, words = a["card"], a["version"], a.get("what"), a.get("slack_user"), a.get("words")
+        via = a.get("via")
         acting = store.ACTOR.set(user if via in ("slack", "dashboard") else None)
-        where = core.VIA.set("dashboard" if via == "dashboard" else "Slack")
+        where = core.VIA.set(via if via in ("dashboard", "directive") else "Slack")
         answer = store.ANSWER.set(a["id"])
         try:
+            def refresh():
+                self.try_refresh(rid)
+                self.refresh_list()
+
+            follow_up = refresh
             if via in ("slack", "dashboard"):
+                rec = store.load(rid)
+                what = self.hand_back_action(rec, what) if isinstance(what, str) else ""
                 if what == "comment":
                     r, follow_up = self.comment(rec, user, words or "", a["id"],
                                                 (a.get("detail") or {}).get("pictures") or [])
-                elif what in ("change", "edit", "items", "send_to_amir") or what.endswith(":change"):
+                elif what in ("change", "edit", "items", "send_to_approver") or re.fullmatch(r"p[1-9][0-9]*:change", what):
                     r, follow_up = self.submit(rec, n, what, words or "", user, f"answer:{a['id']}", a.get("items"))
                 else:
                     r, follow_up = self.press(rec, n, what, user, words=words, until=a.get("until_at"))
             elif via == "deputy":
-                d = store.deputy()
-                detail = a["detail"]
-                r = store.update(rid, lambda r: core.call(r, what.split(":")[1], words, d["reach"]["agent"],
-                                                          bool(detail["live"]), detail.get("also"),
-                                                          urgent=bool(detail.get("urgent")))) if d else \
-                    "Only the deputy's own session can make a call; nobody is the deputy now."
-                follow_up = lambda: (self.try_refresh(rid), self.refresh_list())
-            elif what == "expire":
-                def expire_due(r):
-                    if r["status"] not in ("pending", "question") or store.parse(r["deadline"]) > store.now():
-                        return "already"
-                    core.expire(r)
-                    return "ok"
-                r = store.update(rid, expire_due)
-                follow_up = lambda: (self.try_refresh(rid), self.refresh_list())
-            elif what == "return":
-                r = "ok" if n == len(rec["versions"]) and self.return_hand(rec) else "gone"
-                follow_up = lambda: (self.try_refresh(rid), self.refresh_list())
+                if what not in ("call:approve", "call:his"):
+                    r = "gone"
+                elif d := store.deputy():
+                    detail = a["detail"]
+                    r = store.update(rid, lambda r: core.call(r, what.split(":")[1], words, d["reach"]["agent"],
+                                                              bool(detail["live"]), detail.get("also"),
+                                                              urgent=bool(detail.get("urgent"))))
+                else:
+                    r = "Only the deputy's own session can make a call; nobody is the deputy now."
+            elif via == "timer":
+                if what == "expire":
+                    def expire_due(r):
+                        if r["status"] not in ("pending", "question") or store.parse(r["deadline"]) > store.now():
+                            return "already"
+                        core.expire(r)
+                        return "ok"
+                    r = store.update(rid, expire_due)
+                elif what == "return":
+                    rec = store.load(rid)
+                    r = "ok" if n == len(rec["versions"]) and self.return_hand(rec) else "gone"
+                else:
+                    r = "gone"
+            elif via == "recorded":
+                if what == "record":
+                    detail = a["detail"]
+                    verdict = "approved" if detail.get("choice") else detail["verdict"]
+                    r = store.update(rid, lambda r: core.record_answer(r, verdict, words, detail["where"],
+                                                                       detail.get("part"), detail.get("choice")))
+                else:
+                    r = "gone"
+            elif via == "directive":
+                r, follow_up = self.carry_directive(rid, n, what, a.get("detail") or {})
             else:
-                detail = a["detail"]
-                verdict = "approved" if detail.get("choice") else detail["verdict"]
-                r = store.update(rid, lambda r: core.record_answer(r, verdict, words, detail["where"],
-                                                                   detail.get("part"), detail.get("choice")))
-                follow_up = lambda: (self.try_refresh(rid), self.refresh_list())
+                r = "gone"
         finally:
             store.ANSWER.reset(answer)
             core.VIA.reset(where)
@@ -1157,6 +1191,64 @@ class Listener:
             except Exception as e:
                 log.warning("telling %s that answer %s was refused failed: %s", user, a["id"], e)
         return refused
+
+    def carry_directive(self, rid, n, what, detail):
+        handing = isinstance(what, str) and what.startswith("hand:")
+        if not handing and what != "mine":
+            return "gone", None
+        if not isinstance(detail, dict):
+            return "A directive needs an actor and a reference.", None
+        actor, ref = detail.get("actor"), detail.get("where")
+        if not isinstance(actor, str) or not actor.strip() or not isinstance(ref, str) or not ref.strip():
+            return "A directive needs an actor and a reference.", None
+        directive = {"actor": actor, "directive": ref.strip()}
+        if "reason" in detail:
+            reason = detail["reason"]
+            if not isinstance(reason, str) or len(reason) > 500:
+                return "The reason must be text of at most 500 characters.", None
+            directive["reason"] = reason
+        hours = detail.get("hours")
+        if "hours" in detail and (not handing or not core.valid_hand_hours(hours)):
+            return core.HAND_HOURS_ERROR if handing else "Only a handoff can specify hours.", None
+
+        def apply(rec):
+            target = config.card_target(rec)
+            by, approver = target["approver"], cards.esc(target["approver_name"])
+            prior = cards.also_on(rec, n)
+            if handing:
+                r = core.hand(rec, n, by, what[5:], hours=hours, directive=directive)
+                if r != "ok":
+                    return r, None
+                send = cards.also_on(rec, n)
+                text = f"{approver} handed this card to {cards.esc(send['name'])}{core.directive_suffix(send['handed'])}"
+            else:
+                r = core.take_mine(rec, n, by, directive=directive)
+                if r != "ok":
+                    return r, None
+                text = f"{approver} took this card back{core.directive_suffix(directive)}"
+            return r, (rec, text, prior)
+
+        acting = store.ACTOR.set(actor)
+        try:
+            r, result = store.update(rid, apply)
+        finally:
+            store.ACTOR.reset(acting)
+        if r != "ok":
+            return r, None
+        rec, text, prior = result
+
+        def follow_up():
+            try:
+                if rec.get("thread_ts"):
+                    slackapi.note(rec["thread_ts"], text, **config.channel_args(rec))
+            except Exception:
+                log.exception("directive thread note for %s failed", rid)
+            self.try_refresh(rid)
+            if prior:
+                self.refresh_hand_warning(prior)
+            self.refresh_list()
+
+        return r, follow_up
 
     def comment(self, rec, user, words, answer_id, pictures=()):
         """A comment typed on the pod dashboard, which is to the asker his reply in the card's thread: posted in the
@@ -1234,8 +1326,11 @@ class Listener:
 
     def give(self, answer):
         """An answer given on this hub or sent to it (the deputy's call, one an agent records, its own timers): taken by
-        the record, then carried out. 'ok', or Refused with the words."""
+        the record, then carried out. A directive's caller polls for the outcome separately."""
         taken = store.record().take(answer)
+        if answer["via"] == "directive":
+            self.answers_waiting.set()
+            return taken
         self.carry_waiting()
         refused = self.outcomes.get(taken["answer"])
         if refused:

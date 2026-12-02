@@ -1207,7 +1207,7 @@ def _small_state(rec):
 def hand_actions(rec, send):
     value = f"{rec['id']}|{send['version']}"
     approver = config.card_target(rec)["approver_name"]
-    buttons = [button(f"Send to {approver}", value + "|send_to_amir")]
+    buttons = [button(f"Send to {approver}", value + "|send_to_approver")]
     if not send.get("snoozed_count") and not responded(rec, send):
         buttons.append(button("+1 workday (1 left)", value + "|snooze_handoff"))
     return {"type": "actions", "block_id": f"ap|{value}|handoff", "elements": buttons}
@@ -1717,7 +1717,7 @@ def hand_back_view(rec, n):
         ctx(esc(rec["versions"][n - 1]["card"]["title"])),
         {"type": "input", "block_id": "words", "optional": True, "label": plain("One-line note (optional)"),
          "element": {"type": "plain_text_input", "action_id": "words", "max_length": HANDOFF_NOTE_MAX}},
-    ], f"{rec['id']}|{n}|send_to_amir", label)
+    ], f"{rec['id']}|{n}|send_to_approver", label)
 
 
 def change_view(rec, n, j=None):

@@ -578,7 +578,7 @@ def press(rec, n, what, by, return_note=None):
     """A button press on a card: what it says, applied to the record. Pop-ups are opened elsewhere."""
     if what == "notmine":
         return hand_back(rec, n, by)
-    if what == "send_to_amir":
+    if what == "send_to_approver":
         return hand_back(rec, n, by, note=return_note, require_hand=True)
     if what == "snooze_handoff":
         return snooze_hand(rec, n, by)
@@ -589,23 +589,26 @@ def press(rec, n, what, by, return_note=None):
     c = rec["versions"][n - 1]["card"] if 1 <= n <= len(rec["versions"]) else {}
     if what in ("approve", "decline"):
         return decide(rec, n, "approved" if what == "approve" else "declined", by=by)
-    if what.startswith("pick:"):
-        i = int(what.split(":")[1])
-        return decide(rec, n, "approved", by=by, choice=c["options"][i]["name"])
+    if m := re.fullmatch(r"pick:([0-9]+)", what):
+        options = c.get("options") or []
+        i = int(m[1])
+        return decide(rec, n, "approved", by=by, choice=options[i]["name"]) if i < len(options) else "gone"
     if what == "all":
         return approve_all(rec, n, by)
     if what == "remove":
         return remove(rec, n, by)
     if what == "takeback":
         return take_back(rec, n, by)
-    if what.startswith("offer:"):
+    if what in ("offer:stop", "offer:keep"):
         return answer_offer(rec, n, what.split(":")[1], by)
-    if what.startswith("p"):
-        j_s, act, *rest = what[1:].split(":")
-        j = int(j_s)
-        if act == "pick":
-            return answer_part(rec, n, j, "chose", by, choice=c["parts"][j - 1]["options"][int(rest[0])]["name"])
-        return answer_part(rec, n, j, "approved" if act == "approve" else "declined", by)
+    if m := re.fullmatch(r"p([1-9][0-9]*):(approve|decline|pick:([0-9]+))", what):
+        j = int(m[1])
+        if m[3] is not None:
+            parts = c.get("parts") or []
+            options = (parts[j - 1].get("options") or []) if j <= len(parts) else []
+            i = int(m[3])
+            return answer_part(rec, n, j, "chose", by, choice=options[i]["name"]) if i < len(options) else "gone"
+        return answer_part(rec, n, j, "approved" if m[2] == "approve" else "declined", by)
     return "gone"
 
 
@@ -841,26 +844,48 @@ def snooze_hand(rec, n, by):
     return "ok"
 
 
-def add_hand(rec, n, by, person):
+HAND_HOURS_ERROR = "Hours must be a number greater than 0 and at most 40."
+
+
+def valid_hand_hours(hours):
+    return type(hours) in (int, float) and 0 < hours <= 40
+
+
+def directive_suffix(provenance):
+    text = f" (via {cards.esc(provenance['actor'])}, per {cards.esc(provenance['directive'])}"
+    if "hours" in provenance:
+        text += f", for {provenance['hours']:g}h"
+    if provenance.get("reason"):
+        text += f" — {cards.esc(provenance['reason'])}"
+    return text + ")"
+
+
+def add_hand(rec, n, by, person, *, hours=None, directive=None):
+    if hours is not None and not valid_hand_hours(hours):
+        raise ValueError(HAND_HOURS_ERROR)
+    provenance = {"via": "directive", **directive} if directive else {}
+    if hours is not None:
+        provenance["hours"] = hours
     now = store.now()
     days, zone = person.get("days", WEEKDAYS), person.get("zone")
     after = send_after(now, person.get("quiet"), days, zone)
-    due = work_after(store.parse(after) if after else now, config.settings()["handoff_hours"],
+    due = work_after(store.parse(after) if after else now,
+                     config.settings()["handoff_hours"] if hours is None else hours,
                      person.get("work", ["09:00", "18:00"]), days, zone)
     at, return_at = store.iso(now), store.iso(due)
     send = {"version": n, "name": person["name"], "user": person["user"], "why": "", "at": at,
-            "send_after": after, "handed": {"by": by, "at": at}, "return_at": return_at}
+            "send_after": after, "handed": {"by": by, "at": at, **provenance}, "return_at": return_at}
     if cards.ap_handoff(rec) and any(old.get("snoozed_count") for old in rec.get("also", [])):
         send["snoozed_count"] = 1
     rec.setdefault("also", []).append(send)
     end_sleep(rec)
     extend_card_deadline(rec, due)
-    store.event(rec, "handed", version=n, name=send["name"], return_at=return_at)
+    store.event(rec, "handed", version=n, name=send["name"], return_at=return_at, **provenance)
     rec["card_dirty"] = True
     return send
 
 
-def hand(rec, n, by, name):
+def hand(rec, n, by, name, *, hours=None, directive=None):
     target = config.card_target(rec)
     if by != target["approver"]:
         return f"Only {target['approver_name']} can decide approvals."
@@ -874,11 +899,13 @@ def hand(rec, n, by, name):
         return "It's back with its agent."
     if rec["status"] not in ("pending", "question"):
         return "already"
+    if hours is not None and not valid_hand_hours(hours):
+        return HAND_HOURS_ERROR
     prior = cards.also_on(rec, n)
     name = person["name"]
     if cards.handed(rec) and prior["user"] == person["user"]:
         return f"{name} already has this one."
-    send = add_hand(rec, n, by, person)
+    send = add_hand(rec, n, by, person, hours=hours, directive=directive)
     if prior:
         prior.update(closed_at=send["at"], closed_for=name)
     approver = target["approver_name"]
@@ -889,11 +916,13 @@ def hand(rec, n, by, name):
             f"{name}'s answer counts as {approver}'s, for exactly what the card describes. "
             f"If {name} hasn't answered by {due}, it goes back to {approver}. "
             f"With no answer by {deadline}, it closes as before. Nothing to do or acknowledge.")
-    tell_deputy(rec, f"{approver} handed it to {name} ({when}). It waits on {name} until {due}; there is nothing to call.")
+    attribution = directive_suffix(send["handed"]) if directive else ""
+    tell_deputy(rec, f"{approver} handed it to {name}{attribution} ({when}). "
+                f"It waits on {name} until {due}; there is nothing to call.")
     return "ok"
 
 
-def take_mine(rec, n, by):
+def take_mine(rec, n, by, *, directive=None):
     target = config.card_target(rec)
     if by != target["approver"]:
         return f"Only {target['approver_name']} can decide approvals."
@@ -906,8 +935,12 @@ def take_mine(rec, n, by):
     send.update(returned_at=store.iso(), returned_by="approver")
     if not send.get("sent_at"):   # taken back before it reached the teammate, so it never goes out
         send["skipped"] = True
-    store.event(rec, "mine", version=n, name=send["name"])
+    provenance = {"via": "directive", **directive} if directive else {}
+    store.event(rec, "mine", version=n, name=send["name"], **provenance)
     rec["card_dirty"] = True
+    if directive:
+        tell_deputy(rec, f"{target['approver_name']} took this card back{directive_suffix(provenance)}. "
+                    f"It waits on {target['approver_name']}.")
     return "ok"
 
 
