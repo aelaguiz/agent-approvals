@@ -53,7 +53,7 @@ class Client:
         self.url = config.hub_url()
         self.token = config.hub_token()
 
-    def call(self, method, path, body=None, answers=()):
+    def call(self, method, path, body=None, answers=(), *, timeout=TIMEOUT):
         """(HTTP status, JSON body). A missing record (404), a changed one (409) and any status in answers are
         answers; a write the record refused (422) raises Refused with the record's words; anything else that isn't
         200 is an error."""
@@ -61,7 +61,7 @@ class Client:
         req = urllib.request.Request(self.url + path, data=data, method=method,
                                      headers={"Authorization": f"Bearer {self.token}", "Content-Type": "application/json"})
         try:
-            with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
                 return r.status, json.loads(r.read() or b"{}")
         except urllib.error.HTTPError as e:
             text = e.read().decode(errors="replace")
@@ -157,13 +157,19 @@ class Client:
         return body["corrections"]
 
     def give(self, answer):
-        """An answer for the record to take and the hub to carry out; 'ok' once it is carried out, or Refused."""
+        """Send an answer to the record through the hub."""
         code, body = self.call("POST", "/answers", answer, answers=(422,))
         if code == 422:
             raise store.Refused(body["refused"])
         if code != 200:
             raise store.StoreError(f"the approvals hub on {config.hub()} carries out no answers: {body.get('error')}")
         return body["result"]
+
+    def answer_status(self, answer_id, *, timeout):
+        code, body = self.call("GET", f"/answers/{answer_id}", timeout=timeout)
+        if code != 200:
+            raise store.StoreError(f"The record did not provide the outcome of answer {answer_id}.")
+        return body
 
     def forks(self):
         return self.call("GET", "/forks")[1]["forks"]
@@ -213,6 +219,12 @@ class Handler(BaseHTTPRequestHandler):
                     return self._send(200, {"result": self.server.carrier(self._body())})
                 except store.Refused as refused:
                     return self._send(422, {"refused": str(refused)})
+            if method == "GET" and len(parts) == 2 and parts[0] == "answers" and parts[1].isdigit():
+                rec_store = store.record()
+                if not rec_store:
+                    return self._send(404, {"error": "this hub keeps no answers in a record"})
+                code, body = rec_store.answer_status(int(parts[1]))
+                return self._send(code, {k: body[k] for k in ("carried_at", "refused")} if code == 200 else body)
             if method == "PUT" and len(parts) == 2 and parts[0] == "files":
                 name = parts[1]
                 if not FILE_NAME.fullmatch(name):

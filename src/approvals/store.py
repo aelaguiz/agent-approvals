@@ -259,12 +259,15 @@ def keeps_answers():
 
 
 def give(answer):
-    """An answer given here rather than pressed (the deputy's call, one an agent records), when the record takes
-    answers: {"card", "version", "what", "via", "key", and "words", "session", "detail" as it needs}. The record takes
-    it, then the hub's service carries it out, as it does every answer. Returns once it is carried out; raises Refused
-    with the words when the record or the hub's press code refuses it."""
+    """Give the record an answer through the hub. A directive returns the intake receipt for polling.
+    Other answers wait to be carried out. Refused carries the record's or hub's words."""
     from . import hub
     return hub.Client().give(answer)
+
+
+def answer_status(answer_id, *, timeout):
+    from . import hub
+    return hub.Client().answer_status(answer_id, timeout=timeout)
 
 
 def forks():
@@ -598,7 +601,10 @@ class Record:
         except urllib.error.HTTPError as e:
             text = e.read().decode(errors="replace")
             if e.code in (404, 409):
-                return e.code, json.loads(text or "{}")
+                try:
+                    return e.code, json.loads(text or "{}")
+                except json.JSONDecodeError:
+                    return e.code, {"error": text}
             if e.code == 422:
                 raise Refused(json.loads(text)["error"])
             raise StoreError(f"the record refused {method} {path}: {e.code} {text[:300]}")
@@ -623,8 +629,8 @@ class Record:
                 v["views"] = cards.views(rec, n)
         if cards.ap_handoff(rec) and cards.handed(rec):
             v = rec["versions"][-1]
-            if "send_to_amir" not in v["views"]:
-                v["views"]["send_to_amir"] = cards.hand_back_view(rec, len(rec["versions"]))
+            if "send_to_approver" not in v["views"]:
+                v["views"]["send_to_approver"] = cards.hand_back_view(rec, len(rec["versions"]))
 
     def create(self, rec, media=None):
         """A new card, given its number by the record; its pop-ups are drawn by the write that follows, which knows
@@ -716,12 +722,15 @@ class Record:
         return self.call("GET", "/api/cards/answers")[1]["answers"]
 
     def take(self, answer):
-        """An answer this hub gives: its own deadline or hand-back, the deputy's call, or one an agent records. Returns
-        {"answer", "card", "version", "taken"}; raises Refused with the record's words."""
+        """An answer this hub gives. Returns {"answer", "card", "version", "taken"} or raises Refused."""
         code, body = self.call("POST", "/api/cards/answers", answer)
         if code == 404:
             raise Refused(body["error"])
         return body
+
+    def answer_status(self, answer_id):
+        """Read the stored outcome, including after the answer has left the waiting list."""
+        return self.call("GET", f"/api/cards/answers/{answer_id}")
 
     def refuse(self, answer_id, words):
         """Mark an answer the record took that this hub's press code refused, with the words the giver was shown."""

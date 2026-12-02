@@ -384,17 +384,18 @@ def test_a_hand_off_not_answered_in_time_comes_back_through_the_record(hub, reco
     assert store.load(RID)["events"][-1]["kind"] == "returned"
 
 
-def test_handoff_actions_are_carried_out_from_the_record(hub, record, slack):
+@pytest.mark.parametrize("send_action", ["send_to_approver", "send_to_sam"])
+def test_handoff_actions_are_carried_out_from_the_record(hub, record, slack, send_action):
     card()
-    assert "send_to_amir" not in store.load(RID)["versions"][0]["views"]
+    assert "send_to_approver" not in store.load(RID)["versions"][0]["views"]
     carried(hub, record, "hand:riley")
     hub.sweep()
     rec, send = latest()
-    assert rec["versions"][0]["views"]["send_to_amir"]["private_metadata"] == f"{RID}|1|send_to_amir"
+    assert rec["versions"][0]["views"]["send_to_approver"]["private_metadata"] == f"{RID}|1|send_to_approver"
     assert carried(hub, record, "snooze_handoff", via="slack", by=USER) is None
     assert record.rows[-1].get("carried") and latest()[1]["snoozed_count"] == 1
     assert carried(hub, record, "snooze_handoff", via="slack", by=USER) == "This card has already used its extra workday."
-    assert carried(hub, record, "send_to_amir", via="slack", by=USER, words="Check the revised total.") is None
+    assert carried(hub, record, send_action, via="slack", by=USER, words="Check the revised total.") is None
     assert record.rows[-1].get("carried") and latest()[1]["return_note"] == "Check the revised total."
 
 

@@ -8,10 +8,12 @@ import shutil
 import sys
 import tempfile
 import subprocess
+import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from datetime import datetime, timedelta
 from pathlib import Path
+from uuid import uuid4
 
 from . import cards, config, core, journey, pictures, pods, reach, reader, slackapi, store, transcripts
 
@@ -597,7 +599,9 @@ def cmd_revise(a):
         send = cards.also_on(r, n - 1)
         if send and send.get("handed") and not (send.get("returned_at") or send.get("handed_back_at")):
             person = next(p for p in config.settings()["team"].values() if p["user"] == send["user"])
-            core.add_hand(r, n, send["handed"]["by"], person)
+            handed = send["handed"]
+            directive = {k: handed[k] for k in ("actor", "directive", "reason") if k in handed}
+            core.add_hand(r, n, handed["by"], person, hours=handed.get("hours"), directive=directive)
         core.tell_reviewer(r, f"{r['agent']} posted v{n}" + (f' ("{core.one_line(card["changes"])}")' if card.get("changes") else "")
                               + f". If it changes your read, post it with `approvals note {r['id']} --file <note.md>`.")
         core.tell_deputy(r, f"{r['agent']} posted v{n}" + (f' ("{core.one_line(card["changes"])}")' if card.get("changes") else "")
@@ -1191,6 +1195,61 @@ def cmd_team(a):
     print(json.dumps([{"user": p["user"], "name": p["name"]} for p in config.settings()["team"].values()]))
 
 
+DIRECTIVE_WAIT_SECONDS = 15
+
+
+def directive_outcome(answer_id):
+    deadline = time.monotonic() + DIRECTIVE_WAIT_SECONDS
+    while True:
+        try:
+            answer = store.answer_status(answer_id, timeout=max(0.001, deadline - time.monotonic()))
+        except store.StoreError:
+            if time.monotonic() >= deadline:
+                return "pending", 2
+            raise
+        if answer.get("refused"):
+            return f"refused: {answer['refused']}", 1
+        if answer.get("carried_at"):
+            return "ok", 0
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return "pending", 2
+        time.sleep(min(0.25, remaining))
+
+
+def cmd_directive(a):
+    actor = store.ACTOR.get()
+    if not a.dry_run and not actor:
+        _die("Run this from an active agent seat.")
+    what = f"hand:{a.to}" if a.cmd == "hand" else "mine"
+    detail = {"where": a.by_directive, "actor": actor}
+    if a.reason is not None:
+        detail["reason"] = a.reason
+    if a.cmd == "hand" and a.hours is not None:
+        detail["hours"] = a.hours
+    nonce = uuid4().hex
+    result = 0
+    for rid in a.cards:
+        try:
+            if not os.environ.get("APPROVALS_HOME"):
+                config.use(config.choose(rid))
+            version = len(store.load(rid)["versions"])
+            if a.dry_run:
+                print(f"{rid}: would send {what} on v{version} {json.dumps(detail, ensure_ascii=False)}")
+                continue
+            taken = store.give({"card": rid, "version": version, "what": what, "via": "directive",
+                                "key": f"directive:{nonce}:{rid}:v{version}:{what}",
+                                "words": None, "items": None, "until": None, "detail": detail})
+            status, code = directive_outcome(taken["answer"])
+        except (store.Refused, FileNotFoundError) as refused:
+            status, code = f"refused: {refused}", 1
+        print(f"{rid}: {status}", flush=True)
+        if code == 1 or result == 0:
+            result = code
+    if result:
+        sys.exit(result)
+
+
 def cmd_role(a):
     """What this machine's service does for the workspace: hub, delivery, or none (with why), for the installer."""
     # Read from this machine's files only. With require(), which also reads who may answer from the hub or the record,
@@ -1288,6 +1347,18 @@ def main(argv=None):
     s.add_argument("--part", help="the row of a set he answered, by number (1, 2, 3) or id; without it, every open row")
     s.add_argument("--choice", help="the option he picked, by its name")
     s.set_defaults(fn=cmd_record)
+
+    for command, help_text in (("hand", "hand cards to a teammate under a directive"),
+                               ("take-mine", "return handed cards to their approver under a directive")):
+        s = sub.add_parser(command, help=help_text)
+        s.add_argument("cards", nargs="+")
+        s.add_argument("--by-directive", required=True, help="reference to the approver's directive")
+        s.add_argument("--reason", help="optional context, at most 500 characters")
+        s.add_argument("--dry-run", action="store_true", help="load the cards and print the planned action without submitting")
+        if command == "hand":
+            s.add_argument("--to", required=True, help="teammate's short name")
+            s.add_argument("--hours", type=float, help="working hours until return, greater than 0 and at most 40")
+        s.set_defaults(fn=cmd_directive)
 
     s = sub.add_parser("status", help="keep a posted card true in place, with no new version: where it stands after the yes, or what it's part of")
     s.add_argument("id")
@@ -1393,6 +1464,18 @@ def main(argv=None):
     s.set_defaults(fn=cmd_role)
 
     a = p.parse_args(argv)
+    if a.cmd in ("hand", "take-mine"):
+        a.by_directive = a.by_directive.strip()
+        if not a.by_directive:
+            p.error("--by-directive must name a directive")
+        if a.reason is not None and len(a.reason) > 500:
+            p.error("--reason must be at most 500 characters")
+        if a.cmd == "hand":
+            a.to = a.to.strip()
+            if not a.to:
+                p.error("--to must name a teammate")
+            if a.hours is not None and not core.valid_hand_hours(a.hours):
+                p.error(core.HAND_HOURS_ERROR)
     if a.cmd == "fork" and a.same_as and not a.fork:
         p.error("fork --same-as needs a fork session id")
     if a.cmd == "inbox" and bool(a.peek) != bool(a.session):
@@ -1420,8 +1503,11 @@ def main(argv=None):
         if a.cmd in {"ask", "revise", "answer", "ack", "done", "withdraw", "record", "status", "note", "show", "pictures"}:
             rec = store.load(a.id)
             config.card_target(rec)
-        store.ACTOR.set(pods.name(pods.here()))   # who acts, as the pod dashboard knows it: a pod member, by its tab
-        a.fn(a)
+        acting = store.ACTOR.set(pods.name(pods.here()))   # who acts, as the record knows them: a member by their tab
+        try:
+            a.fn(a)
+        finally:
+            store.ACTOR.reset(acting)
     except (store.StoreError, config.ConfigError) as e:
         _die(str(e))
 
