@@ -44,8 +44,11 @@ def is_agent(old, me):
         return False
     if old.get("seat"):
         return pods.same(old["seat"], seat)
-    return bool(old.get("herdr_pane")) and (old.get("herdr_pane"), old.get("herdr_session")) == (
-        me.get("herdr_pane"), me.get("herdr_session"))
+    if bool(old.get("herdr_pane")) and (old.get("herdr_pane"), old.get("herdr_session")) == (
+        me.get("herdr_pane"), me.get("herdr_session")):
+        return True
+    old_seat = pods.of(old)
+    return bool(old_seat and pods.same(old_seat, seat))
 
 
 def refresh(rec, new):

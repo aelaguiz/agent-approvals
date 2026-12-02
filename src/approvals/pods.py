@@ -13,7 +13,7 @@ import re
 import subprocess
 from pathlib import Path
 
-from . import transcripts
+from . import config, transcripts
 
 POD = re.compile(r"(\S+) pod: ")
 # `./pod list`'s line for a copy running in its tab: "  writer  ...  running in w1:p2, ..., on pro3, session <id>, idle"
@@ -24,16 +24,95 @@ class Unreadable(RuntimeError):
     """`./pod` couldn't say who runs in the pod's tabs (its Herdr session down, say): nobody is known, not gone."""
 
 
-def command(folder):
-    """(the ./pod that runs it, pod, member folder) for a folder inside a pod member's folder (<root>/pods/<pod>/<member>),
-    else None."""
+def _executable(path):
     try:
-        p = Path(folder).resolve()
+        p = Path(os.path.expanduser(str(path))).resolve()
     except (TypeError, OSError):
         return None
-    for d in (p, *p.parents):
-        if d.parent.parent.name == "pods" and os.access(d.parent.parent.parent / "pod", os.X_OK):
-            return str(d.parent.parent.parent / "pod"), d.parent.name, str(d)
+    return str(p) if p.is_file() and os.access(p, os.X_OK) else None
+
+
+def _pod_command_for_home(base, pod, member, member_dir, folder):
+    """Resolve the executable `./pod` for an external seat home (<base>/pod-homes/<pod>/<member> or
+    $POD_HOMES_DIR/<pod>/<member>): POD_COMMAND env -> config.json pod_command -> <base>/pod -> generic scan of
+    workspace/<repo>/pod whose pods/<pod> owns this member."""
+    if env_cmd := os.environ.get("POD_COMMAND"):
+        if hit := _executable(env_cmd):
+            return hit
+    try:
+        cfg_cmd = config.settings(config.choose(cwd=str(folder))).get("pod_command")
+    except (config.ConfigError, OSError):
+        cfg_cmd = None
+    if cfg_cmd:
+        if hit := _executable(cfg_cmd):
+            return hit
+    if hit := _executable(base / "pod"):
+        return hit
+    roots = []
+    for parent in dict.fromkeys((base, Path.home().resolve())):
+        ws = parent / "workspace"
+        if not ws.is_dir():
+            continue
+        try:
+            children = sorted(ws.iterdir())
+        except OSError:
+            continue
+        for repo in children:
+            if repo.is_dir() and (cmd := _executable(repo / "pod")):
+                roots.append((repo, cmd))
+    # Pass 1: exact symlink match (<repo>/pods/<pod>/<member> resolves to member_dir).
+    for repo, cmd in roots:
+        link = repo / "pods" / pod / member
+        try:
+            if link.exists() and link.resolve() == member_dir:
+                return cmd
+        except OSError:
+            continue
+    # Pass 2: pod directory with member folder or roster.toml (per-seat cutover where pods/<pod>/<member> is real).
+    for repo, cmd in roots:
+        pod_dir = repo / "pods" / pod
+        if pod_dir.is_dir() and ((pod_dir / member).exists() or (pod_dir / "roster.toml").is_file()):
+            return cmd
+    # Pass 3: any workspace repo carrying pods/<pod>.
+    for repo, cmd in roots:
+        if (repo / "pods" / pod).is_dir():
+            return cmd
+    return None
+
+
+def command(folder):
+    """(the ./pod that runs it, pod, resolved member folder) for a folder inside a pod member's folder
+    (<root>/pods/<pod>/<member>, including symlinked member dirs, or ~/pod-homes/<pod>/<member> /
+    $POD_HOMES_DIR/<pod>/<member>), else None."""
+    if not folder:
+        return None
+    try:
+        raw = Path(os.path.abspath(os.path.expanduser(str(folder))))
+        resolved = raw.resolve()
+    except (TypeError, OSError):
+        return None
+    # Unresolved path first: catches both legacy <root>/pods/<pod>/<member> and symlinked <root>/pods/<pod>/<member>
+    # while returning the canonical resolved member folder as tuple[2].
+    for d in (raw, *raw.parents):
+        if d.parent.parent.name == "pods" and (cmd := _executable(d.parent.parent.parent / "pod")):
+            try:
+                member_dir = str(d.resolve())
+            except OSError:
+                member_dir = str(d)
+            return cmd, d.parent.name, member_dir
+    # External seat homes: $POD_HOMES_DIR/<pod>/<member> or <base>/pod-homes/<pod>/<member>.
+    homes_env = os.environ.get("POD_HOMES_DIR")
+    homes_root = None
+    if homes_env:
+        try:
+            homes_root = Path(os.path.expanduser(homes_env)).resolve()
+        except OSError:
+            homes_root = None
+    for d in (resolved, *resolved.parents):
+        if (homes_root is not None and d.parent.parent == homes_root) or d.parent.parent.name == "pod-homes":
+            cmd = _pod_command_for_home(d.parent.parent.parent, d.parent.name, d.name, d, resolved)
+            if cmd:
+                return cmd, d.parent.name, str(d)
     return None
 
 
@@ -91,18 +170,28 @@ def here():
 
 def of(reach):
     """The seat answers to `reach` go to: the one it recorded, or for one recorded before seats were, the copy whose tab
-    holds the pane it was recorded in, now. None for a session that isn't a pod member."""
+    holds the pane it was recorded in, now; if that old pane is gone, a safe single-copy fallback matching (pod, member)
+    only when no numbered sibling copies (e.g. writer-2) are running. None for a session that isn't a pod member."""
     if reach.get("seat"):
         return reach["seat"]
     found, pane = command(reach.get("cwd")), reach.get("herdr_pane")
-    if not found or not pane:
+    if not found:
         return None
     try:
         rows = listed(found[0], reach.get("herdr_session"))
     except Unreadable:
         return None
-    return next(({"pod_command": found[0], "herdr_session": reach.get("herdr_session"), "pod": p, "copy": copy}
-                 for (p, copy), (_, pn) in rows.items() if p == found[1] and pn == pane), None)
+    if pane:
+        hit = next(({"pod_command": found[0], "herdr_session": reach.get("herdr_session"), "pod": p, "copy": copy}
+                    for (p, copy), (_, pn) in rows.items() if p == found[1] and pn == pane), None)
+        if hit:
+            return hit
+    member = Path(found[2]).name
+    numbered = re.compile(rf"{re.escape(member)}-\d+$")
+    copies = [copy for (p, copy) in rows if p == found[1] and (copy == member or numbered.match(copy))]
+    if copies == [member]:
+        return {"pod_command": found[0], "herdr_session": reach.get("herdr_session"), "pod": found[1], "copy": member}
+    return None
 
 
 def now(seat):

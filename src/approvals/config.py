@@ -73,6 +73,7 @@ DEFAULTS = {
     "hub": None,                   # the machine that holds the records and the Slack connection; None: this one
     "hub_url": None,               # where the other machines reach it, e.g. "http://hub-machine:8790"
     "public_record_url": None,     # optional public dashboard URL for Slack links; defaults to record_url
+    "pod_command": None,           # optional path to ./pod for external seat homes (~/pod-homes/<pod>/<member>)
 }
 
 

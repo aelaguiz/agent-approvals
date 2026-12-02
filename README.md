@@ -80,6 +80,7 @@ make install MACHINE=laptop
 | `folders` | Optional. Agents working in these folders, or inside them, use this workspace. See [More than one Slack workspace](#more-than-one-slack-workspace). |
 | `record_url`, `record_token_file`, `record_token_key` | Optional. The pod dashboard's address, and the env file and key holding the token its `POD_DASHBOARD_HUB_TOKEN` is set to (a raw `record_token` also works, in a machine's own settings only). When set, the hub keeps every card in the dashboard's record instead of in `requests/`, and works from the record's answers: see [When the record keeps the cards](#when-the-record-keeps-the-cards). |
 | `public_record_url` | Optional. Public URL of the pod dashboard used when linking to video attachments on dashboard comments in Slack; defaults to `record_url`. |
+| `pod_command` | Optional. Path to the `./pod` executable used to resolve seats running from external seat homes (`~/pod-homes/<pod>/<member>` or `$POD_HOMES_DIR/<pod>/<member>`). Overridden by `POD_COMMAND`; when omitted, `pods.py` discovers a workspace `<repo>/pod` whose `pods/<pod>` owns the seat. |
 | `hub`, `hub_url` | Optional. The machine that holds the records and the Slack connection, and where the others reach it. See [More than one machine](#more-than-one-machine). |
 
 Tokens stay in their own files; the config only points at them.

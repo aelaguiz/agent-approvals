@@ -1322,7 +1322,7 @@ def successor(rec, records):
     shared by every session that ever ran there (ten agents had run a command from the repository's root as
     "psbrain"), so it joins nothing. A fork is never the agent it was forked from, as everywhere."""
     old = rec.get("reach") or {}
-    seat, name, folder = old.get("seat"), old.get("agent"), _folder(old.get("cwd"))
+    seat, name, folder = old.get("seat") or pods.of(old), old.get("agent"), _folder(old.get("cwd"))
     if not old.get("session_id") or not (seat or name):
         return None
     typed = bool(folder) and name != folder.rstrip("/").rsplit("/", 1)[-1]

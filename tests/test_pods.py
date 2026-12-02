@@ -129,3 +129,110 @@ def test_a_command_from_the_session_in_the_tab_takes_the_card_and_a_chat_in_its_
     reach.refresh(rec, {"runtime": "claude", "session_id": "sid-2", "agent": "B2 pod · writer", "seat": dict(SEAT)})
     assert rec["reach"]["session_id"] == "sid-2" and rec["reach"]["earlier_ids"] == ["sid-1"]
     assert rec["events"][-1]["kind"] == "taken_over"
+
+
+SINGLE_LIST = """\
+alpha pod: "alpha pod agents" open (w2), 2 of 2 running
+  lead          lead          opus xhigh  running in w2:p9, on pro1, session sid-new, working
+  lead-designer lead-designer opus xhigh  running in w2:p8, on pro2, session sid-other, idle
+"""
+
+
+@pytest.fixture
+def pod_home_layout(tmp_path, monkeypatch):
+    """A fake home with ~/pod-homes/alpha/lead and two workspace repos (only one owns alpha)."""
+    home = tmp_path / "home"
+    member_dir = home / "pod-homes" / "alpha" / "lead"
+    (member_dir / "scratch").mkdir(parents=True)
+    # Unrelated repo alphabetically first: must NOT be picked for alpha.
+    other = home / "workspace" / "aaa-other"
+    (other / "pods" / "beta").mkdir(parents=True)
+    (other / "pod").write_text("#!/bin/sh\nexit 1\n")
+    (other / "pod").chmod(0o755)
+    # Owning repo with symlinked pods/alpha/lead -> ~/pod-homes/alpha/lead.
+    repo = home / "workspace" / "zzz-pods"
+    (repo / "pods" / "alpha").mkdir(parents=True)
+    (repo / "pods" / "alpha" / "lead").symlink_to(member_dir)
+    (repo / "list.txt").write_text(SINGLE_LIST)
+    cmd = repo / "pod"
+    cmd.write_text(f"#!/bin/sh\n[ \"$1\" = list ] && cat {repo}/list.txt\n")
+    cmd.chmod(0o755)
+    monkeypatch.delenv("POD_COMMAND", raising=False)
+    monkeypatch.delenv("POD_HOMES_DIR", raising=False)
+    return SimpleNamespace(home=home, member_dir=member_dir, repo=repo, cmd=cmd, other=other)
+
+
+def test_command_resolves_pod_homes_symlinks_env_and_config(pod_home_layout, tmp_path, monkeypatch):
+    ly = pod_home_layout
+    # 1. ~/pod-homes/<pod>/<member> and subdirs via workspace scan (skips unrelated aaa-other).
+    assert pods.command(ly.member_dir) == (str(ly.cmd.resolve()), "alpha", str(ly.member_dir.resolve()))
+    assert pods.command(ly.member_dir / "scratch") == (str(ly.cmd.resolve()), "alpha", str(ly.member_dir.resolve()))
+    # 2. Symlinked <root>/pods/<pod>/<member> returns canonical resolved member folder as tuple[2].
+    link_dir = ly.repo / "pods" / "alpha" / "lead"
+    assert pods.command(link_dir) == (str(ly.cmd.resolve()), "alpha", str(ly.member_dir.resolve()))
+    # 3. Real dir in pods/<pod>/<member> (per-seat cutover) still resolves when symlink is absent.
+    cutover = ly.home / "pod-homes" / "alpha" / "analyst"
+    cutover.mkdir(parents=True)
+    (ly.repo / "pods" / "alpha" / "analyst").mkdir()
+    assert pods.command(cutover) == (str(ly.cmd.resolve()), "alpha", str(cutover.resolve()))
+    # 4. $POD_HOMES_DIR outside home + POD_COMMAND env override.
+    custom_homes = tmp_path / "ext-homes"
+    ext_member = custom_homes / "gamma" / "lead"
+    ext_member.mkdir(parents=True)
+    custom_pod = tmp_path / "custom-pod"
+    custom_pod.write_text("#!/bin/sh\nexit 0\n")
+    custom_pod.chmod(0o755)
+    monkeypatch.setenv("POD_HOMES_DIR", str(custom_homes))
+    monkeypatch.setenv("POD_COMMAND", str(custom_pod))
+    assert pods.command(ext_member) == (str(custom_pod.resolve()), "gamma", str(ext_member.resolve()))
+    # 5. config.json pod_command fallback when POD_COMMAND is unset.
+    monkeypatch.delenv("POD_COMMAND", raising=False)
+    monkeypatch.setattr(pods.config, "settings", lambda home=None: {"folders": [], "pod_command": str(custom_pod)})
+    assert pods.command(ext_member) == (str(custom_pod.resolve()), "gamma", str(ext_member.resolve()))
+
+
+def test_of_single_copy_fallback_heals_rotated_pane_and_refuses_multi_copy(pod, pod_home_layout):
+    ly = pod_home_layout
+    # Single-copy seat rotated from old pane w2:p1 to w2:p9 (lead-designer is a different role, not a numbered copy).
+    old_reach = {"cwd": str(ly.member_dir), "herdr_pane": "w2:p1", "herdr_session": "pods", "seat": None}
+    seat = pods.of(old_reach)
+    assert seat == {"pod_command": str(ly.cmd.resolve()), "herdr_session": "pods", "pod": "alpha", "copy": "lead"}
+    # Multi-copy role (writer + writer-2 in LIST): old pane w1:p99 gone -> must NOT guess.
+    multi_reach = {"cwd": str(pod / "pods" / "b2" / "writer"), "herdr_pane": "w1:p99", "herdr_session": "pods", "seat": None}
+    assert pods.of(multi_reach) is None
+
+
+def test_in_folder_works_for_pod_homes_and_symlinked_pods_dir(pod_home_layout, monkeypatch):
+    ly = pod_home_layout
+    monkeypatch.setattr(transcripts, "live_sessions",
+                        lambda runtime: [(42, "sid-new", str(ly.member_dir))] if runtime == "agy" else [])
+    expected_seat = {"pod_command": str(ly.cmd.resolve()), "herdr_session": None, "pod": "alpha", "copy": "lead"}
+    assert pods.in_folder(ly.member_dir) == [(expected_seat, "agy", "sid-new", 42)]
+    assert pods.in_folder(ly.repo / "pods" / "alpha" / "lead") == [(expected_seat, "agy", "sid-new", 42)]
+
+
+def test_successor_and_is_agent_heal_seat_null_card_for_single_copy_only(pod, pod_home_layout):
+    ly = pod_home_layout
+    new_seat = {"pod_command": str(ly.cmd.resolve()), "herdr_session": "pods", "pod": "alpha", "copy": "lead"}
+    old = {"runtime": "agy", "session_id": "sid-old", "cwd": str(ly.member_dir), "machine": "m4",
+           "herdr_session": "pods", "herdr_pane": "w2:p1", "seat": None, "agent": "Alpha pod · lead",
+           "updated": "2026-12-01T10:00:00+00:00"}
+    new = {"runtime": "agy", "session_id": "sid-new", "cwd": str(ly.member_dir), "machine": "m4",
+           "herdr_session": "pods", "herdr_pane": "w2:p9", "seat": new_seat, "agent": "Alpha pod · lead",
+           "updated": "2026-12-02T10:00:00+00:00"}
+    assert reach.is_agent(old, new)
+    rec_old = make_rec(SAMPLES["money"], id="AP-0010", reach=old)
+    rec_new = make_rec(SAMPLES["money"], id="AP-0011", reach=new)
+    assert core.successor(rec_old, [rec_old, rec_new]) == new
+    # Cross-fork-family handoff is still refused.
+    store.add_fork("sid-new")
+    assert not reach.is_agent(old, new)
+    assert core.successor(rec_old, [rec_old, rec_new]) is None
+    # Multi-copy role (writer + writer-2) with rotated pane is refused by both is_agent and successor.
+    writer_seat = {"pod_command": str((pod / "pod").resolve()), "herdr_session": "pods", "pod": "b2", "copy": "writer"}
+    old_multi = dict(old, cwd=str(pod / "pods" / "b2" / "writer"), herdr_pane="w1:p99", session_id="sid-m1")
+    new_multi = dict(new, cwd=str(pod / "pods" / "b2" / "writer"), herdr_pane="w1:p1", seat=writer_seat, session_id="sid-m2")
+    assert not reach.is_agent(old_multi, new_multi)
+    rec_m1 = make_rec(SAMPLES["money"], id="AP-0012", reach=old_multi)
+    rec_m2 = make_rec(SAMPLES["money"], id="AP-0013", reach=new_multi)
+    assert core.successor(rec_m1, [rec_m1, rec_m2]) is None
