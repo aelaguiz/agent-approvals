@@ -40,6 +40,20 @@ def big_button(blocks):
     return [e for b in blocks if b.get("block_id") == "journey" for e in b["elements"]]
 
 
+def test_map_renders_distinct_card_suits(screens, tmp_path, monkeypatch):
+    monkeypatch.setattr(journey.tempfile, "tempdir", str(tmp_path))
+    shapes = []
+    for character in "♠♣♥♦�":
+        screen = dict(screens[0], label=character)
+        entry = {"who": "A player", "steps": [{"today": screen, "after": screen}]}
+        with Image.open(journey.draw_map(entry)) as image:
+            # First caption, just below the 360px-wide screenshot.
+            x = journey.PAD + 6
+            y = journey.PAD + 60 + 240 + 13
+            shapes.append(image.crop((x, y, x + 22, y + 28)).tobytes())
+    assert len(set(shapes)) == 5
+
+
 @pytest.mark.parametrize("shape", ["steps", "places"])
 def test_journey_validates_and_draws_in_the_open_card_and_its_pop_up(shape, entry, screens):
     if shape == "places":

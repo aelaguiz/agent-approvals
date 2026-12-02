@@ -1,6 +1,7 @@
 """Draw a journey for Slack and write the page that opens it at full size."""
 import json
 import tempfile
+from functools import lru_cache
 from importlib.resources import files
 from pathlib import Path
 
@@ -65,6 +66,32 @@ def _text_size(text, font):
     return bottom - top
 
 
+@lru_cache(maxsize=1)
+def _suit_font():
+    # Four glyphs from STIX General, SIL Open Font License 1.1; see suits-license.txt.
+    with files("approvals").joinpath("suits.otf").open("rb") as font_file:
+        return ImageFont.truetype(font_file, size=16)
+
+
+def _draw_label(draw, xy, text, font, fill):
+    suits = "♠♣♥♦"
+    if not any(c in text for c in suits):
+        draw.multiline_text(xy, text, font=font, fill=fill)
+        return
+    x, y = xy
+    line_height = font.getbbox("A")[3] + 4  # Pillow's default multiline spacing
+    for line in text.split("\n"):
+        start = 0
+        for i, c in enumerate(line):
+            if c in suits:
+                draw.text((x + font.getlength(line[:start]), y), line[start:i], font=font, fill=fill)
+                draw.text((x + font.getlength(line[:i]), y + font.getmetrics()[0] - 2), c,
+                          font=_suit_font(), fill=fill, anchor="ls")
+                start = i + 1
+        draw.text((x + font.getlength(line[:start]), y), line[start:], font=font, fill=fill)
+        y += line_height
+
+
 def _tile(cell, label_font, source_font):
     """A top-aligned screen and its caption, or the box where the path ends."""
     if cell is None:
@@ -80,7 +107,7 @@ def _tile(cell, label_font, source_font):
         for y in range(6, height + 6, 14):
             for x in (6, SCREEN + 6):
                 draw.line((x, y, x, min(y + 8, height + 6)), fill=LINE, width=2)
-        draw.multiline_text((30, 26), label, font=label_font, fill=DIM)
+        _draw_label(draw, (30, 26), label, label_font, DIM)
         return img, height
 
     shot = _resize(_image(cell["image"]), SCREEN)
@@ -92,7 +119,7 @@ def _tile(cell, label_font, source_font):
     if cell.get("new"):
         draw.rectangle((0, 0, SCREEN + 11, shot.height + 11), outline=NEW, width=4)
     img.paste(shot, (6, 6))
-    draw.multiline_text((6, shot.height + 13), label, font=label_font, fill=INK)
+    _draw_label(draw, (6, shot.height + 13), label, label_font, INK)
     draw.multiline_text((6, source_y), source, font=source_font, fill=DIM)
     return img, shot.height
 
