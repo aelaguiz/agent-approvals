@@ -161,10 +161,13 @@ approvals submit card.json --thread 'https://example.slack.com/archives/CEXAMPLE
 approvals ask AP-0001 "Mexico at MX$899 or MX$999?"
 approvals revise AP-0001 card-v2.json          # next version, in the same thread
 approvals revise AP-0001 card-v2.json --answer "No. The new look picker dropped the ask; it goes back in this build."   # after his reply: the answer, then one line saying the card changed
+approvals transfer AP-0001 --to-agent pricing-lead --reason "Pricing is taking over"
+approvals reopen AP-0001 --reason "The store confirmed the price is available"   # after expiry or withdrawal, then revise in place
 approvals ack AP-0001 "Got it: setting both prices now"   # the agent's own acknowledgement, in the thread
-approvals withdraw AP-0001 "Prices changed; a new card is coming"   # take down a card the agent no longer stands behind
+approvals withdraw AP-0001 "We are no longer proposing a price change"   # take down a proposal the agent no longer stands behind
 approvals status AP-0001 "Brazil live; Mexico waiting for Google's review" --next   # keep the card true after the yes
 approvals status AP-0001 --part-of "Prices that fit each country"                    # set what a posted card belongs to, in place
+approvals status AP-0001 --continues AP-0099    # link earlier context without posting a new version
 approvals done AP-0001 "Set both prices; read them back from the store"
 approvals inbox --agent "Pricing"              # answers that came while the agent wasn't running, or couldn't be typed in
 approvals inbox --peek --session <session id>  # prints only the number waiting for this recorded session; hands nothing out
@@ -192,6 +195,10 @@ approver already knows. Both settings are optional, and the command needs no Sla
 `approvals show AP-0001` puts `approved_by` near the top of the card's JSON. `read` gives the cold reader the recorded decisions on any cards the draft cites and prints them after its read. `submit` and `revise` check that a draft credits a deputy or teammate who gave a cited approval and does not call the approver's own yes a deputy approval. An unreadable citation prints a warning.
 
 The name a card and its replies show is `--agent`, unless whatever started the agent set `APPROVALS_FROM` (a team's launcher, say "AI pod · lead"): that wins, so the approver can always tell which team and member sent it.
+
+When an open card already asks about the same record, revise it or transfer it to the seat taking over. A real set can have separate cards for its parts. For independent work happening in parallel, `approvals submit card.json --allow-parallel "<why>"` records why there are two cards. Pod Base also enforces its own one-open-card rule for features and experiments.
+
+If a card about the same record expired or was withdrawn in the last 14 days, reopen it and revise it in its original thread. If the new ask needs its own thread, add `"continues": "AP-0099"` to its JSON so the approver can find the earlier conversation. An approved, done, or declined card cannot be reopened with this command. A distinct next milestone gets a new card.
 
 Whatever creates a fork registers it in the workspace's folder and registers each later session id with `--same-as` when it moves or continues. A registered fork cannot collect or redirect answers belonging to an unregistered session or another fork family, even when their histories and agent names match. Within one family, the usual copy and continuation checks still apply; two unregistered sessions behave as before. Registry reads are cached for 15 seconds. `inbox --peek --session` asks the hub for a count without collecting answers; an operator's `inbox --all` still collects all waiting asker answers.
 

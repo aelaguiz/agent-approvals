@@ -339,6 +339,6 @@ def test_submit_names_excludes_the_new_card_and_prints_the_move_command(monkeypa
     assert 'approvals status AP-0002 --part-of "<name>"' in result.err
     assert "Search help · " not in result.err
 
-    path.write_text(json.dumps(dict(req, part_of="library   search")))
+    path.write_text(json.dumps(dict(req, about="X-13", part_of="library   search")))
     cli.main(["submit", str(path)])
     assert capsys.readouterr().err == ""

@@ -138,7 +138,7 @@ def _found_citations(card, skip_id=None):
 
 
 def _check_cited_attribution(card, skip_id=None):
-    card = {k: v for k, v in card.items() if k != "corrections_seen"}
+    card = {k: v for k, v in card.items() if k not in ("corrections_seen", "continues")}
     cited = _found_citations(card, skip_id=skip_id)
     if not cited:
         return
@@ -436,8 +436,12 @@ def _submit_one(card, a, set_pos, thread=None):
         "created": store.iso(), "deadline": store.iso(deadline), "status": "pending",
         "test": bool(a.test or card.get("test") or config.is_test_run()), "versions": [version], "thread_ts": None,
         "last_seen": None, "open_question": None, "decision": None, "done": None,
-        "events": [], "outbox": [], "reach": None, "moves": [], "card_dirty": False,
+        "events": [], "outbox": [], "reach": who, "moves": [], "card_dirty": False,
     }
+    if getattr(a, "allow_parallel", None):
+        rec["allow_parallel"] = a.allow_parallel
+    if prior := card.get("continues"):
+        core.add_continuity_line(rec, prior)
     if seen is not None:
         rec["corrections_seen"] = seen
     if getattr(a, "to", None) is not None:
@@ -451,7 +455,6 @@ def _submit_one(card, a, set_pos, thread=None):
     if set_pos:
         rec["set"] = set_pos
     rec = store.create(rec, media)
-    reach.refresh(rec, who)
     try:
         ts = slackapi.post(cards.card_blocks(rec, 1, "open"), cards.card_text(rec, 1), **config.channel_args(rec))
     except Exception:
@@ -486,12 +489,44 @@ def _submit_one(card, a, set_pos, thread=None):
     return rec
 
 
+def _owns_card(rec, me):
+    old = rec.get("reach") or {}
+    if rec.get("transferred_from"):
+        return bool(me.get("session_id") and pods.same(old.get("seat"), me.get("seat"))
+                    and (not old.get("session_id") or store.same_family(old["session_id"], me["session_id"])))
+    return bool(me.get("session_id") and (old.get("session_id") == me["session_id"] or reach.is_agent(old, me)))
+
+
+def _check_owner(rec, me):
+    if rec.get("transferred_from") and not _owns_card(rec, me):
+        raise store.Refused(f"{rec['id']} now belongs to {rec['agent']}. Run this command from that seat.")
+
+
+def _refresh_owner(rec, me):
+    _check_owner(rec, me)
+    reach.refresh(rec, me)
+
+
+def _new_milestone(rec):
+    rid = rec["id"]
+    return (f'{rid} is {rec["status"]}. Submit a new card only for a new milestone: '
+            f'`approvals submit <card.json>`. The new card can link back with "continues": "{rid}".')
+
+
+def _check_revision(rec):
+    if rec["status"] == "withdrawn":
+        rid = rec["id"]
+        raise store.Refused(f"{rid} is withdrawn. Use `approvals reopen {rid}`, then `approvals revise {rid} <card.json>`.")
+    if rec["status"] in ("done", "declined"):
+        raise store.Refused(_new_milestone(rec))
+
+
 def cmd_ask(a):
     def fn(rec):
         send = core.conversation_send(rec)
-        reach.refresh(rec, reach.capture())
+        _refresh_owner(rec, reach.capture())
         rec["open_question"] = {"text": a.question, "at": store.iso()}
-        if rec["status"] not in core.CLOSED:  # a follow-up on a decided card leaves the decision standing
+        if rec["status"] not in core.CLOSED and not rec.get("reopened"):
             rec["status"] = "question"
         if (cards.also_on(rec, len(rec["versions"])) or {}).get("sent_at"):
             rec["card_dirty"] = True
@@ -558,30 +593,37 @@ _REVISE_ANSWERS_REQUIRED = """Not posted yet. A new version of a card he is read
 
 def cmd_revise(a):
     card = _load_card(a.card)
+    rec = store.load(a.id)
+    me = reach.capture()
+    _check_owner(rec, me)
+    _check_revision(rec)
     answers = card.get("answers")
     if not isinstance(answers, str) or not answers.strip() or len(answers) > 400:
         _die(_REVISE_ANSWERS_REQUIRED)
-    rec = store.load(a.id)
     prev = rec["versions"][-1]
+    if "continues" not in card and (prior := cards.continues(prev)):
+        card["continues"] = prior
     if "recipients" not in card and "recipients" in prev["card"]:
         card["recipients"] = prev["card"]["recipients"]   # a new version keeps whom it goes to
-    errs = cards.validate(dict(card, stands=cards.stands_for(rec, card)), revision=True, previous=prev["card"])
+    errs = cards.validate(dict(card, stands=cards.stands_for(rec, card)), revision=True, previous=prev["card"], card_id=a.id)
     if errs:
         _die("Card refused:\n- " + "\n- ".join(errs))
     _check_cited_attribution(card, skip_id=a.id)
-    if rec["status"] in ("declined", "done", "withdrawn"):
-        _die(f"{a.id} is {rec['status']}; a different proposal is a new card: approvals submit <card.json>.")
     n = len(rec["versions"]) + 1
     version = {"n": n, "card": card, "posted_at": store.iso()}
     media = _media(card, n, _prepare_media(card, version))
     reply = bool(a.answer) or _answers_a_reply(rec)
 
     def add(r):
-        reach.refresh(r, reach.capture())
+        _check_revision(r)
+        _refresh_owner(r, me)
         core.mark_acked(r)
+        if card.get("continues") and card["continues"] != cards.continues(r["versions"][-1]):
+            core.add_continuity_line(r, card["continues"])
         r["versions"].append(version)
         r["status"] = "pending"
         r["open_question"] = None
+        r.pop("reopened", None)
         if r.get("decision"):
             # The answer was to the earlier version; this one gets its own.
             r["versions"][prev["n"] - 1]["decision"] = r["decision"]
@@ -635,6 +677,7 @@ def cmd_revise(a):
 def cmd_ack(a):
     rec = store.load(a.id)
     me = reach.capture(a.agent)
+    _check_owner(rec, me)
     name = rec["agent"]
     blocks = [cards.md(f"🤖 *{cards.esc(name)}:* {cards.esc(a.text)}"),
               cards.ctx(f"Acknowledged by the agent · {rec['id']} · {cards.when(store.now())}")]
@@ -642,7 +685,7 @@ def cmd_ack(a):
     ts = slackapi.post(blocks, text, thread_ts=rec["thread_ts"], **config.channel_args(rec))
 
     def fn(r):
-        reach.refresh(r, me)
+        _refresh_owner(r, me)
         return core.acknowledge(r, a.text, ts), core.conversation_send(r)
     kinds, send = store.update(a.id, fn)
     core.post_to_teammate(a.id, send, text, blocks)
@@ -651,7 +694,7 @@ def cmd_ack(a):
 
 def cmd_done(a):
     def fn(rec):
-        reach.refresh(rec, reach.capture())
+        _refresh_owner(rec, reach.capture())
         if rec["status"] != "approved":
             return rec["status"] + (f" with {len(cards.open_rows(rec))} part(s) still open" if cards.open_rows(rec) else "")
         rec["done"] = {"text": a.readback, "at": store.iso()}
@@ -668,7 +711,7 @@ def cmd_done(a):
 
 def cmd_withdraw(a):
     def fn(rec):
-        reach.refresh(rec, reach.capture())
+        _refresh_owner(rec, reach.capture())
         if rec["status"] in ("done", "declined", "withdrawn"):
             return rec["status"]
         rec["status"] = "withdrawn"
@@ -686,9 +729,125 @@ def cmd_withdraw(a):
     print(f"{a.id} withdrawn; its card says why and has no buttons.")
 
 
+def _destination(name, me, rec):
+    if pods.name(me.get("seat")) == name:
+        return me
+    old = rec.get("reach") or {}
+    here = me.get("seat") or {}
+    found = pods.command(me.get("cwd"))
+    cmd = here.get("pod_command") or (found[0] if found else config.file_settings().get("pod_command"))
+    hs = here.get("herdr_session") or me.get("herdr_session")
+    if cmd:
+        try:
+            rows = pods.listed(cmd, hs)
+        except pods.Unreadable:
+            rows = {}
+        for (pod, copy), (sid, _) in rows.items():
+            if f"{pod}-{copy}" == name:
+                seat = {"pod_command": cmd, "herdr_session": hs, "pod": pod, "copy": copy}
+                return dict((reach.running(sid) if sid else None) or {}, seat=seat)
+    candidates = [r.get("reach") or {} for r in store.all_records()]
+    matching = [candidate for candidate in candidates if pods.name(candidate.get("seat")) == name]
+    if matching:
+        return max(matching, key=lambda r: r.get("updated") or "")
+    if pods.name(old.get("seat")) == name:
+        return old
+    raise store.Refused(f"Can't find pod seat {name}. Use its exact pod-and-copy name, or run the transfer from that seat.")
+
+
+def _assign(rec, dest, reason):
+    old = rec.get("reach") or {}
+    before, after = rec["agent"], pods.name(dest["seat"])
+    from_seat = pods.name(old.get("seat"))
+    rec["agent"] = after
+    rec["reach"] = dict(dest, agent=after, earlier_ids=[])
+    rec["transferred_from"] = before
+    rec["owner_revision"] = rec.get("owner_revision", 0) + 1
+    for item in rec.get("outbox", []):
+        if not item.get("to") and not (item.get("delivered_at") or item.get("seen_by_agent")):
+            for k in ("sent_at", "typed_at", "inbox_only", "stray", "noted_failure", "waiting_for_agent"):
+                item.pop(k, None)
+            item.update(attempts=0, next_try=store.iso())
+    line = f"Transferred from {before} to {after}" + (f": {reason}" if reason else "")
+    detail = {"from_agent": before, "from_seat": from_seat, "to_agent": after, "reason": reason}
+    rec.setdefault("timeline", []).append(dict(detail, kind="transfer", text=line, at=store.iso()))
+    store.event(rec, "transferred", text=line, **detail)
+    rec["card_dirty"] = True
+    return line
+
+
+def _post_transfer(rec, line):
+    if rec.get("thread_ts"):
+        slackapi.note(rec["thread_ts"], cards.esc(line), **config.channel_args(rec))
+
+
+def cmd_transfer(a):
+    me = reach.capture()
+    rec = store.load(a.id)
+    dest = _destination(a.to_agent, me, rec) if rec["status"] in store.IN_PROGRESS else None
+
+    def transfer(r):
+        if r["status"] not in store.IN_PROGRESS:
+            raise store.Refused(f"{a.id} is {r['status']}. Only an open card can change owners.")
+        if dest is None:
+            raise store.Refused(f"{a.id} changed while finding its new owner. Try the transfer again.")
+        mine = bool(me.get("session_id") and pods.name(me.get("seat")) == a.to_agent)
+        former = any(e["kind"] == "transferred" and e.get("from_seat") == a.to_agent for e in r.get("events", []))
+        if not (_owns_card(r, me) or (mine and not former)):
+            raise store.Refused(f"{a.id} belongs to {r['agent']}. Transfer it from the current owner's or the new owner's seat.")
+        if pods.same((r.get("reach") or {}).get("seat"), dest["seat"]):
+            raise store.Refused(f"{a.id} already belongs to {a.to_agent}.")
+        return r, _assign(r, dest, a.reason)
+
+    rec, line = store.update(a.id, transfer)
+    _post_transfer(rec, line)
+    core.refresh_and_clear(a.id)
+    print(f"{a.id}: {line}. The same card and thread stay with it.")
+
+
+def cmd_reopen(a):
+    me = reach.capture()
+
+    def reopen(rec):
+        state = rec["status"]
+        if state in ("approved", "done", "declined"):
+            raise store.Refused(_new_milestone(rec))
+        if state not in ("expired", "withdrawn"):
+            raise store.Refused(f"{a.id} is {state}, not expired or withdrawn. Use `approvals revise {a.id} <card.json>`.")
+        line = None
+        if not _owns_card(rec, me) and me.get("session_id") and me.get("seat") and not rec.get("transferred_from"):
+            line = _assign(rec, me, a.reason)
+        elif _owns_card(rec, me):
+            _refresh_owner(rec, me)
+        else:
+            raise store.Refused(f"{a.id} belongs to {rec['agent']}. Reopen it from the owner's seat.")
+        v = rec["versions"][-1]
+        if decision := rec.pop("decision", None):
+            v["decision"] = decision
+        if withdrawn := rec.pop("withdrawn", None):
+            v["withdrawn"] = withdrawn
+        rec["status"] = "revising"
+        rec["open_question"] = None
+        core.end_sleep(rec)
+        rec["reopened"] = {"version": v["n"], "from_status": state, "reason": a.reason}
+        rec["card_dirty"] = True
+        store.event(rec, "reopened", version=v["n"], from_status=state, text=a.reason)
+        return rec, line
+
+    rec, line = store.update(a.id, reopen)
+    if line:
+        _post_transfer(rec, line)
+    core.refresh_and_clear(a.id)
+    print(f"{a.id} reopened in its original thread. Use `approvals revise {a.id} <card.json>` to post the next version.")
+
+
 def cmd_record(a):
     if not (a.approved or a.declined or a.choice):
         _die("Say what they answered: --approved, --declined, or --choice <option>.")
+    rec, me = store.load(a.id), reach.capture()
+    _check_owner(rec, me)
+    if rec.get("reopened") and rec["status"] == "revising":
+        _die(f"{a.id} was reopened for a new version. Use `approvals revise {a.id} <card.json>`.")
     verdict = "approved" if a.approved or a.choice else "declined"
     what = f"part {a.part} " if a.part else ""
     said = f"{a.id} {what}recorded as {'picked ' + a.choice if a.choice else verdict} ({a.where})."
@@ -697,14 +856,17 @@ def cmd_record(a):
         detail = {"where": a.where, **({"choice": a.choice} if a.choice else {"verdict": verdict}),
                   **({"part": a.part} if a.part else {})}
         try:
-            store.give({"card": a.id, "version": len(store.load(a.id)["versions"]), "what": "record",
+            store.give({"card": a.id, "version": len(rec["versions"]), "what": "record",
                         "via": "recorded", "key": f"record:{a.id}:{secrets.token_hex(8)}", "words": a.words,
                         "detail": detail})
         except store.Refused as refused:
             _die(f"Not recorded: {refused}.")
         print(said)
         return
-    r = store.update(a.id, lambda rec: core.record_answer(rec, verdict, a.words, a.where, a.part, a.choice))
+    def record(r):
+        _check_owner(r, me)
+        return core.record_answer(r, verdict, a.words, a.where, a.part, a.choice)
+    r = store.update(a.id, record)
     if r != "ok":
         _die(f"Not recorded: {r}.")
     core.refresh_and_clear(a.id)
@@ -712,14 +874,23 @@ def cmd_record(a):
 
 
 def cmd_status(a):
-    if not a.text and not a.headline and a.part_of is None and not a.stands_alone:
-        _die("Say what happened, or give a --headline, --part-of or --stands-alone.")
+    prior = getattr(a, "continues", None)
+    if prior is not None and not cards.valid_continues(prior):
+        _die('--continues must name an approval ID, for example AP-1234.')
+    if prior == a.id:
+        _die(f"{a.id} cannot continue itself. Name the earlier approval.")
+    if not a.text and not a.headline and a.part_of is None and not a.stands_alone and not prior:
+        _die("Say what happened, or give a --headline, --part-of, --stands-alone or --continues.")
     frame = a.part_of if a.part_of is not None else (None if a.stands_alone else core.UNSET)
     kind = ("next" if a.next else "on_you" if a.on_you else "waiting" if a.waiting_on else
             "their_answer" if a.their_answer else "done")
+    reporting = a.text or a.headline or frame is not core.UNSET
 
     def fn(rec):
-        reach.refresh(rec, reach.capture())
+        me = reach.capture()
+        _check_owner(rec, me)
+        if prior and rec["status"] not in ("pending", "revising"):
+            raise store.Refused(f"{a.id} is {rec['status']}. Only pending or revising cards can be backfilled with --continues.")
         if rec["status"] == "withdrawn":
             return "withdrawn"
         part = None
@@ -728,19 +899,26 @@ def cmd_status(a):
             if not j:
                 return f"has no part {a.part}"
             part = cards.part_id(rec["versions"][-1]["card"]["parts"][j - 1], j)
-        core.mark_acked(rec)
-        core.add_status(rec, a.text, kind, part, a.headline, frame)
+        if prior and prior != cards.continues(rec["versions"][-1]):
+            rec["versions"][-1]["continues"] = prior
+            core.add_continuity_line(rec, prior)
+            store.event(rec, "continued", continues=prior, version=len(rec["versions"]))
+            rec["card_dirty"] = True
+        if reporting:
+            reach.refresh(rec, me)
+            core.mark_acked(rec)
+            core.add_status(rec, a.text, kind, part, a.headline, frame)
         return "ok"
     r = store.update(a.id, fn)
     if r != "ok":
         _die(f"{a.id} {r}; nothing added.")
     core.refresh_and_clear(a.id)
     rec = store.load(a.id)
-    if kind == "on_you":
+    if a.text and kind == "on_you":
         # It waits on the approver: the thread says so, as a question would.
         slackapi.note(rec["thread_ts"], f"⏳ {rec['agent']} is waiting on you: {a.text}", **config.channel_args(rec))
-    print(f"{a.id}: the card shows it" + (" and the morning list counts it as waiting on the approver." if kind == "on_you" else
-                                          " and keeps it off the approver's morning list until a later line." if kind == "waiting" else "."))
+    print(f"{a.id}: the card shows it" + (" and the morning list counts it as waiting on the approver." if a.text and kind == "on_you" else
+                                          " and keeps it off the approver's morning list until a later line." if a.text and kind == "waiting" else "."))
 
 
 def _row(rec, part):
@@ -752,13 +930,16 @@ def cmd_answer(a):
     that was waiting on its agent, with no new version."""
     rec = store.load(a.id)
     me = reach.capture(a.agent)
+    _check_owner(rec, me)
+    if rec.get("reopened") and rec["status"] == "revising":
+        _die(f"{a.id} was reopened for a new version. Use `approvals revise {a.id} <card.json>`.")
     blocks = cards.answer_blocks(rec, a.text, store.now())
     text = f"{rec['agent']}: {a.text}"
     ts = slackapi.post(blocks, text, thread_ts=rec["thread_ts"], **config.channel_args(rec))
 
     def fn(r):
         send = core.conversation_send(r)
-        reach.refresh(r, me)
+        _refresh_owner(r, me)
         kinds = core.acknowledge(r, a.text, ts)
         back = r["status"] == "revising"
         if back:
@@ -976,6 +1157,7 @@ def _happened(rec):
     who = config.card_target(rec)["approver_name"]
     posted = {v["n"]: v.get("posted_at") or rec["created"] for v in rec["versions"]}
     out = []
+    agent = next((e["from_agent"] for e in rec.get("events", []) if e["kind"] == "transferred"), rec["agent"])
     for e in rec.get("events") or []:
         k, at = e["kind"], _stamp(e["at"])
         said = f': "{core.one_line(e["text"])}"' if e.get("text") else ""
@@ -1021,11 +1203,18 @@ def _happened(rec):
         elif k == "removed":
             out.append(f"{at}  {who} removed it from his list")
         elif k == "withdrawn":
-            out.append(f"{at}  {rec['agent']} withdrew it{said}")
+            out.append(f"{at}  {agent} withdrew it{said}")
         elif k == "revised":
-            out.append(f"{at}  {rec['agent']} posted v{e['version']}")
+            out.append(f"{at}  {agent} posted v{e['version']}")
         elif k == "question":
-            out.append(f"{at}  {rec['agent']} asked{said}")
+            out.append(f"{at}  {agent} asked{said}")
+        elif k == "transferred":
+            agent = e["to_agent"]
+            out.append(f"{at}  {e['text']}")
+        elif k == "reopened":
+            out.append(f"{at}  {agent} reopened it from {e['from_status']}{said}")
+        elif k == "continued":
+            out.append(f"{at}  Continues {e['continues']}")
         elif k == "expired":
             out.append(f"{at}  no answer by the deadline")
         elif k == "done":
@@ -1099,6 +1288,10 @@ def cmd_inbox(a):
         reviewer's messages go only to the reviewer, the deputy's only to the deputy, and an asker's only to its
         asker's side (theirs)."""
         taken = []
+        if rec.get("transferred_from") and not a.all:
+            own = theirs = _owns_card(rec, me)
+            if own:
+                reach.refresh(rec, me)
         for item in rec.get("outbox", []):
             if item.get("delivered_at") or item.get("seen_by_agent"):
                 continue
@@ -1121,6 +1314,8 @@ def cmd_inbox(a):
         if not own and waiting and me.get("session_id") and me.get("runtime") == r.get("runtime") and me.get("cwd") == r.get("cwd"):
             own = transcripts.is_copy(r.get("runtime"), r.get("session_id"), me["session_id"], rec["id"])   # it continues the asker
         theirs = a.all or (same_family and (own or not (r.get("seat") or me.get("seat")) and r.get("agent") == me["agent"]))
+        if rec.get("transferred_from") and not a.all:
+            own = theirs = _owns_card(rec, me)
         if theirs or any(roles.values()):
             taken = store.update(rec["id"], lambda x, own=own, theirs=theirs: take(x, own or a.all, theirs))
             for text, react_ts in taken:
@@ -1137,6 +1332,9 @@ def cmd_inbox(a):
 
 def cmd_show(a):
     rec = store.load(a.id)
+    v = (rec.get("versions") or [{}])[-1]
+    if prior := cards.continues(v):
+        v["card"] = dict(v.get("card") or {}, continues=prior)
     out = {"id": rec["id"], "approved_by": core.approved_by_text(rec)}
     out.update((k, v) for k, v in rec.items() if k not in out)
     print(json.dumps(out, indent=1, ensure_ascii=False))
@@ -1270,7 +1468,7 @@ def cmd_role(a):
 
 
 # Commands that post to Slack check first that this machine can, so nothing is saved for a card it can't post.
-POSTS = {"submit", "ask", "revise", "answer", "ack", "done", "withdraw", "record", "status", "note", "review",
+POSTS = {"submit", "ask", "revise", "answer", "ack", "done", "withdraw", "transfer", "reopen", "record", "status", "note", "review",
          "deputy", "call", "pictures"}
 
 
@@ -1303,6 +1501,7 @@ def main(argv=None):
     s.add_argument("--to", help="named approver from the workspace config")
     s.add_argument("--thread", help="Slack message link to the conversation this request follows")
     s.add_argument("--agent", help="your agent name, as the approver knows it (e.g. Monetization)")
+    s.add_argument("--allow-parallel", metavar="WHY", help="why a separate open card for the same thing needs its own decision")
     s.add_argument("--test", action="store_true", help=argparse.SUPPRESS)
     s.add_argument("--deadline-minutes", type=int, help=argparse.SUPPRESS)
     s.set_defaults(fn=cmd_submit)
@@ -1340,6 +1539,17 @@ def main(argv=None):
     s.add_argument("why")
     s.set_defaults(fn=cmd_withdraw)
 
+    s = sub.add_parser("transfer", help="hand an open card and its thread to another pod seat so it can post the next version")
+    s.add_argument("id")
+    s.add_argument("--to-agent", required=True, metavar="SEAT", help="the pod-and-copy name of the new owner's seat")
+    s.add_argument("--reason", metavar="WHY")
+    s.set_defaults(fn=cmd_transfer)
+
+    s = sub.add_parser("reopen", help="bring an expired or withdrawn card back for a revision in the same thread")
+    s.add_argument("id")
+    s.add_argument("--reason", metavar="WHY")
+    s.set_defaults(fn=cmd_reopen)
+
     s = sub.add_parser("record", help="record an answer the approver gave somewhere else")
     s.add_argument("id")
     g = s.add_mutually_exclusive_group()
@@ -1373,6 +1583,7 @@ def main(argv=None):
     k.add_argument("--their-answer", action="store_true", help="the reply to a message sent as him")
     k.add_argument("--waiting-on", action="store_true", help="it waits on someone other than the approver; the text says who, for what, by when. Off his morning list until a later line")
     s.add_argument("--headline", help="the answered card's title, e.g. 'Released: three lesson fixes'")
+    s.add_argument("--continues", metavar="AP-ID", help="link a pending or revising card to an earlier approval without a new version")
     f = s.add_mutually_exclusive_group()
     f.add_argument("--part-of", help="the initiative the card belongs to, in the approver's words; sets its frame line in place")
     f.add_argument("--stands-alone", action="store_true", help="say on the card that it belongs to no initiative")
@@ -1467,6 +1678,16 @@ def main(argv=None):
     s.set_defaults(fn=cmd_role)
 
     a = p.parse_args(argv)
+    if a.cmd == "submit" and a.allow_parallel is not None:
+        a.allow_parallel = a.allow_parallel.strip()
+        if not a.allow_parallel:
+            p.error("--allow-parallel needs the reason these are separate decisions")
+    if a.cmd in ("transfer", "reopen") and a.reason is not None:
+        a.reason = core.one_line(a.reason)
+    if a.cmd == "transfer":
+        a.to_agent = a.to_agent.strip()
+        if not a.to_agent:
+            p.error("--to-agent must name a pod seat")
     if a.cmd in ("hand", "take-mine"):
         a.by_directive = a.by_directive.strip()
         if not a.by_directive:
@@ -1503,7 +1724,7 @@ def main(argv=None):
         except config.ConfigError as e:
             _die(f"This machine can't post the cards of the Slack workspace set up in {config.HOME}: {e}")
     try:
-        if a.cmd in {"ask", "revise", "answer", "ack", "done", "withdraw", "record", "status", "note", "show", "pictures"}:
+        if a.cmd in {"ask", "revise", "answer", "ack", "done", "withdraw", "transfer", "reopen", "record", "status", "note", "show", "pictures"}:
             rec = store.load(a.id)
             config.card_target(rec)
         acting = store.ACTOR.set(pods.name(pods.here()))   # who acts, as the record knows them: a member by their tab

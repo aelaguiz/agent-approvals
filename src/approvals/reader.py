@@ -56,6 +56,7 @@ def _meta_audit_lines(audit):
 def card_text(c):
     L = [f"[{c.get('type', '')} card]", f"TITLE: {c.get('title')}"]
     if c.get("part_of"): L.append(f"PART OF: {c['part_of']}")
+    if c.get("continues"): L.append(f"CONTINUES: {c['continues']}")
     L.append(cards.stands_line(c.get("stands")))
     if c.get("thread"): L.append("(opens with his own Slack message that it answers)")
     if c.get("why"): L.append(f"WHY: {c['why']}")

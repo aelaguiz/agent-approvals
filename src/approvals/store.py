@@ -12,6 +12,7 @@ import http.client
 import json
 import marshal
 import os
+import re
 import sys
 import tempfile
 import threading
@@ -26,6 +27,9 @@ from . import config
 
 STATUSES = {"pending", "question", "revising", "approved", "declined", "expired", "done"}
 OPEN = {"pending", "question", "revising", "expired", "approved"}  # threads still watched for replies
+IN_PROGRESS = {"pending", "question", "revising", "handed", "snoozed", "sleeping"}
+RECENT_CLOSURE = timedelta(days=14)
+RECORD_TARGET = re.compile(r"[A-Z]+-[0-9]+")
 UPDATE_TRIES = 20
 FILE_TIMEOUT = 300   # a card's video can be 250 MB
 CHUNK_SIZE = 256 * 1024
@@ -350,11 +354,71 @@ def new_id():
     return f"{config.settings()['id_prefix']}-{n:04d}"
 
 
+def _decision_target(rec):
+    if not rec.get("versions"):
+        return None
+    about = next((about for v in reversed(rec["versions"]) if (about := v.get("card", {}).get("about"))), None)
+    return about if isinstance(about, str) and RECORD_TARGET.fullmatch(about) else None
+
+
+def _last_closed(rec):
+    for e in reversed(rec.get("events") or []):
+        if e["kind"] == rec["status"]:
+            return parse(e["at"])
+    detail = rec.get("withdrawn" if rec["status"] == "withdrawn" else "decision") or {}
+    return parse(detail.get("at") or rec["created"])
+
+
+def _check_new_ask(new, target, records):
+    from . import cards, pods
+    prior = []
+    ask = new.get("reach") or {}
+    for rec in records:
+        if bool(rec.get("test")) != bool(new.get("test")) or _decision_target(rec) != target:
+            continue
+        state, rid = rec["status"], rec["id"]
+        if state in IN_PROGRESS:
+            if new.get("allow_parallel"):
+                return
+            owner = rec.get("reach") or {}
+            seat = pods.name(owner.get("seat"))
+            name = seat or rec["agent"]
+            if cards.handed(rec):
+                state = "handed"
+            elif rec.get("sleep") and parse(rec["sleep"]["until"]) > now():
+                state = "snoozed"
+            same = pods.same(owner.get("seat"), ask.get("seat")) or bool(
+                ask.get("session_id") and ask["session_id"] == owner.get("session_id"))
+            transfer = f"approvals transfer {rid} --to-agent {pods.name(ask.get('seat')) or '<your-seat>'}"
+            revise = f"approvals revise {rid} <card.json>"
+            raise Refused(f"{target} already has {rid} ({state}, owned by {name}). "
+                          + (f"Use `{revise}`." if same else f"Use `{transfer}`, then `{revise}`.")
+                          + " For an independent track, use `approvals submit <card.json> --allow-parallel WHY`.")
+        if state in ("withdrawn", "expired") and (closed := _last_closed(rec)) >= now() - RECENT_CLOSURE:
+            prior.append((closed, rid, state))
+    if prior and cards.continues(new["versions"][-1]) not in {rid for _, rid, _ in prior}:
+        _, rid, state = max(prior)
+        raise Refused(f'{target} had {rid} ({state}) in the last 14 days. Continue that card with '
+                      f'`approvals reopen {rid}`, then `approvals revise {rid} <card.json>`. '
+                      f'If this is a new milestone, put "continues": "{rid}" in its JSON.')
+
+
 def local_create(rec_without_id, media=None):
-    """media is kept only by the record; a hub of files has nowhere to keep it."""
-    if record():
-        return record().create(rec_without_id, media)
+    """Check continuity wherever the hub creates a card, before it can get a number or a Slack post."""
+    target = None if rec_without_id.get("set") else _decision_target(rec_without_id)
+    held = record()
+    if held and not target:
+        return held.create(rec_without_id, media)
     with locked():
+        if target:
+            _check_new_ask(rec_without_id, target, held.all() if held else local_all(shared=True))
+        if held:
+            try:
+                return held.create(rec_without_id, media)
+            except Refused as e:
+                if rec_without_id.get("allow_parallel") and "already has an open card" in str(e):
+                    raise Refused(f"{e} Pod Base does not accept parallel open cards for {target}.") from e
+                raise
         rid = new_id()
         rec = dict(rec_without_id, id=rid)
         _write(rec)

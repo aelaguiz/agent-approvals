@@ -10,6 +10,7 @@
 - replies sorted into feedback, an answer or a comment, including replies on declined and withdrawn cards;
 - a decline tells the agent to drop the proposal and check where the approver stands before promising a different proposal as a card;
 - revisions, with or without `--answer`, refuse a missing, blank, non-string or over-400-character `answers` field without posting. Valid versions keep `answers` in the card JSON for the cold reader, off the Slack card;
+- card continuity: a transfer keeps the thread and versions and lets the new seat work the card, reopen keeps an expired or withdrawn card's history, a continuation is visible without another post, and a second open or recently closed ask on the same target is refused with the next command to run. Withdrawal for abandonment and new milestones after an approval or completion still work;
 - routing decisions with fake `herdr` and `aim`: live pane, focused pane (sent straight away), a closed session left alone with its answer waiting (and resumed only when a caller asks, as agent-email does), moved session, a different session in the pane, an already delivered message, another machine, this machine under a changed name;
 - sessions stopped at their usage limit: the answer goes to a session continuing the work, nothing is typed into the stopped one or into the usage-limit menu, and a resume that lands on that menu closes its pane;
 - continuations and moved copies against real transcript files, including copies whose session ids were rewritten;
@@ -139,6 +140,8 @@ A test hub must not connect to Slack: a second connection with the workspace's a
 - The card is saved on the hub and names the second machine.
 - A `[test reply]` posted in its thread is typed into the agent's session on the second machine and marked 📨.
 - With the card changed to name the hub machine, the next reply is marked a stray on the hub, with a note in the thread, and the second machine takes it and delivers it.
+
+**Continuity checks on a test hub:** start with a test card tied to a test record. Confirm a second submit is refused before posting anything in Slack. Transfer the card to a seat on the second machine, then check a reply reaches that seat, its acknowledgement appears in the original thread, and it can revise in place. Withdraw the card, confirm the unlinked submit is refused, then reopen and revise it. Backfill `--continues` on a test card and verify the same thread and version show the earlier approval in Slack and that the record reflects the update.
 
 **Clean-up:** `approvals purge-tests --only <ids>` with the test folder's settings, then stop both services, close the agent and any Herdr session the test started, and delete the scratch folders.
 

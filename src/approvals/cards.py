@@ -393,7 +393,7 @@ def _validate_meta_table(table):
     return errs
 
 
-def validate(card, revision=False, previous=None):
+def validate(card, revision=False, previous=None, card_id=None):
     errs = _validate_meta_audit(card) if _requires_meta_audit(card) or (previous and _requires_meta_audit(previous)) else []
     t = card.get("type")
     if not isinstance(t, str) or t not in TYPES:
@@ -410,6 +410,10 @@ def validate(card, revision=False, previous=None):
     if "part_of" not in card or not (card["part_of"] is None or _text(card["part_of"], 120)):
         errs.append("part_of is required: the initiative this card belongs to, in the approver's words "
                     "(\"Payers keep using what they paid for\"), or null if it stands alone")
+    if "continues" in card and not valid_continues(card["continues"]):
+        errs.append('continues must be an approval ID, for example "AP-1234"')
+    elif card_id is not None and card.get("continues") == card_id:
+        errs.append(f"{card_id} cannot continue itself. Name the earlier approval.")
     if not revision:
         stands = card.get("stands")
         if not _valid_stands(stands):
@@ -459,6 +463,22 @@ def validate(card, revision=False, previous=None):
         errs.append(f"too much for one card: it needs {n} Slack blocks and {bound}; "
                     "move detail to evidence, or send it as a set of cards, one decision each")
     return errs
+
+
+def valid_continues(value):
+    return isinstance(value, str) and re.fullmatch(r"AP-[0-9]+", value) is not None
+
+
+def continues(version):
+    # An in-place correction belongs to this version, without changing the version's immutable proposal.
+    return version.get("continues") or (version.get("card") or {}).get("continues")
+
+
+def continues_text(prior):
+    settings = config.file_settings()
+    url = settings.get("public_record_url") or settings.get("record_url")
+    link = f"<{url.rstrip('/')}/#/thing/{prior}|{prior}>" if url else prior
+    return f"Continues {link}"
 
 
 def _validate_recipients(card):
@@ -1099,7 +1119,7 @@ def card_blocks(rec, n, mode="open"):
     """
     v = rec["versions"][n - 1]
     card = v["card"]
-    if mode == "final" and not card.get("parts"):
+    if mode == "final" and (not card.get("parts") or rec.get("reopened")):
         return _final_blocks(rec, n)
     if mode == "replaced":
         return _replaced_blocks(rec, n)
@@ -1135,6 +1155,8 @@ def _card_blocks(rec, n, mode, compact=False, origin=True, deputy=True):
     frame = frame_line(rec, card)
     if frame:
         blocks.append(frame)
+    if prior := continues(rec["versions"][n - 1]):
+        blocks.append(ctx(continues_text(prior)))
     if yes := yes_line(rec, card):
         blocks.append(yes)
     if mode == "handed":
@@ -1312,6 +1334,8 @@ def small_blocks(rec):
             latest = max(updates, key=lambda e: e["at"])
             blocks.append(ctx(_small_trim(esc(latest["text"]))))
     version = f" · version {n}" if n > 1 else ""
+    if prior := continues(rec["versions"][-1]):
+        blocks.insert(2, ctx(continues_text(prior)))
     blocks.append(ctx(f"<{rec['link']}|{rec['id']}>{version} · The full card is in #approvals"))
     return blocks
 
@@ -1770,6 +1794,8 @@ def _verdict(rec):
 
 
 def _final_head(rec, card):
+    if rec.get("reopened") and rec["status"] == "revising":
+        return f"Reopened, waiting for a new version: {card['title']}"
     verdict = _verdict(rec)
     d = rec.get("decision") or {}
     member = teammate(rec, d)
@@ -1801,6 +1827,8 @@ def _final_blocks(rec, n):
     frame = frame_line(rec, card)
     if frame:
         blocks.append(frame)
+    if prior := continues(rec["versions"][n - 1]):
+        blocks.append(ctx(continues_text(prior)))
     if yes := yes_line(rec, card):
         blocks.append(yes)
     blocks += origin_blocks(rec, include_quote=False)

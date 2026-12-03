@@ -356,6 +356,10 @@ def test_a_card_names_what_it_decides_and_the_records_refusal_reaches_its_machin
     refusal = "put_card: AP-0002 names F-999, which is not in the record. " + "Every word of it. " * 30
 
     class Dashboard(BaseHTTPRequestHandler):
+        def do_GET(self):
+            assert self.path == "/api/cards"
+            return self.answer(200, {"cards": []})
+
         def do_POST(self):
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             writes.append(body)

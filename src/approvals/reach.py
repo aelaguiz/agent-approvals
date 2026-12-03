@@ -63,6 +63,8 @@ def refresh(rec, new):
     old = rec.get("reach") or {}
     if not new.get("session_id"):
         return
+    if rec.get("transferred_from") and not pods.same(old.get("seat"), new.get("seat")):
+        return
     if old.get("session_id") and new["session_id"] != old["session_id"] and not is_agent(old, new):
         if new.get("runtime") != old.get("runtime") or not transcripts.is_copy(
                 old["runtime"], old["session_id"], new["session_id"], rec.get("id")):

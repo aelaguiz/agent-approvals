@@ -173,6 +173,7 @@ class Listener:
         "already": "This one is already decided.",
         "withdrawn": "The agent withdrew this one, so there's nothing to decide.",
         "removed": "You removed this one from your list, so there's nothing to decide.",
+        "reopened": "This card was reopened for a new version. There's nothing to decide until it is posted.",
         "gone": "That button doesn't match the card any more; use the newest card's buttons.",
         "taken": "You already took this one back.",
     }
@@ -965,10 +966,14 @@ class Listener:
         if item.get("delivered_at"):
             return
         to = item.get("to")
+        owner = None if to else rec.get("owner_revision", 0)
         role = {"reviewer": store.reviewer, "deputy": store.deputy}[to]() if to else None
         reach = ((role or {}).get("reach") if to else rec.get("reach")) or {}
+        if owner and (not reach.get("session_id") or core.machine_of(rec) != self.me and config.settings().get("hub")):
+            return
         start = time.monotonic()
-        store.update(rid, lambda r: self._sending(r, ref))
+        if not store.update(rid, lambda r: self._sending(r, ref, owner)):
+            return
         saved = time.monotonic()
         res = router.deliver(reach, item["text"], ref, request_id=rid, resume=False, confirm=False)
         log.info("%s %s%s: %s (%s); saving took %.1fs, typing %.1fs", rid, ref, f" ({to})" if to else "", res.status,
@@ -982,9 +987,9 @@ class Listener:
                 # The role's member runs in a new session in its tab now, so the role is that session's.
                 {"reviewer": store.set_reviewer, "deputy": store.set_deputy}[to](dict(now, reach={**reach, **res.reach}))
             res.reach, res.moves = {}, []   # where the reviewer or the deputy is moves nothing of the asker's
-        self.record(rid, ref, res)
+        self.record(rid, ref, res, owner)
         if res.status == "sent":
-            self.awaiting[(rid, ref)] = (reach.get("runtime"), sid, time.monotonic())
+            self.awaiting[(rid, ref)] = (reach.get("runtime"), sid, time.monotonic(), owner)
         if res.status in ("sent", "delivered"):
             # The approver's next reply on this card is typed right behind it, not on the next pass, so the agent
             # takes both in at once. A decision is left to the pass, which spaces them out.
@@ -1019,7 +1024,7 @@ class Listener:
     def confirm_typed(self):
         """A message typed into a session is delivered once it shows up in the session's transcript, which is when
         the agent takes it in. One that doesn't within TYPED_SECONDS is tried again later, as a failed one is."""
-        for key, (runtime, sid, at) in list(self.awaiting.items()):
+        for key, (runtime, sid, at, *owner) in list(self.awaiting.items()):
             if transcripts.typed(transcripts.transcript(runtime, sid), key[1]):
                 res = router.Result("delivered", "seen in the transcript")
             elif time.monotonic() - at >= core.TYPED_SECONDS:
@@ -1028,11 +1033,14 @@ class Listener:
                 continue
             self.awaiting.pop(key, None)
             log.info("%s %s: %s (%s)", *key, res.status, res.reason)
-            self.record(*key, res)
+            self.record(*key, res, *owner)
 
-    def record(self, rid, ref, res):
+    def record(self, rid, ref, res, owner=None):
         """Save what happened to one message, then 📨 it if it landed, or post the note a failure calls for."""
-        note = store.update(rid, lambda r: self._after(r, ref, res))
+        saved, note = store.update(rid, lambda r: (False, None) if owner is not None and r.get("owner_revision", 0) != owner
+                                   else (True, self._after(r, ref, res)))
+        if not saved:
+            return
         rec = store.load(rid)
         item = next(i for i in rec["outbox"] if i["ref"] == ref)
         if res.status == "delivered" and item.get("react_ts"):
@@ -1047,8 +1055,11 @@ class Listener:
                 log.warning("failure note failed: %s", e)
 
     @staticmethod
-    def _sending(r, ref):
+    def _sending(r, ref, owner):
+        if owner is not None and r.get("owner_revision", 0) != owner:
+            return False
         next(i for i in r["outbox"] if i["ref"] == ref)["sent_at"] = store.iso()
+        return True
 
     @staticmethod
     def _after(r, ref, res):

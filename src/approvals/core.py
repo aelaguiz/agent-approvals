@@ -99,6 +99,7 @@ def card_strings(value):
 
 
 def cited_cards(draft, skip_id=None):
+    draft = {k: v for k, v in draft.items() if k != "continues"}
     prefix = config.settings()["id_prefix"]
     pattern = re.compile(rf"\b{re.escape(prefix)}-(\d+)\b", re.I)
     ids = dict.fromkeys(f"{prefix}-{digits}" for value in card_strings(draft) for digits in pattern.findall(value))
@@ -413,6 +414,8 @@ def _check(rec, n):
         return "stale"
     if rec["status"] == "withdrawn":
         return "removed" if cards.removed(rec) else "withdrawn"
+    if rec.get("reopened") and rec["status"] == "revising":
+        return "reopened"
     return None
 
 
@@ -1206,6 +1209,11 @@ def add_status(rec, text, kind="done", part=None, headline=None, frame=UNSET):
                 **({"frame": frame} if frame is not UNSET else {}))
 
 
+def add_continuity_line(rec, prior):
+    rec.setdefault("timeline", []).append({"kind": "continuity", "continues": prior,
+                                          "text": cards.continues_text(prior), "at": store.iso()})
+
+
 def take_replies(rec, replies, react_ts=None, by=None, pictures=()):
     """replies: [(ts, text)] from one person who can answer, oldest first; pictures, the addresses of the pictures
     that came with them (a comment typed on the pod dashboard), given to the asker with them."""
@@ -1284,6 +1292,8 @@ def post_to_teammate(rid, send, text, blocks=None):
 
 
 def mode_for(rec):
+    if rec.get("reopened") and rec["status"] == "revising":
+        return "final"
     if cards.handed(rec):
         return "handed"
     return "final" if rec["status"] in FINAL and (rec.get("decision") or rec["status"] == "withdrawn") else "open"
@@ -1494,7 +1504,8 @@ def to_deliver(records, machine, reviewer=None, deputy=None):
         if not rec.get("thread_ts"):
             continue
         item = next_item(rec)
-        if item and due(item) and (rec["id"], item["ref"]) not in hold and (one_machine or machine_of(rec) == machine):
+        has_route = not rec.get("transferred_from") or (rec.get("reach") or {}).get("session_id")
+        if has_route and item and due(item) and (rec["id"], item["ref"]) not in hold and (one_machine or machine_of(rec) == machine):
             due_now.append([rec["id"], item["ref"]])
         for to, role in (("reviewer", reviewer), ("deputy", deputy if rec.get("target") is None else None)):
             item = next_item(rec, to)
