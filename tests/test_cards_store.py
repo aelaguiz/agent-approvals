@@ -60,11 +60,10 @@ def test_missing_stands_gets_the_question_but_a_revision_can_omit_it():
     assert cards.validate(dict(card, changes="Updated the number"), revision=True) == []
 
 
-def test_still_shaping_refuses_the_first_version_not_a_revision():
+def test_still_shaping_is_allowed_for_blocking_feedback():
     card = dict(SAMPLES["money"], stands={"whole": "The new home screen", "his_latest": '"Hold on", today in chat with Design.',
                                         "state": "still-shaping"})
-    assert cards.validate(card) == ["No card: he is still shaping The new home screen. Take this piece to the agent he is shaping it with, "
-                                    "take back any card you promised, and tell whoever asked you to card it."]
+    assert cards.validate(card) == []
     assert cards.validate(dict(card, changes="Updated the number"), revision=True) == []
 
 
@@ -72,8 +71,7 @@ def test_still_shaping_refuses_the_first_version_not_a_revision():
 def test_only_a_yes_to_the_whole_is_shown_near_part_of(state):
     stands = {"whole": "x" * 160, "his_latest": '"Yes to this" on Monday in chat with Design.', "state": state}
     card = dict(SAMPLES["money"], part_of="A plan", stands=stands)
-    if state != "still-shaping":
-        assert cards.validate(card) == []
+    assert cards.validate(card) == []
     rec = make_rec(card)
     for mode in ("open", "final", "view"):
         blocks = cards.card_blocks(rec, 1, mode)

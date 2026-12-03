@@ -207,7 +207,7 @@ STANDS_QUESTION = """Not posted yet. A new card says where the approver stands o
     not-on-his-mind: a post, a fix to something live (even one that turned up inside an analysis or a deck he asked for), a release, a step in a plan he approved, or the card he just asked for. Post it.
     new-to-him: he has never met the whole, and he can judge all of it from this card in seconds. Post it. If he would look at it and reshape it, it is a deck, not a card.
     yes-to-the-whole: he said so about the whole, in words you can quote. A go on a goal is not a yes to a design he hasn't seen. His words about another ask are not about this one. Post it, and open the card with that yes. A card that turns a built thing on shows the built thing itself; when it is too big to judge from a card (a tab, a flow, a page he said he would walk), he walks it first.
-    still-shaping: a card on it he answered with a question, a change or "hold on"; a deck he hasn't answered; a thread where he is talking it through. No card. Take this piece to the agent he is shaping it with, take back any card you promised, tell whoever asked you to card it, and say which other cards of yours on the same plan are still open with him."""
+    still-shaping: he is still shaping the whole (a question, change, hold, or open deck/thread). Allowed when the owner needs Amir's blocking decision or feedback to move development (D-5254); if a different agent is shaping the whole with him or another open card already asks the same call, route to that owner instead."""
 
 
 def _text(v, limit=None):
@@ -268,9 +268,6 @@ def validate(card, revision=False):
         stands = card.get("stands")
         if not _valid_stands(stands):
             errs.append(STANDS_QUESTION)
-        elif stands["state"] == "still-shaping":
-            errs.append(f"No card: he is still shaping {stands['whole']}. Take this piece to the agent he is shaping it with, "
-                        "take back any card you promised, and tell whoever asked you to card it.")
     facts = card.get("facts") or []
     if not facts or not all(isinstance(f, (list, tuple)) and len(f) == 2 and str(f[0]).strip() and str(f[1]).strip() for f in facts):
         errs.append("facts must be a list of [label, value] pairs, at least one")
