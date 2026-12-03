@@ -343,7 +343,17 @@ def _first_positional(args, value_flags):
     return None
 
 
+def _first_word_is(cmd, name):
+    """A cheap look at a ps line's program before shlex parses it all: shlex is pure Python, and an agent's
+    `zsh -c` with a long script on its command line cost 13 s a sweep on Old M1 (Dec 3, 2026), every 30 s."""
+    if isinstance(cmd, (list, tuple)) or not cmd:
+        return True
+    return os.path.basename(cmd.split(None, 1)[0]) == name
+
+
 def _is_codex_cmd(cmd, interactive_only=False):
+    if not _first_word_is(cmd, "codex"):
+        return False
     args = _split_cmd(cmd)
     if not args or os.path.basename(args[0]) != "codex":
         return False
@@ -354,6 +364,8 @@ def _is_codex_cmd(cmd, interactive_only=False):
 
 
 def _is_agy_cmd(cmd, interactive_only=False):
+    if not _first_word_is(cmd, "agy"):
+        return False
     args = _split_cmd(cmd)
     if not args or os.path.basename(args[0]) != "agy":
         return False

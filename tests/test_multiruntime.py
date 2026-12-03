@@ -344,3 +344,15 @@ def test_herdr_read_falls_back_to_visible_for_alternate_screen_tuis():
         ["pane", "read", "w1:p1", "--source", "recent-unwrapped", "--lines", "15"],
         ["pane", "read", "w1:p1", "--source", "visible"],
     ]
+
+
+def test_process_match_reads_only_the_program_of_other_commands(monkeypatch):
+    # An agent's `zsh -c` carrying a long script on its command line made shlex cost 13 s a sweep on Old M1.
+    calls = []
+    monkeypatch.setattr(transcripts.shlex, "split", lambda s: calls.append(s) or s.split())
+    long_script = "/bin/zsh -c " + "echo 'codex agy' && " * 20000
+    assert not transcripts._is_codex_cmd(long_script, interactive_only=True)
+    assert not transcripts._is_agy_cmd(long_script, interactive_only=True)
+    assert calls == []
+    assert transcripts._is_codex_cmd("/opt/aimgr-codex-runtime/artifacts/x/codex resume abc", interactive_only=True)
+    assert calls
