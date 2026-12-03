@@ -93,10 +93,13 @@ def running(session_id):
             if sid == session_id:
                 loc = router.find_pane_for_pid(pid)
                 hs, pane = loc or (None, None)
-                return {"runtime": runtime, "session_id": sid, "cwd": cwd, "host": config.hostname(),
-                        "machine": config.machine(), "herdr_session": hs, "herdr_pane": pane,
-                        "herdr_workspace": pane.split(":")[0] if pane else None, "herdr_tab": None,
-                        "updated": store.iso()}
+                found = {"runtime": runtime, "session_id": sid, "cwd": cwd, "host": config.hostname(),
+                         "machine": config.machine(), "herdr_session": hs, "herdr_pane": pane,
+                         "herdr_workspace": pane.split(":")[0] if pane else None, "herdr_tab": None,
+                         "updated": store.iso()}
+                if seat := pods.of(found):
+                    found["seat"] = seat
+                return found
     return None
 
 
@@ -110,7 +113,10 @@ def take_over(rec, old, new):
     ids = [i for i in r.get("earlier_ids", []) if i != new["session_id"]]
     if old not in ids:
         ids.append(old)
-    rec["reach"] = dict(new, agent=r.get("agent"), cwd=new.get("cwd") or r.get("cwd"), seat=new.get("seat") or r.get("seat"),
+    seat = new.get("seat") or r.get("seat")
+    if isinstance(seat, dict) and not new.get("seat") and new.get("herdr_session") is not None:
+        seat = {**seat, "herdr_session": new["herdr_session"]}
+    rec["reach"] = dict(new, agent=r.get("agent"), cwd=new.get("cwd") or r.get("cwd"), seat=seat,
                         earlier_ids=ids)
     rec.setdefault("moves", []).append([old, new["session_id"]])
     store.event(rec, "taken_over", old=old, new=new["session_id"])

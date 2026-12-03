@@ -425,6 +425,32 @@ def test_repoint_hands_open_cards_from_a_saved_session_to_the_restored_one(slack
         cli.main(["repoint", old, other])   # not running here
 
 
+def test_repoint_updates_seat_herdr_session_when_moving_herdr_sessions(slack, monkeypatch):
+    from approvals import pods, reach, router, transcripts
+    old, new = "11111111-0000-0000-0000-000000000000", "22222222-0000-0000-0000-000000000000"
+    old_seat = {"pod_command": "/b/pod", "herdr_session": "pods", "pod": "paid", "copy": "lead"}
+    asked = {"runtime": "claude", "session_id": old, "agent": "Paid lead", "cwd": "/pods/paid/lead",
+             "herdr_session": "pods", "herdr_pane": "w1:p1", "seat": dict(old_seat)}
+
+    # Case 1: running() resolves live seat in new Herdr session via pods.of
+    monkeypatch.setattr(transcripts, "live_sessions", lambda rt: [(42, new, "/pods/paid/lead")] if rt == "claude" else [])
+    monkeypatch.setattr(router, "find_pane_for_pid", lambda pid: ("cratejoy-pods", "w2:p3") if pid == 42 else None)
+    monkeypatch.setattr(pods, "of", lambda r: {**old_seat, "herdr_session": r["herdr_session"]})
+    found = reach.running(new)
+    assert found["herdr_session"] == "cratejoy-pods"
+    assert found["seat"]["herdr_session"] == "cratejoy-pods"
+
+    # Case 2: take_over() also syncs seat.herdr_session when new omits seat
+    rec = rec_for(SAMPLES["creative"], reach=dict(asked))
+    new_no_seat = {"runtime": "claude", "session_id": new, "cwd": "/pods/paid/lead",
+                   "herdr_session": "cratejoy-pods", "herdr_pane": "w2:p3", "herdr_workspace": "w2", "machine": "testbox"}
+    assert reach.take_over(rec, old, new_no_seat)
+    assert rec["reach"]["herdr_session"] == "cratejoy-pods"
+    assert rec["reach"]["seat"]["herdr_session"] == "cratejoy-pods"
+    assert rec["reach"]["seat"]["pod"] == "paid"
+    assert old_seat["herdr_session"] == "pods"  # original dict not mutated
+
+
 # ---------- presses and pop-ups through the listener ----------
 
 def press_payload(value, user=None, trigger="t1"):
