@@ -944,13 +944,13 @@ def take_mine(rec, n, by, *, directive=None):
     return "ok"
 
 
-SLEEP_TIME = "Choose a future time before the answer deadline."
+SLEEP_TIME = "Choose a future time."
 
 
 def sleep(rec, n, by, until):
     """Sleep, from the pod dashboard: the card leaves his waiting list until `until` (an ISO time), and comes back by
-    itself once that time has passed. Nothing else changes: not its deadline, its status, its Slack card or its
-    buttons, and nobody is told. Any answer ends the sleep."""
+    itself once that time has passed. If `until` is on or after the current deadline, the deadline extends to
+    `until + 48 hours` so a deliberately snoozed card never silently expires while asleep. Any answer ends the sleep."""
     target = config.card_target(rec)
     if by != target["approver"]:
         return f"Only {target['approver_name']} can decide approvals."
@@ -963,11 +963,16 @@ def sleep(rec, n, by, until):
         wake_at = store.parse(until)
     except (TypeError, ValueError):
         return SLEEP_TIME
-    if wake_at.tzinfo is None or not store.now() < wake_at < store.parse(rec["deadline"]):
+    if wake_at.tzinfo is None or wake_at <= store.now():
         return SLEEP_TIME
     at = store.iso()
     rec["sleep"] = {"until": store.iso(wake_at), "by": by, "at": at}
-    store.event(rec, "slept", version=n, until=rec["sleep"]["until"])
+    extended_deadline = None
+    if rec.get("deadline") and wake_at >= store.parse(rec["deadline"]):
+        extended_deadline = store.iso(wake_at + timedelta(hours=48))
+        rec["deadline"] = extended_deadline
+    extra = {"deadline": extended_deadline} if extended_deadline else {}
+    store.event(rec, "slept", version=n, until=rec["sleep"]["until"], **extra)
     return "ok"
 
 
