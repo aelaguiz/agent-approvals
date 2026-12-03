@@ -347,7 +347,7 @@ def test_herdr_read_falls_back_to_visible_for_alternate_screen_tuis():
 
 
 def test_process_match_reads_only_the_program_of_other_commands(monkeypatch):
-    # An agent's `zsh -c` carrying a long script on its command line made shlex cost 13 s a sweep on Old M1.
+    # An agent's `zsh -c` carrying a long script on its command line made shlex cost 13 s a sweep.
     calls = []
     monkeypatch.setattr(transcripts.shlex, "split", lambda s: calls.append(s) or s.split())
     long_script = "/bin/zsh -c " + "echo 'codex agy' && " * 20000

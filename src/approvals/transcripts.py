@@ -345,7 +345,7 @@ def _first_positional(args, value_flags):
 
 def _first_word_is(cmd, name):
     """A cheap look at a ps line's program before shlex parses it all: shlex is pure Python, and an agent's
-    `zsh -c` with a long script on its command line cost 13 s a sweep on Old M1 (Dec 3, 2026), every 30 s."""
+    `zsh -c` with a long script on its command line cost 13 s a sweep, every 30 s."""
     if isinstance(cmd, (list, tuple)) or not cmd:
         return True
     return os.path.basename(cmd.split(None, 1)[0]) == name
