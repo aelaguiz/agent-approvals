@@ -251,7 +251,7 @@ def _prepare_media(card, version):
     if card.get("video"):
         version["video_url"] = slackapi.share_video(card["video"], card["title"], card.get("video_note") or "A video waiting for approval.")
     videos = {}
-    for key, path in cards.gallery_videos(card) + cards.part_videos(card) + cards.option_videos(card):
+    for key, path in cards.embedded_videos(card):
         url = slackapi.share_video(path, card["title"], "A clip waiting for approval.")
         if url:
             videos[key] = url
@@ -261,8 +261,8 @@ def _prepare_media(card, version):
 
 
 def _picture_files(card, maps):
-    """(key, path) for every picture the card's thread shows: each journey's map and screens, then the gallery's,
-    each row's and each option's, marked. A carousel picture also comes fitted to the card's frame, keyed ":card".
+    """(key, path) for every picture the card's thread shows: journey maps and screens, gallery, rows, options,
+    and Meta ads. A carousel picture also comes fitted to the card's frame, keyed ":card".
     The maps are drawn into folders that maps (an ExitStack) removes."""
     todo = []
     entries = journey.entries(card)
@@ -283,8 +283,7 @@ def _media(card, n, image):
     the version carries them (store.send_media). image: the picture as uploaded; skipped here when card.video is set
     because the dashboard generates its own poster and plays the video inline."""
     files = [("video", card["video"])] if card.get("video") else ([("image", image)] if image else [])
-    for key, path in cards.gallery_videos(card) + cards.part_videos(card) + cards.option_videos(card):
-        files.append((f"{key}:video", path))
+    files += [(key if key.endswith(":video") else f"{key}:video", path) for key, path in cards.embedded_videos(card)]
     with ExitStack() as maps:
         files += [(key, path) for key, path in _picture_files(card, maps) if not key.endswith(":card")]
         return store.send_media(n, files)
@@ -303,7 +302,7 @@ def _publish_journey(rec, n):
 
 
 def _share_pictures(rid, n):
-    """The card's pictures go in its thread, one post, full size; Slack then shows them in the card too, which is
+    """The card's pictures go in its thread, full size; Slack then shows them in the card too, which is
     redrawn with them. A carousel picture is fitted to the card's landscape frame (zoomed onto what changed when
     it's marked) and also posted whole, at its own resolution, for its Full size button."""
     rec = store.load(rid)
@@ -313,8 +312,13 @@ def _share_pictures(rid, n):
         if not todo:
             return
         what = "The pictures on this card" if n == 1 else f"The pictures on {cards.version_label(n)}"
-        refs = slackapi.upload_pictures_to_thread([(path, card["title"]) for _, path in todo], rec["thread_ts"], f"🖼 {what}, full size.", **config.channel_args(rec))
-    files = {key: ref for (key, _), ref in zip(todo, refs)}
+        batch_size = 10 if card.get("meta_audit") else len(todo)
+        files = {}
+        for start in range(0, len(todo), batch_size):
+            batch = todo[start:start + batch_size]
+            refs = slackapi.upload_pictures_to_thread([(path, card["title"]) for _, path in batch], rec["thread_ts"],
+                                                      f"🖼 {what}, full size.", **config.channel_args(rec))
+            files.update((key, ref) for (key, _), ref in zip(batch, refs))
     store.update(rid, lambda r: r["versions"][n - 1].__setitem__("files", files))
 
 
@@ -324,8 +328,7 @@ def _video_in_thread(rid, n):
     v = rec["versions"][n - 1]
     card = v["card"]
     todo = [("video", card["video"])] if card.get("video") and not v.get("video_url") else []
-    all_vids = cards.gallery_videos(card) + cards.part_videos(card) + cards.option_videos(card)
-    todo += [(k, path) for k, path in all_vids if not (v.get("videos") or {}).get(k)]
+    todo += [(k, path) for k, path in cards.embedded_videos(card) if not (v.get("videos") or {}).get(k)]
     if not todo:
         return
     links = {k: slackapi.upload_to_thread(path, rec["thread_ts"], card["title"], "The video, to play here.", **config.channel_args(rec)) for k, path in todo}
@@ -559,9 +562,10 @@ def cmd_revise(a):
     if not isinstance(answers, str) or not answers.strip() or len(answers) > 400:
         _die(_REVISE_ANSWERS_REQUIRED)
     rec = store.load(a.id)
-    if "recipients" not in card and "recipients" in rec["versions"][-1]["card"]:
-        card["recipients"] = rec["versions"][-1]["card"]["recipients"]   # a new version keeps whom it goes to
-    errs = cards.validate(dict(card, stands=cards.stands_for(rec, card)), revision=True)
+    prev = rec["versions"][-1]
+    if "recipients" not in card and "recipients" in prev["card"]:
+        card["recipients"] = prev["card"]["recipients"]   # a new version keeps whom it goes to
+    errs = cards.validate(dict(card, stands=cards.stands_for(rec, card)), revision=True, previous=prev["card"])
     if errs:
         _die("Card refused:\n- " + "\n- ".join(errs))
     _check_cited_attribution(card, skip_id=a.id)
@@ -570,7 +574,6 @@ def cmd_revise(a):
     n = len(rec["versions"]) + 1
     version = {"n": n, "card": card, "posted_at": store.iso()}
     media = _media(card, n, _prepare_media(card, version))
-    prev = rec["versions"][-1]
     reply = bool(a.answer) or _answers_a_reply(rec)
 
     def add(r):

@@ -1,4 +1,4 @@
-"""The twelve card types, the shapes a card can take, validation, and Block Kit rendering.
+"""Card types, the shapes a card can take, validation, and Block Kit rendering.
 
 A card's `type` says what the action is (its emoji, button words and deadline). On top of that, one card is
 answered one way: a yes or no, a pick among `options`, a yes per row of `parts`, or a yes to a list of `items`.
@@ -17,6 +17,7 @@ TYPES = {
     "creative":       {"emoji": "🎨", "yes": "Run it",        "no": "Don't run",  "hours": 48, "needs": ["media"]},
     "reply":          {"emoji": "💬", "yes": "Post it",       "no": "Skip",       "hours": 8,  "needs": ["quotes2"]},
     "budget":         {"emoji": "💵", "yes": "Approve",       "no": "No",         "hours": 48, "needs": []},
+    "meta_action":    {"emoji": "📣", "yes": "Approve",       "no": "No",         "hours": 48, "needs": []},
     "purchase":       {"emoji": "🛒", "yes": "Buy it",        "no": "No",         "hours": 48, "needs": []},
     "money":          {"emoji": "🏦", "yes": "Approve",       "no": "No",         "hours": 48, "needs": []},
     "player_message": {"emoji": "📣", "yes": "Approve",       "no": "No",         "hours": 48, "needs": ["quotes1"]},
@@ -127,6 +128,14 @@ SHAPES = ("parts", "options", "items")
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".gif", ".webp"}
 VIDEO_EXTS = {".mp4", ".mov"}
 
+META_ACTIONS = {
+    "start_ad": "Start ad", "start_ad_set": "Start ad set", "start_campaign": "Start campaign",
+    "stop": "Stop", "scale": "Scale", "change": "Change",
+}
+META_TILES = ("Duration & Learning", "Optimizes For", "Primary Signal & Meaning", "Why This Signal & Risk")
+META_STATUSES = ("STARTING", "STOPPING", "KEEPING")
+META_TONES = ("good", "warn", "bad", "neutral")
+
 
 # ---------- the parts of a card ----------
 
@@ -165,8 +174,19 @@ def is_video(path):
     return bool(path) and Path(str(path)).suffix.lower() in VIDEO_EXTS
 
 
+def meta_ad_media(ad):
+    media = ad.get("media", [])
+    return [media] if isinstance(media, str) else media
+
+
+def _meta_ad_files(card):
+    for i, ad in enumerate((card.get("meta_audit") or {}).get("ads_included") or []):
+        for m, path in enumerate(meta_ad_media(ad)):
+            yield f"meta_ad:{i}:{m}", str(Path(path).expanduser())
+
+
 def pictures(card):
-    """(key, path, mark) for every picture the card uploads: the gallery's, each row's and each option's."""
+    """(key, path, mark) for each gallery, row, option and Meta ad picture."""
     out = []
     for i, g in enumerate(card.get("gallery") or []):
         if g.get("image"):
@@ -177,6 +197,7 @@ def pictures(card):
     for i, o in enumerate(card.get("options") or []):
         if o.get("image"):
             out.append((f"option:{i}", o["image"], None))
+    out.extend((key, path, None) for key, path in _meta_ad_files(card) if not is_video(path))
     return out
 
 
@@ -195,6 +216,14 @@ def part_videos(card):
 
 def option_videos(card):
     return [(f"option:{i}", o["video"]) for i, o in enumerate(card.get("options") or []) if o.get("video")]
+
+
+def meta_ad_videos(card):
+    return [(f"{key}:video", path) for key, path in _meta_ad_files(card) if is_video(path)]
+
+
+def embedded_videos(card):
+    return gallery_videos(card) + part_videos(card) + option_videos(card) + meta_ad_videos(card)
 
 
 # ---------- validation ----------
@@ -244,14 +273,131 @@ def _has_media(card):
         items = card.get(key)
         if isinstance(items, list) and any(isinstance(x, dict) and (x.get("image") or x.get("video")) for x in items):
             return True
-    return False
+    audit = card.get("meta_audit")
+    ads = audit.get("ads_included") if isinstance(audit, dict) else None
+    return isinstance(ads, list) and any(isinstance(ad, dict) and ad.get("media") for ad in ads)
 
 
-def validate(card, revision=False):
-    errs = []
+def _requires_meta_audit(card):
+    if (card.get("type") == "meta_action" or card.get("meta_audit") is not None
+            or str(card.get("stop", "")).startswith(("PV-28:", "PV-29:"))
+            or re.search(r"\bPV-(?:28|29)\b", str(card.get("from", "")), re.I)):
+        return True
+    if card.get("type") not in ("budget", "spend"):
+        return False
+    text = "\n".join(str(card.get(key, "")) for key in ("title", "action", "approves"))
+    # Keep the platform and the ad together so mentioning Meta elsewhere doesn't turn a different platform's spend into a Meta action.
+    meta = r"\bmeta\b(?![- ]+(?:analysis|data|descriptions?|keywords?|tags?)\b)"
+    ad = r"\b(?:ads?|ad[- ]?sets?|campaigns?)\b"
+    words = r"(?:[ \t]+[\w-]+){0,4}[ \t]+"
+    target = rf"{meta}(?:['’]s|:)?{words}{ad}|{ad}{words}(?:on|in|via|through|using)[ \t]+{meta}"
+    action = (r"\b(?:start(?:s|ed|ing)?|launch(?:es|ed|ing)?|stop(?:s|ped|ping)?|paus(?:e[sd]?|ing)"
+              r"|scal(?:e[sd]?|ing)|swap(?:s|ped|ping)?|spend(?:s|ing)?|spent)\b")
+    return bool(re.search(target, text, re.I) and re.search(action, text, re.I))
+
+
+def _meta_text_errors(obj, where, required, optional=()):
+    errs = [f"{where}.{key} needs non-empty text up to {limit} characters"
+            for key, limit in required if not _text(obj.get(key), limit)]
+    errs += [f"{where}.{key} must be text up to {limit} characters"
+             for key, limit in optional if key in obj and not (isinstance(obj[key], str) and len(obj[key]) <= limit)]
+    return errs
+
+
+def _validate_meta_audit(card):
+    audit = card.get("meta_audit")
+    guide = "Run `approvals guide meta_action` for the five blocks and an example."
+    if not isinstance(audit, dict):
+        return ["meta_audit must be an object with all five blocks: scope and action, thesis and numeric rule, "
+                f"four audit tiles, ads included, and proof table. {guide}"]
+
+    errs = _meta_text_errors(audit, "meta_audit", (
+        ("scope_crumb", 220), ("money_badge", 80), ("thesis", 300), ("rule", 240),
+    ))
+    if not isinstance(audit.get("action"), str) or audit["action"] not in META_ACTIONS:
+        errs.append(f"meta_audit.action must be one of {', '.join(META_ACTIONS)}")
+    if _text(audit.get("rule"), 240) and not re.search(r"\d", audit["rule"]):
+        errs.append("meta_audit.rule needs a numeric threshold")
+
+    tiles = audit.get("tiles")
+    if not isinstance(tiles, list) or len(tiles) != len(META_TILES):
+        errs.append("meta_audit.tiles must contain exactly 4 tiles")
+    else:
+        for i, (tile, label) in enumerate(zip(tiles, META_TILES)):
+            where = f"meta_audit.tiles[{i}]"
+            if not isinstance(tile, dict):
+                errs.append(f"{where} must be a {label} tile object")
+                continue
+            errs += _meta_text_errors(tile, where, (("k", 60), ("v", 120), ("sub", 180), ("why", 220)), (("tag", 40),))
+            if tile.get("k") != label:
+                errs.append(f"{where}.k must be {label!r}")
+            if "tone" in tile and tile["tone"] not in META_TONES:
+                errs.append(f"{where}.tone must be one of {', '.join(META_TONES)}")
+
+    ads = audit.get("ads_included")
+    if not isinstance(ads, list) or not 1 <= len(ads) <= 12:
+        errs.append("meta_audit.ads_included must contain 1 to 12 ads")
+    else:
+        for i, ad in enumerate(ads):
+            errs += _validate_meta_ad(ad, f"meta_audit.ads_included[{i}]")
+    errs += _validate_meta_table(audit.get("table"))
+    return errs + [guide] if errs else []
+
+
+def _validate_meta_ad(ad, where):
+    if not isinstance(ad, dict):
+        return [f"{where} must be an ad object"]
+    status = ad.get("status")
+    required = [("name", 140), ("ad_set", 140), ("format", 80), ("why_included", 260)]
+    optional = [("metrics", 160)]
+    (required if status == "STARTING" else optional).append(("copy", 600))
+    errs = _meta_text_errors(ad, where, required, optional)
+    if status not in META_STATUSES:
+        errs.append(f"{where}.status must be one of {', '.join(META_STATUSES)}")
+    if status == "STARTING" or "media" in ad:
+        media = meta_ad_media(ad)
+        if not isinstance(media, list) or not 1 <= len(media) <= 4:
+            errs.append(f"{where}.media needs 1 to 4 local image or video paths")
+        else:
+            for m, path in enumerate(media):
+                try:
+                    exists = _text(path) and Path(path).suffix.lower() in IMAGE_EXTS | VIDEO_EXTS and _file(path)
+                except RuntimeError:   # Path.expanduser cannot resolve the named home.
+                    exists = False
+                if not exists:
+                    errs.append(f"{where}.media[{m}] must be an existing local image (.png, .jpg, .jpeg, .gif, .webp) "
+                                "or video (.mp4, .mov)")
+    return errs
+
+
+def _validate_meta_table(table):
+    where = "meta_audit.table"
+    if not isinstance(table, dict):
+        return [f"{where} must be a proof table object with columns and rows"]
+    errs = _meta_text_errors(table, where, (), (("caption", 160),))
+    columns, rows = table.get("columns"), table.get("rows")
+    if not (isinstance(columns, list) and 2 <= len(columns) <= 8 and all(_text(c) for c in columns)):
+        errs.append(f"{where}.columns needs 2 to 8 non-empty column names")
+    if not isinstance(rows, list) or not rows:
+        errs.append(f"{where}.rows needs at least one row")
+    elif isinstance(columns, list):
+        for i, row in enumerate(rows):
+            if not isinstance(row, list) or len(row) != len(columns):
+                errs.append(f"{where}.rows[{i}] needs one cell per column")
+            elif any(type(c) not in (str, int, float) or not str(c).strip() for c in row):
+                errs.append(f"{where}.rows[{i}] cells must be non-empty text or numbers")
+    if "highlight_row" in table:
+        highlight = table["highlight_row"]
+        if type(highlight) is not int or not isinstance(rows, list) or not 0 <= highlight < len(rows):
+            errs.append(f"{where}.highlight_row must be the zero-based index of an existing row")
+    return errs
+
+
+def validate(card, revision=False, previous=None):
+    errs = _validate_meta_audit(card) if _requires_meta_audit(card) or (previous and _requires_meta_audit(previous)) else []
     t = card.get("type")
-    if t not in TYPES:
-        return [f"type must be one of: {', '.join(TYPES)}"]
+    if not isinstance(t, str) or t not in TYPES:
+        return errs + [f"type must be one of: {', '.join(TYPES)}"]
     for key in ("title", "approves", "does_not_approve"):
         if not str(card.get(key, "")).strip():
             errs.append(f"{key} is required")
@@ -307,8 +453,10 @@ def validate(card, revision=False):
         errs.append("changes is required on a new version: say what changed from the last one")
     errs += _validate_recipients(card)
     errs += _validate_shapes(card)
-    if not errs and (n := len(card_blocks(_stub(card), 1, "open"))) > BLOCKS_MAX:
-        errs.append(f"too much for one card: it needs {n} Slack blocks and a message holds {BLOCKS_MAX}; "
+    limit = _block_limit(card)
+    if not errs and (n := len(card_blocks(_stub(card), 1, "open"))) > limit:
+        bound = f"this card can use {limit}" if limit < BLOCKS_MAX else f"a message holds {BLOCKS_MAX}"
+        errs.append(f"too much for one card: it needs {n} Slack blocks and {bound}; "
                     "move detail to evidence, or send it as a set of cards, one decision each")
     return errs
 
@@ -613,7 +761,7 @@ def _stub(card):
     version = {"n": 1, "card": card, "files": files}
     if card.get("video"):
         version["video_url"] = "https://example.com/video"
-    videos = {k: "https://example.com/video" for k, _ in gallery_videos(card) + part_videos(card) + option_videos(card)}
+    videos = {k: "https://example.com/video" for k, _ in embedded_videos(card)}
     if videos:
         version["videos"] = videos
     if entries := journey.entries(card):
@@ -939,6 +1087,10 @@ def hand_menu(rec, n):
             {"text": plain(f"Hand to {person['name']}", 75), "value": f"{base}:{key}"} for key, person in team.items()]}
 
 
+def _block_limit(card):
+    return BLOCKS_MAX - bool(card.get("meta_audit"))
+
+
 def card_blocks(rec, n, mode="open"):
     """Blocks for version n of a request.
 
@@ -951,18 +1103,20 @@ def card_blocks(rec, n, mode="open"):
         return _final_blocks(rec, n)
     if mode == "replaced":
         return _replaced_blocks(rec, n)
+    limit = _block_limit(card)
     blocks = _card_blocks(rec, n, mode)
     # Each fact gets a block of its own, for room between them; a card that would pass Slack's limit that way keeps
     # its facts in one block instead.
-    if len(blocks) <= BLOCKS_MAX:
+    if len(blocks) <= limit:
         return blocks
     blocks = _card_blocks(rec, n, mode, origin="link")
-    if len(blocks) <= BLOCKS_MAX:
+    if len(blocks) <= limit:
         return blocks
     blocks = _card_blocks(rec, n, mode, origin=False)
-    if len(blocks) > BLOCKS_MAX:
+    if len(blocks) > limit:
         blocks = _card_blocks(rec, n, mode, compact=True, origin=False)
-    if len(blocks) > BLOCKS_MAX and (group_button(rec, n) or (mode in ("open", "handed") and also_on(rec, n))):
+    if len(blocks) > limit and (card.get("meta_audit") or group_button(rec, n)
+                                or (mode in ("open", "handed") and also_on(rec, n))):
         blocks = [b for b in blocks if b["type"] != "divider"]
     return blocks
 
@@ -1310,6 +1464,8 @@ def _body(rec, n, mode, compact=False):
         [f"*To:* {esc(recipients_line(card))}"] if card.get("recipients") else [])
     if head:
         blocks.append(md("\n".join(head)))
+    if card.get("meta_audit"):
+        blocks += _meta_audit_blocks(rec, n, compact)
     for q in card.get("quotes") or []:
         if not q.get("button"):
             blocks.append(quote_block(q))
@@ -1344,6 +1500,49 @@ def _body(rec, n, mode, compact=False):
     opts = card.get("options")
     if opts and not any(o.get("image") or o.get("video") for o in opts) and (mode == "view" or any(o.get("title") for o in opts)):
         blocks.append(option_lines(opts, card.get("pick")))
+    return blocks
+
+
+def _meta_audit_blocks(rec, n, compact):
+    version = rec["versions"][n - 1]
+    audit = version["card"]["meta_audit"]
+    blocks = [
+        md(f"*{META_ACTIONS[audit['action']]} · {esc(audit['money_badge'])}*\n{esc(audit['scope_crumb'])}"),
+        md(f"*Thesis:* {esc(audit['thesis'])}\n*Rule:* {esc(audit['rule'])}"),
+        {"type": "section", "fields": [
+            plain(f"{tile['k']}\n{tile['v']}\n{tile['sub']}\n{tile['why']}"
+                  + (f" · {tile['tag']}" if tile.get("tag") else ""), 2000)
+            for tile in audit["tiles"]
+        ]},
+        md("*Ads included*"),
+    ]
+    files, videos = version.get("files") or {}, version.get("videos") or {}
+    for i, ad in enumerate(audit["ads_included"]):
+        text = (f"*{ad['status']} · {esc(ad['name'])}*\n{esc(ad['ad_set'])} · {esc(ad['format'])}"
+                f"\n{esc(ad['why_included'])}")
+        if ad.get("metrics"):
+            text += f"\n{esc(ad['metrics'])}"
+        keys = [f"meta_ad:{i}:{m}" for m in range(len(meta_ad_media(ad)))]
+        clips = [f"<{videos[key + ':video']}|Play clip {m}>" for m, key in enumerate(keys, 1) if videos.get(key + ":video")]
+        if clips:
+            text += "\n" + " · ".join(clips)
+        blocks.append(md(text))
+        if not compact and (ref := next((files[key] for key in keys if files.get(key)), None)):
+            blocks.append(picture(ref, ad["name"]))
+
+    table = audit["table"]
+    caption = f" · {esc(table['caption'])}" if table.get("caption") else ""
+    rows = [table["columns"], *table["rows"][:2]]
+    lines = [" | ".join(esc(plain(cell, 80)["text"]) for cell in row) for row in rows]
+    if (highlight := table.get("highlight_row")) is not None and highlight + 1 < len(lines):
+        lines[highlight + 1] = f"*{lines[highlight + 1]}*"
+    digest = "\n".join(lines)
+    settings = config.file_settings()
+    url = settings.get("public_record_url") or settings.get("record_url")
+    full = "Full proof table on Pod Base"
+    if url:
+        full = f"<{url.rstrip('/')}/#/thing/{rec['id']}|{full}>"
+    blocks.append(md(f"*Proof table*{caption}\n{plain(digest, 1900)['text']}\n{full}"))
     return blocks
 
 

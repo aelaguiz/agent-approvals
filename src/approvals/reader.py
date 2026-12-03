@@ -24,6 +24,35 @@ def _media_note(item):
     return ""
 
 
+def _meta_audit_lines(audit):
+    out = [
+        f"META ACTION: {audit.get('action')} · {audit.get('money_badge')}\n  {audit.get('scope_crumb')}",
+        f"THESIS: {audit.get('thesis')}",
+        f"RULE: {audit.get('rule')}",
+        "AUDIT TILES:",
+    ]
+    for tile in audit.get("tiles") or []:
+        tag = f" [{tile['tag']}]" if tile.get("tag") else ""
+        out.append(f"  {tile.get('k')}{tag}: {tile.get('v')}\n    {tile.get('sub')}\n    {tile.get('why')}")
+    out.append("ADS INCLUDED:")
+    for ad in audit.get("ads_included") or []:
+        out.append(f"  {ad.get('status')} · {ad.get('name')} · {ad.get('ad_set')} · {ad.get('format')}\n"
+                   f"    {ad.get('why_included')}")
+        if ad.get("copy"):
+            out.append(f"    COPY: {ad['copy']}")
+        if ad.get("metrics"):
+            out.append(f"    METRICS: {ad['metrics']}")
+        if media := cards.meta_ad_media(ad):
+            out.append("    MEDIA: " + ", ".join(Path(path).name for path in media))
+    if table := audit.get("table"):
+        caption = f" · {table['caption']}" if table.get("caption") else ""
+        out.append(f"PROOF TABLE{caption}\n  " + " | ".join(table.get("columns") or []))
+        for i, row in enumerate(table.get("rows") or []):
+            mark = "  [highlight] " if i == table.get("highlight_row") else "  "
+            out.append(mark + " | ".join(str(cell) for cell in row))
+    return out
+
+
 def card_text(c):
     L = [f"[{c.get('type', '')} card]", f"TITLE: {c.get('title')}"]
     if c.get("part_of"): L.append(f"PART OF: {c['part_of']}")
@@ -32,6 +61,8 @@ def card_text(c):
     if c.get("why"): L.append(f"WHY: {c['why']}")
     if c.get("answers"): L.append(f"ANSWERS: {c['answers']}")
     if c.get("changes"): L.append(f"WHAT CHANGED IN THIS VERSION: {c['changes']}")
+    if isinstance(c.get("meta_audit"), dict):
+        L.extend(_meta_audit_lines(c["meta_audit"]))
     for f in c.get("facts") or []:
         if isinstance(f, (list, tuple)) and len(f) >= 2: L.append(f"{f[0]}: {lines(f[1])}")
         else: L.append(str(f))

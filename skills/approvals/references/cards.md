@@ -2,13 +2,14 @@
 
 Two things shape a card. Its **type** says what the action is: read the section for your type below for what the approver judges and what the card must include. Its **kind** is how he'll judge it and answer it: a yes or no, a journey, a row each, a pick, a batch. The kinds are combinations of the fields below and work with any type. The examples show the shape; your facts come from your own work. The `stands` claims and quoted words in these examples are illustrative, not records of the approver's decisions.
 
-Contents: [Fields](#fields) · [What goes on the card](#what-goes-on-the-card-and-what-goes-in-the-thread) · [Kinds](#kinds-how-he-judges-it-and-answers-it) · [creative](#creative) · [reply](#reply) · [budget](#budget) · [purchase](#purchase) · [money](#money) · [player_message](#player_message) · [price](#price) · [experiment](#experiment) · [page](#page) · [content](#content) · [email](#email) · [account](#account)
+Contents: [Fields](#fields) · [What goes on the card](#what-goes-on-the-card-and-what-goes-in-the-thread) · [Kinds](#kinds-how-he-judges-it-and-answers-it) · [creative](#creative) · [reply](#reply) · [budget](#budget) · [meta_action](#meta_action) · [purchase](#purchase) · [money](#money) · [player_message](#player_message) · [price](#price) · [experiment](#experiment) · [page](#page) · [content](#content) · [email](#email) · [account](#account)
 
 ## Fields
 
 | Field | What it is |
 | --- | --- |
 | `type` | One of the types below. It sets the card's icon, its button labels and its default deadline. |
+| `meta_audit` | The five-block audit required for [Meta ad actions](#meta_action). It shows which ads change, the money at stake, the rule that decides the call, and the proof behind it. |
 | `title` | The action, said plainly, as the approver would say it out loud. |
 | `why` | Required. One or two sentences, drawn first under the title: what the business gets and why now, in the approver's words. For a test, what its result decides. Under 400 characters. |
 | `facts` | `[label, value]` pairs. Each is drawn as its own block with its label above it, so keep labels short ("Cost", "Who gets it", "What it takes away") and values to a sentence or two. A value that is a list puts each item on its own line starting with "- ", and they show as bullets. |
@@ -420,6 +421,52 @@ Spend on ads or tests. The approver judges how much, for how long, what it buys 
            "rows": [["Learning cap", "$450", "$700"], ["Spent so far", "$431", "$431"], ["Stop early if cost per trial is over", "not set", "$20"]]},
  "facts": [["What it buys", "about two more weeks of new ad tests at today's pace"]],
  "approves": "up to $250 more, in this test.", "does_not_approve": "a monthly budget or other channels."}
+```
+
+## meta_action
+
+Use `"type": "meta_action"` when asking to start, stop, pause, swap, or scale a Meta ad, ad set, or campaign. The audit is also required for cards from PV-28 or PV-29 and for spend cards that ask for a Meta ad action. Put the five blocks in one top-level `meta_audit` object, alongside the usual card fields.
+
+| Block | Fields in `meta_audit` |
+| --- | --- |
+| 1. Scope & action | `action` is one of `start_ad`, `start_ad_set`, `start_campaign`, `stop` (including a pause), `scale`, or `change` (including a swap). `scope_crumb` names the campaign, ad set and action in up to 220 characters. `money_badge` shows the cap, spend change or savings in up to 80 characters. |
+| 2. Thesis & numeric rule | `thesis` says why this action is worth taking in up to 300 characters. `rule` says the numeric bar and what happens when it is met or missed, in up to 240 characters, with at least one digit. |
+| 3. Audit strip | `tiles` is exactly four objects, in order. Set each `k` to `Duration & Learning`, `Optimizes For`, `Primary Signal & Meaning`, and `Why This Signal & Risk`, respectively (up to 60 characters). Each tile needs `v` (120), `sub` (180), and `why` (220). Optional `tag` is up to 40 characters. Optional `tone` is `good`, `warn`, `bad`, or `neutral`. |
+| 4. Ads included & why | `ads_included` is 1 to 12 objects. Each needs `name` (140), `ad_set` (140), `format` (80), `status` (`STARTING`, `STOPPING`, or `KEEPING`), and `why_included` (260). A `STARTING` ad needs `copy` (headline and primary text, up to 600 characters) and `media`. For other statuses, both fields are optional. `media` is one local path or a list of 1 to 4 existing local image or video paths (`.png`, `.jpg`, `.jpeg`, `.gif`, `.webp`, `.mp4`, `.mov`). Optional `metrics` is up to 160 characters. |
+| 5. Proof table | `table` is an object with `columns` (2 to 8 non-empty strings) and `rows` (at least one list of cells, one per column). Each cell must be non-blank text or a number. Optional `caption` is up to 160 characters. Optional `highlight_row` is a zero-based row index. |
+
+Required text fields need non-blank values. On a start, use the audit strip to show what Meta will learn for the budget, which event it will optimize for, and which signal will decide whether the test earns more money. On a stop, use the same slots to show what ran, how far the observed signal missed the bar, and why the data you already have settles the call. For a swap, include the replacement as `STARTING` and explain what happens to the current ad and Meta's learning.
+
+Slack shows a short proof table and one image preview per ad when space allows. The full table and all uploaded creative go to Pod Base.
+
+```json
+{
+  "type": "meta_action",
+  "title": "Pause the US Android Meta ad set at its $200 cap",
+  "why": "Pausing saves the remaining budget for an ad set that can bring in trials at $20 or less.",
+  "part_of": "Find US Android ads that pay back",
+  "stands": {"whole": "US Android ad test", "his_latest": "Checked with Growth today. No open discussion on the test.", "state": "not-on-his-mind"},
+  "facts": [["When", "Pause as soon as it reaches $200 in spend."]],
+  "approves": "Pausing the Broad US Android ad set and its one ad at $200.",
+  "does_not_approve": "Pausing the control ad set or reallocating the savings.",
+  "meta_audit": {
+    "action": "stop",
+    "scope_crumb": "US Android campaign · Broad US ad set · Pause 1 ad",
+    "money_badge": "-$50/day saved",
+    "thesis": "At the cap, this ad set is paying twice the target cost per trial.",
+    "rule": "Pause at $200 if cost per trial is above $20.",
+    "tiles": [
+      {"k": "Duration & Learning", "v": "4 days to the $200 cap", "sub": "5 trial starts", "why": "The test had four full days to spend."},
+      {"k": "Optimizes For", "v": "Trial start", "sub": "US Android", "why": "Trials are the closest buying signal this test can measure."},
+      {"k": "Primary Signal & Meaning", "v": "$40 per trial", "sub": "The bar is $20 at the $200 cap.", "why": "A trial at $40 cannot pay back at the observed conversion rate."},
+      {"k": "Why This Signal & Risk", "v": "Use the spend cap", "sub": "The payer cohort has yet to mature.", "why": "Trial starts can be read now, while payer revenue takes longer."}
+    ],
+    "ads_included": [
+      {"name": "Friday Night", "ad_set": "Broad US Android", "format": "9:16 Video · 28s", "status": "STOPPING", "why_included": "It is the only ad in the ad set reaching the cap."}
+    ],
+    "table": {"columns": ["Spend", "Trials", "Cost per Trial"], "rows": [[200, 5, "$40"]]}
+  }
+}
 ```
 
 ## purchase
