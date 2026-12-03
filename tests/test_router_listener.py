@@ -730,6 +730,30 @@ def test_delivery_worker_records_exception(monkeypatch):
     assert store.load(rec["id"])["outbox"][0]["last_error"] == "RuntimeError: Herdr is broken"
 
 
+def test_delivery_worker_survives_a_failed_crash_record(monkeypatch):
+    """A hub timeout that crashed a delivery and then the write recording it ended the worker thread (Dec 3, 2026)."""
+    rec = make_rec(SAMPLES["money"])
+    core.enqueue(rec, "feedback", "answer")
+    store.save(rec)
+    ref = rec["outbox"][0]["ref"]
+    L = listener.Listener()
+    calls = []
+    def fail(rid, ref):
+        calls.append(ref)
+        if len(calls) == 2:
+            L.stop.set()
+        raise RuntimeError("hub timed out")
+    def update_fails(*args, **kw):
+        raise RuntimeError("hub timed out")
+    monkeypatch.setattr(L, "deliver_one", fail)
+    monkeypatch.setattr(listener.store, "update", update_fails)
+    L.queue([(rec["id"], ref)])
+    L.in_flight.discard((rec["id"], ref))
+    L.queue([(rec["id"], ref)])
+    L.delivery_worker()
+    assert len(calls) == 2
+
+
 def test_a_missing_herdr_is_never_read_as_a_closed_pane():
     def missing(*args, **kw):
         raise FileNotFoundError("herdr")

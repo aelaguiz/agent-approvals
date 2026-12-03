@@ -956,7 +956,13 @@ class Listener:
                 self.deliver_one(rid, ref)
             except Exception as e:
                 log.exception("delivery %s %s crashed", rid, ref)
-                store.update(rid, lambda r: self._after(r, ref, router.Result("retry", f"{type(e).__name__}: {e}")))
+                try:
+                    store.update(rid, lambda r: self._after(r, ref, router.Result("retry", f"{type(e).__name__}: {e}")))
+                except Exception:
+                    # The hub that failed the delivery often fails this write too. Raised here, it ended this
+                    # thread, and nothing was typed into any session until the service restarted (Dec 3, 2026:
+                    # 53 minutes). The item stays undelivered, so the next pass queues it again.
+                    log.exception("recording %s %s's crash failed", rid, ref)
             finally:
                 self.in_flight.discard((rid, ref))
 
