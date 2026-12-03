@@ -141,6 +141,15 @@ SHOULD THIS CARD EXIST YET: <yes, or "no: " and why, judged only from the sender
 
 A stop is: a name or phrase the writer made up, or that only makes sense inside the writer's work; an approval, decision, card number or earlier message he is expected to remember, with no statement of what it was; a sentence where he can't tell who does what, or what is true now; a button whose words don't say what tapping it makes happen, or a choice called by a key (A, B, 2) instead of what it does; a plain-word stand-in where the real engineering or poker term would tell him more. Stop if the card credits him for a cited approval his deputy or a teammate gave, leaves that approval unattributed, or credits the deputy or a teammate for a cited approval he gave. Small roughness he would read past is not a stop. Don't suggest rewrites."""
 
+PRIMITIVE_CHECK_TYPES = ("content", "experiment", "page", "price")
+
+PRIMITIVE_QUESTIONS = """Before this card goes up, answer these four questions in writing, opening whatever you need, and revise the draft if any answer changes it:
+
+1. Name every new thing this would give users or change for them, as nouns, counting what it makes along the way.
+2. For each one: do the users it is for have it today, working, where they meet it? Say what you opened that shows it, or say that you have not looked.
+3. Of the ones they don't have yet: is there one the others act on, sit inside or belong to? Count it missing only once you have checked it where it lives; if you can't check from here, say where you would check, and make the check the first step. If it is missing, it is the next piece, built plainly as itself even with little happening in it at first, and the rest come after it, each as its own piece; a shortcut that stands in for it is not that piece, and if it isn't yours to build, say whose it is and leave it with them. If everything this stands on is already there for those users, say so, and it goes as it is.
+4. Does this change anything for anyone it isn't for? If so, is there a way to do what it is for that leaves them alone?"""
+
 def brief(card, settings, cited=None):
     name = settings["approver_name"]
     text = (f"You are reading one approval card exactly as its approver, {name}, will: once, cold, on a phone, "

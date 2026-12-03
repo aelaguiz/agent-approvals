@@ -233,3 +233,26 @@ def test_reader_failure_names_card_and_output(tmp_path, monkeypatch, capsys, err
     assert exc.value.code == 1
     error_text = capsys.readouterr().err
     assert "card.json" in error_text and "partial output" in error_text
+
+
+@pytest.mark.parametrize("card_type", ["content", "experiment", "page", "price"])
+def test_read_prints_primitive_questions_for_product_cards(card_type, tmp_path, monkeypatch, capsys):
+    (tmp_path / "card.json").write_text(json.dumps({"type": card_type, "title": "Build a thing"}))
+    monkeypatch.setattr(reader, "run", lambda *args: SimpleNamespace(returncode=0, stdout="HE WOULD STOP AT:\nnowhere\n"))
+    monkeypatch.delenv("SLACK_BOT_TOKEN", raising=False)
+    monkeypatch.delenv("SLACK_APP_TOKEN", raising=False)
+    cli.main(["read", "card.json"])
+    out = capsys.readouterr().out
+    assert "Name every new thing this would give users or change for them" in out
+    assert "Does this change anything for anyone it isn't for?" in out
+
+
+@pytest.mark.parametrize("card_type", ["budget", "reply", "email", "meta_action", "creative", "money", "purchase", "account", "player_message"])
+def test_read_omits_primitive_questions_for_non_product_cards(card_type, tmp_path, monkeypatch, capsys):
+    (tmp_path / "card.json").write_text(json.dumps({"type": card_type, "title": "Ops action"}))
+    monkeypatch.setattr(reader, "run", lambda *args: SimpleNamespace(returncode=0, stdout="HE WOULD STOP AT:\nnowhere\n"))
+    monkeypatch.delenv("SLACK_BOT_TOKEN", raising=False)
+    monkeypatch.delenv("SLACK_APP_TOKEN", raising=False)
+    cli.main(["read", "card.json"])
+    out = capsys.readouterr().out
+    assert "Name every new thing this would give users or change for them" not in out

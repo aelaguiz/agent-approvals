@@ -225,7 +225,8 @@ def cmd_read(a):
                 tail = "\n".join((output + "\n" + stderr).strip().splitlines()[-20:])
                 print(f"{path}: reader {reason}" + (f"\n{tail}" if tail else ""), file=sys.stderr)
     for path, card, open_ones, cited in zip(a.card, loaded, unnamed, cited_per_card):
-        if open_ones or cited:
+        needs_primitives = card.get("type") in reader.PRIMITIVE_CHECK_TYPES
+        if open_ones or cited or needs_primitives:
             print(f"\n{path}:" if len(loaded) > 1 else "")
         if open_ones:
             _print_corrections(card["type"], open_ones, sys.stdout)
@@ -233,6 +234,10 @@ def cmd_read(a):
             print("Cited cards:")
             for c in cited:
                 print(f"- {c['id']}: {c['decision']['text']} — {c['title']}")
+        if needs_primitives:
+            if open_ones or cited:
+                print()
+            print(reader.PRIMITIVE_QUESTIONS)
     if failed:
         raise SystemExit(1)
     channel = settings.get("channel")

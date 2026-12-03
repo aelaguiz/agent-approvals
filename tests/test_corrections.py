@@ -38,11 +38,11 @@ def test_read_prints_the_open_corrections_a_card_doesnt_name_whole(held, monkeyp
         'Open corrections for experiment cards, left by earlier ones, printed below. A new experiment card names each '
         'in its JSON: "corrections_seen": ["C-6", "C-9"]',
         "C-6 Say what the money buys", "  The last two budget cards said how much.", "  Not what for.",
-        "C-9 One decision per card", "  Split a card that asks two things."]
+        "C-9 One decision per card", "  Split a card that asks two things."] + printed(reader.PRIMITIVE_QUESTIONS)
 
     path.write_text(json.dumps(CARD | {"corrections_seen": ["C-9", "C-6"]}))
     cli.main(["read", str(path)])
-    assert printed(capsys.readouterr().out) == ["HE WOULD STOP AT:", "nowhere"]
+    assert printed(capsys.readouterr().out) == ["HE WOULD STOP AT:", "nowhere"] + printed(reader.PRIMITIVE_QUESTIONS)
     path.write_text(json.dumps(CARD | {"type": "budget"}))
     cli.main(["read", str(path)])
     assert printed(capsys.readouterr().out) == ["HE WOULD STOP AT:", "nowhere"]
