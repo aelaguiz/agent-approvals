@@ -833,6 +833,17 @@ def test_an_unsent_teammates_channel_reply_counts_and_keeps_its_name(team_answer
     assert rec["status"] == "approved" and rec["decision"]["by"] == "UTEAM2"
 
 
+def test_teammate_dashboard_comment_recorded_keeps_teammate_attribution(team_answers_any, slack):
+    rec = card()
+    L = listener.Listener()
+    msg = reply(rec["thread_ts"], "These look good to me!", user="UTEAM2")
+    slack.threads[rec["thread_ts"]] = [msg]
+    L.poll_thread(rec)
+    cli.main(["record", RID, "--approved", "--words", msg["text"], "--where", "pod dashboard"])
+    rec = store.load(RID)
+    assert rec["status"] == "approved" and rec["decision"]["by"] == "UTEAM2"
+
+
 def test_an_unsent_teammate_can_submit_edited_words(team_answers_any, slack):
     card(kind="as_you")
     click("edit", channel="CTEST")
