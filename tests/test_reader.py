@@ -235,7 +235,7 @@ def test_reader_failure_names_card_and_output(tmp_path, monkeypatch, capsys, err
     assert "card.json" in error_text and "partial output" in error_text
 
 
-@pytest.mark.parametrize("card_type", ["content", "experiment", "page", "price"])
+@pytest.mark.parametrize("card_type", ["content", "experiment", "page", "player_message", "price"])
 def test_read_prints_primitive_questions_for_product_cards(card_type, tmp_path, monkeypatch, capsys):
     (tmp_path / "card.json").write_text(json.dumps({"type": card_type, "title": "Build a thing"}))
     monkeypatch.setattr(reader, "run", lambda *args: SimpleNamespace(returncode=0, stdout="HE WOULD STOP AT:\nnowhere\n"))
@@ -247,7 +247,7 @@ def test_read_prints_primitive_questions_for_product_cards(card_type, tmp_path, 
     assert "Does this change anything for anyone it isn't for?" in out
 
 
-@pytest.mark.parametrize("card_type", ["budget", "reply", "email", "meta_action", "creative", "money", "purchase", "account", "player_message"])
+@pytest.mark.parametrize("card_type", ["budget", "reply", "email", "meta_action", "creative", "money", "purchase", "account"])
 def test_read_omits_primitive_questions_for_non_product_cards(card_type, tmp_path, monkeypatch, capsys):
     (tmp_path / "card.json").write_text(json.dumps({"type": card_type, "title": "Ops action"}))
     monkeypatch.setattr(reader, "run", lambda *args: SimpleNamespace(returncode=0, stdout="HE WOULD STOP AT:\nnowhere\n"))
