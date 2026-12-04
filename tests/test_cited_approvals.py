@@ -177,3 +177,28 @@ def test_submit_checks_the_configured_prefix(people, slack, tmp_path, capsys):
     err = capsys.readouterr().err
     assert "AP-9999" not in err and "CJ-2801: credit Sam as deputy" in err.splitlines()[-1]
     assert not slack
+
+
+@pytest.mark.parametrize(
+    "phrasing",
+    [
+        "Follows your approval on AP-2801. (Sam reviewed another card as deputy.)",
+        "You approved AP-2801 last week. Deputy Sam checked the rest.",
+        "Continues your card AP-2801; Sam is deputy.",
+        "Builds on AP-2801 (your yes). Sam approved as deputy elsewhere.",
+    ],
+)
+def test_c33_refuses_you_approved_claim_on_deputy_card_even_when_deputy_named_elsewhere(
+    prior, slack, tmp_path, capsys, phrasing
+):
+    with pytest.raises(SystemExit):
+        cli.main(["submit", draft_file(tmp_path, phrasing)])
+    err = capsys.readouterr().err
+    assert "AP-2801" in err and "credit Sam as deputy instead of 'you'" in err
+    assert not slack
+
+
+def test_c33_allows_negated_not_your_approval_and_proper_deputy_credit(prior, slack, tmp_path):
+    cli.main(["submit", draft_file(tmp_path, "Sam approved AP-2801 as deputy (not your approval).")])
+    assert slack
+
