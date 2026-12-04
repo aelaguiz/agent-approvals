@@ -256,3 +256,22 @@ def test_read_omits_primitive_questions_for_non_product_cards(card_type, tmp_pat
     cli.main(["read", "card.json"])
     out = capsys.readouterr().out
     assert "Name every new thing this would give users or change for them" not in out
+
+
+@pytest.mark.parametrize("card_type", ["content", "experiment", "page", "player_message", "price"])
+def test_guide_prints_primitive_questions_for_product_cards(card_type, monkeypatch, capsys):
+    monkeypatch.setattr(cli.store, "corrections", lambda _: [])
+    cli.main(["guide", card_type])
+    out = capsys.readouterr().out
+    assert "Before writing this card, answer these four questions in writing" in out
+    assert "Name every new thing this would give users or change for them" in out
+    assert "Does this change anything for anyone it isn't for?" in out
+
+
+@pytest.mark.parametrize("card_type", ["budget", "reply", "email", "meta_action", "creative", "money", "purchase", "account"])
+def test_guide_omits_primitive_questions_for_non_product_cards(card_type, monkeypatch, capsys):
+    monkeypatch.setattr(cli.store, "corrections", lambda _: [])
+    cli.main(["guide", card_type])
+    out = capsys.readouterr().out
+    assert "Before writing this card, answer these four questions in writing" not in out
+    assert "Name every new thing this would give users or change for them" not in out

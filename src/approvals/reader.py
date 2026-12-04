@@ -143,12 +143,20 @@ A stop is: a name or phrase the writer made up, or that only makes sense inside 
 
 PRIMITIVE_CHECK_TYPES = ("content", "experiment", "page", "player_message", "price")
 
-PRIMITIVE_QUESTIONS = """Before this card goes up, answer these four questions in writing, opening whatever you need, and revise the draft if any answer changes it:
-
-1. Name every new thing this would give users or change for them, as nouns, counting what it makes along the way.
+_PRIMITIVE_QUESTIONS_BODY = """1. Name every new thing this would give users or change for them, as nouns, counting what it makes along the way.
 2. For each one: do the users it is for have it today, working, where they meet it? Say what you opened that shows it, or say that you have not looked.
 3. Of the ones they don't have yet: is there one the others act on, sit inside or belong to? Count it missing only once you have checked it where it lives; if you can't check from here, say where you would check, and make the check the first step. If it is missing, it is the next piece, built plainly as itself even with little happening in it at first, and the rest come after it, each as its own piece; a shortcut that stands in for it is not that piece, and if it isn't yours to build, take it to whoever builds it, as the piece your work waits on, and keep it moving for as long as your result stands on it. If everything this stands on is already there for those users, say so, and it goes as it is.
 4. Does this change anything for anyone it isn't for? If so, is there a way to do what it is for that leaves them alone?"""
+
+GUIDE_PRIMITIVE_QUESTIONS = (
+    "Before writing this card, answer these four questions in writing, opening whatever you need, and shape the card from what you find:\n\n"
+    + _PRIMITIVE_QUESTIONS_BODY
+)
+
+PRIMITIVE_QUESTIONS = (
+    "Before this card goes up, answer these four questions in writing, opening whatever you need, and revise the draft if any answer changes it:\n\n"
+    + _PRIMITIVE_QUESTIONS_BODY
+)
 
 def brief(card, settings, cited=None):
     name = settings["approver_name"]
