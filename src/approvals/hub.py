@@ -62,7 +62,7 @@ class Client:
         200 is an error."""
         data = json.dumps(body, ensure_ascii=False).encode() if body is not None else None
         req = urllib.request.Request(self.url + path, data=data, method=method,
-                                     headers={"Authorization": f"Bearer {self.token}", "Content-Type": "application/json"})
+                                     headers={"Authorization": f"Bearer {self.token}", "User-Agent": "agent-approvals/1.0", "Content-Type": "application/json", "User-Agent": "agent-approvals/1.0"})
         try:
             with urllib.request.urlopen(req, timeout=timeout) as r:
                 return r.status, json.loads(r.read() or b"{}")
@@ -99,7 +99,7 @@ class Client:
                 raise ValueError("length is required when streaming put_file")
         try:
             return store.put_stream(f"{self.url}/files/{name}",
-                                    {"Authorization": f"Bearer {self.token}",
+                                    {"Authorization": f"Bearer {self.token}", "User-Agent": "agent-approvals/1.0",
                                      "Content-Type": "application/octet-stream"},
                                     data, length, timeout=store.FILE_TIMEOUT) == 200
         except (http.client.HTTPException, OSError) as e:
