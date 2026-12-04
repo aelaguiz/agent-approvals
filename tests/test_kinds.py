@@ -193,6 +193,7 @@ def test_a_choice_on_a_row_names_the_choice():
     assert "AP-0001|1|p2:pick:0" in values(blocks) and "Our pick:* Stop at 72 h" in txt(blocks)
     core.press(rec, 1, "p2:pick:0", "U")
     assert 'chose "Stop at 72 h, resume if the read says so" for this part' in rec["outbox"][-1]["text"]
+    assert "Then take that step, nothing more (what comes after it stays yours);" in rec["outbox"][-1]["text"]
     assert rec["answers"]["2"]["choice"] == "Stop at 72 h, resume if the read says so"
 
 
