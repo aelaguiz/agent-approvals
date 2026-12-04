@@ -1,8 +1,20 @@
 """Who is asking: read from the calling agent's own environment."""
 import os
 from pathlib import Path
+import re
 
 from . import config, pods, router, store, transcripts
+
+# B-586 / PL-396: filename, repo-folder, or placeholder labels that never identify a real sender or pod.
+JUNK_AGENT_RE = re.compile(
+    r"^(?:@me|card|psbrain|pod-dashboard|psmobile|rustai|lessons_studio|scratch|tmp|"
+    r"\d{4}-\d{2}-\d{2}[-_].+|merge-\d+|.+-(?:card|deck)|.+\.(?:json|md|txt))$",
+    re.I,
+)
+
+
+def is_junk_agent(name):
+    return not name or not str(name).strip() or bool(JUNK_AGENT_RE.fullmatch(str(name).strip()))
 
 
 def capture(agent_name=None):
@@ -19,8 +31,23 @@ def capture(agent_name=None):
     else:
         runtime, sid = None, None
     cwd = os.getcwd()
+    seat = pods.here()
+    seat_name = pods.name(seat)
+    explicit = agent_name if not is_junk_agent(agent_name) else None
+    env_agent = env.get("APPROVALS_AGENT")
+    if is_junk_agent(env_agent):
+        env_agent = None
+    agent = (
+        env.get("APPROVALS_FROM")
+        or seat_name
+        or env.get("PD_MEMBER")
+        or explicit
+        or env_agent
+        or agent_name
+        or Path(cwd).name
+    )
     return {
-        "agent": env.get("APPROVALS_FROM") or agent_name or env.get("APPROVALS_AGENT") or Path(cwd).name,
+        "agent": agent,
         "runtime": runtime,
         "session_id": sid,
         "cwd": cwd,
@@ -30,7 +57,7 @@ def capture(agent_name=None):
         "herdr_workspace": env.get("HERDR_WORKSPACE_ID"),
         "herdr_tab": env.get("HERDR_TAB_ID"),
         "herdr_pane": env.get("HERDR_PANE_ID"),
-        "seat": pods.here(),
+        "seat": seat,
         "updated": store.iso(),
     }
 
