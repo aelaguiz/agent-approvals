@@ -119,6 +119,9 @@ def cmd_guide(a):
     print(_type_section(a.type), end="")
     print("\nThe fields, and the kinds of card (a journey, a row each, a pick, a batch), are in the skill's "
           "references/cards.md.")
+    if a.type in reader.PRIMITIVE_CHECK_TYPES:
+        print()
+        print(reader.GUIDE_PRIMITIVE_QUESTIONS)
 
 
 def _found_citations(card, skip_id=None):
