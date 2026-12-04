@@ -78,12 +78,12 @@ make install MACHINE=laptop
 | `alarm` | Optional. `{"channel": "<Slack channel id>", "wake": ["<program>", "<arg>"]}` posts delivery alarms to that channel and runs the command with the alarm on standard input. A leading `~` in the program path is expanded. |
 | `id_prefix` | Optional. What request numbers start with; `AP` unless set. Each Slack workspace needs its own. |
 | `folders` | Optional. Agents working in these folders, or inside them, use this workspace. See [More than one Slack workspace](#more-than-one-slack-workspace). |
-| `record_url`, `record_token_file`, `record_token_key` | Optional. The pod dashboard's address, and the env file and key holding the token its `POD_DASHBOARD_HUB_TOKEN` is set to (a raw `record_token` also works, in a machine's own settings only). When set, the hub keeps every card in the dashboard's record instead of in `requests/`, and works from the record's answers: see [When the record keeps the cards](#when-the-record-keeps-the-cards). |
+| `record_url`, `record_token_file`, `record_token_key` | Optional. The pod dashboard's address, and the env file and key holding the token its `POD_DASHBOARD_HUB_TOKEN` is set to (`APPROVALS_RECORD_TOKEN` or `POD_DASHBOARD_HUB_TOKEN` in the environment, or a raw `record_token` in a machine's own settings, also work). When set, the hub keeps every card in the dashboard's record instead of in `requests/`, and works from the record's answers: see [When the record keeps the cards](#when-the-record-keeps-the-cards). |
 | `public_record_url` | Optional. Public URL of the pod dashboard used when linking to video attachments on dashboard comments in Slack; defaults to `record_url`. |
 | `pod_command` | Optional. Path to the `./pod` executable used to resolve seats running from external seat homes (`~/pod-homes/<pod>/<member>` or `$POD_HOMES_DIR/<pod>/<member>`). Overridden by `POD_COMMAND`; when omitted, `pods.py` discovers a workspace `<repo>/pod` whose `pods/<pod>` owns the seat. |
 | `hub`, `hub_url` | Optional. The machine that holds the records and the Slack connection, and where the others reach it. See [More than one machine](#more-than-one-machine). |
 
-Tokens stay in their own files; the config only points at them.
+Tokens stay in their own files (or in `SLACK_BOT_TOKEN` / `APPROVALS_RECORD_TOKEN` environment variables in a container); the config only points at them.
 
 ### When the record keeps the cards
 
@@ -133,7 +133,7 @@ The open direct-message thread also shows the asking agent's answers, acknowledg
 
 Agents on several machines can share one approvals channel, each getting its answers in its own session.
 
-- **One machine is the hub.** Name it in `hub`, with the address the others reach it at in `hub_url` (`http://<hub>:8790`), and give every machine the same config. Slack hands each button press to only one connected listener, so only the hub connects. It keeps the records, watches the threads, posts the morning list, and serves the records to the other machines over HTTP on that port.
+- **One machine is the hub.** Name it in `hub`, with the address the others reach it at in `hub_url` (`http://<hub>:8790`), and give every machine the same config. Slack hands each button press to only one connected listener, so only the hub connects. It keeps the records, watches the threads, posts the morning list, and serves the records to the other machines over HTTP on `APPROVALS_HUB_PORT`, `PORT`, that URL's port, or `8790` (with an unauthenticated `GET /healthz` probe).
 - **Every machine runs the service.** On the hub it does everything. On the others it asks the hub every 5 seconds for answers waiting on the sessions there and types them in, the same way the hub does for its own.
 - **Each card names the machine it was asked from**, the name `make install MACHINE=<name>` gave, and follows the agent when it runs a command from another machine. An answer the named machine can't deliver because the session isn't there goes to whichever machine has the session's transcript.
 - **Only machines that can post as the bot reach the hub.** They post to Slack themselves, and the hub accepts calls signed with a key derived from the bot token. A workspace whose bot token this machine can't read gets no service here, and its commands stop with that error before saving anything.

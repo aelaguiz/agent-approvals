@@ -13,6 +13,7 @@ import hmac
 import http.client
 import json
 import logging
+import os
 import re
 import threading
 import urllib.error
@@ -27,6 +28,7 @@ log = logging.getLogger("approvals")
 RID = re.compile(r"^[A-Z]+-\d+$")
 FILE_NAME = re.compile(r"^[0-9a-f]{64}\.[a-z0-9]+$")
 TIMEOUT = 30
+DEFAULT_PORT = 8790
 
 
 class _BoundedReader:
@@ -199,10 +201,12 @@ class Handler(BaseHTTPRequestHandler):
         return json.loads(self.rfile.read(n)) if n else {}
 
     def _handle(self, method):
-        if not hmac.compare_digest(self.headers.get("Authorization", ""), f"Bearer {self.server.token}"):
-            return self._send(401, {"error": "this machine can't post as the workspace's bot"})
         url = urlparse(self.path)
         parts = url.path.strip("/").split("/")
+        if method == "GET" and parts == ["healthz"]:
+            return self._send(200, {"ok": True})
+        if not hmac.compare_digest(self.headers.get("Authorization", ""), f"Bearer {self.server.token}"):
+            return self._send(401, {"error": "this machine can't post as the workspace's bot"})
         q = parse_qs(url.query)
         try:
             if method == "GET" and parts == ["health"]:
@@ -333,10 +337,21 @@ class Handler(BaseHTTPRequestHandler):
         log.debug("hub: " + fmt, *args)
 
 
+def listen_port():
+    """Bind port for the hub: APPROVALS_HUB_PORT, PORT, hub_url's explicit port, or DEFAULT_PORT."""
+    for env in ("APPROVALS_HUB_PORT", "PORT"):
+        raw = os.environ.get(env, "").strip()
+        if raw:
+            return int(raw)
+    port = urlparse(config.hub_url()).port
+    return DEFAULT_PORT if port is None else port
+
+
 def serve(port=None, carrier=None):
-    """Serve this workspace's records on every interface, at the port its hub_url names. carrier takes and carries
-    out an answer given on another machine, when the record keeps the answers. Returns the server."""
-    port = urlparse(config.hub_url()).port if port is None else port
+    """Serve this workspace's records on every interface, at APPROVALS_HUB_PORT, PORT, hub_url's port, or 8790.
+    carrier takes and carries out an answer given on another machine, when the record keeps the answers. Returns the
+    server."""
+    port = listen_port() if port is None else port
     srv = ThreadingHTTPServer(("", port), Handler)
     srv.daemon_threads = True
     srv.token = config.hub_token()

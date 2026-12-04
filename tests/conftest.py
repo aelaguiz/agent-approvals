@@ -22,6 +22,8 @@ def tmp_home(tmp_path, monkeypatch):
     monkeypatch.delenv("APPROVALS_TEST", raising=False)
     monkeypatch.delenv("APPROVALS_FROM", raising=False)   # a pod member's own name would name every test's asker
     monkeypatch.delenv("HERDR_PANE_ID", raising=False)    # nor ask the real ./pod which pod member's tab this is
+    for var in ("APPROVALS_HUB_PORT", "PORT", "APPROVALS_RECORD_TOKEN", "POD_DASHBOARD_HUB_TOKEN", "SLACK_APP_TOKEN"):
+        monkeypatch.delenv(var, raising=False)
     monkeypatch.setenv("APPROVALS_MACHINE", "testbox")
     monkeypatch.setenv("SLACK_BOT_TOKEN", "xoxb-made-up")
     from approvals import config
