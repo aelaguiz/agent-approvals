@@ -11,6 +11,7 @@ import functools
 import os
 import re
 import subprocess
+import tomllib
 from pathlib import Path
 
 from . import config, transcripts
@@ -32,22 +33,114 @@ def _executable(path):
     return str(p) if p.is_file() and os.access(p, os.X_OK) else None
 
 
-def _pod_command_for_home(base, pod, member, member_dir, folder):
-    """Resolve the executable `./pod` for an external seat home (<base>/pod-homes/<pod>/<member> or
-    $POD_HOMES_DIR/<pod>/<member>): POD_COMMAND env -> config.json pod_command -> <base>/pod -> generic scan of
-    workspace/<repo>/pod whose pods/<pod> owns this member."""
+def _workspace_names(home):
+    """Company/workspace names declared by one workspace folder under config.ROOT."""
+    names = set()
+    if home != config.ROOT and home.parent == config.ROOT:
+        names.add(home.name)
+    try:
+        s = config.file_settings(home)
+    except (config.ConfigError, OSError, ValueError):
+        return names
+    for key in ("company_slug", "workspace", "company"):
+        val = s.get(key)
+        if isinstance(val, str) and val.strip():
+            names.add(val.strip())
+    return names
+
+
+def _known_companies():
+    """Allowlist of company workspace names eligible for 3-level ~/pod-homes/<company>/<pod>/<member>,
+    derived from ~/.approvals/*/config.json and explicit workspace names in configured workspaces."""
+    names = set()
+    try:
+        homes = config.homes()
+    except OSError:
+        return names
+    for h in homes:
+        names.update(_workspace_names(h))
+    return names
+
+
+def _repo_company_slug(repo):
+    """Top-level company_slug from <repo>/pod.toml if present, else None."""
+    path = repo / "pod.toml"
+    if not path.is_file():
+        return None
+    try:
+        data = tomllib.loads(path.read_text())
+    except (OSError, ValueError):
+        return None
+    slug = data.get("company_slug")
+    return slug.strip() if isinstance(slug, str) and slug.strip() else None
+
+
+def _workspace_for(folder, company=None):
+    """Return (workspace_home, workspace_settings) for `folder`/`company`, never leaking the default workspace's
+    settings into a known non-default company seat."""
+    try:
+        chosen = config.choose(cwd=str(folder))
+    except (config.ConfigError, OSError):
+        chosen = None
+    if company:
+        if chosen is not None and company in _workspace_names(chosen):
+            try:
+                return chosen, config.settings(chosen)
+            except (config.ConfigError, OSError):
+                return chosen, {}
+        try:
+            for h in config.homes():
+                if company in _workspace_names(h):
+                    return h, config.settings(h)
+        except (config.ConfigError, OSError):
+            pass
+        if chosen is not None and chosen != config.ROOT:
+            try:
+                return chosen, config.settings(chosen)
+            except (config.ConfigError, OSError):
+                return chosen, {}
+        return None, {}
+    if chosen is None:
+        return None, {}
+    try:
+        return chosen, config.settings(chosen)
+    except (config.ConfigError, OSError):
+        return chosen, {}
+
+
+def _pod_command_for_home(base, pod, member, member_dir, folder, company=None):
+    """Resolve the executable `./pod` for an external seat home (<base>/pod-homes/<company>/<pod>/<member>,
+    <base>/pod-homes/<pod>/<member>, or $POD_HOMES_DIR/...): POD_COMMAND env -> matching workspace config.json
+    pod_command -> <base>/pod -> scan of workspace/<repo>/pod filtered by company_slug in <repo>/pod.toml (failing
+    closed instead of picking another company's `./pod`)."""
     if env_cmd := os.environ.get("POD_COMMAND"):
         if hit := _executable(env_cmd):
             return hit
-    try:
-        cfg_cmd = config.settings(config.choose(cwd=str(folder))).get("pod_command")
-    except (config.ConfigError, OSError):
-        cfg_cmd = None
-    if cfg_cmd:
+    ws_home, ws_cfg = _workspace_for(folder, company=company)
+    if cfg_cmd := ws_cfg.get("pod_command"):
         if hit := _executable(cfg_cmd):
             return hit
+    ws_slug = ws_cfg.get("company_slug")
+    expected_company = (
+        (ws_slug.strip() if isinstance(ws_slug, str) and ws_slug.strip() else None)
+        or company
+        or (ws_home.name if ws_home is not None and ws_home != config.ROOT else None)
+    )
+    other_companies = set()
+    if not expected_company:
+        try:
+            for h in config.homes():
+                if h != ws_home:
+                    other_companies.update(_workspace_names(h))
+        except OSError:
+            pass
     if hit := _executable(base / "pod"):
-        return hit
+        slug = _repo_company_slug(base)
+        if expected_company:
+            if slug == expected_company:
+                return hit
+        elif slug is None or slug not in other_companies:
+            return hit
     roots = []
     for parent in dict.fromkeys((base, Path.home().resolve())):
         ws = parent / "workspace"
@@ -58,8 +151,15 @@ def _pod_command_for_home(base, pod, member, member_dir, folder):
         except OSError:
             continue
         for repo in children:
-            if repo.is_dir() and (cmd := _executable(repo / "pod")):
-                roots.append((repo, cmd))
+            if not (repo.is_dir() and (cmd := _executable(repo / "pod"))):
+                continue
+            slug = _repo_company_slug(repo)
+            if expected_company:
+                if slug != expected_company:
+                    continue
+            elif slug is not None and slug in other_companies:
+                continue
+            roots.append((repo, cmd))
     # Pass 1: exact symlink match (<repo>/pods/<pod>/<member> resolves to member_dir).
     for repo, cmd in roots:
         link = repo / "pods" / pod / member
@@ -82,8 +182,9 @@ def _pod_command_for_home(base, pod, member, member_dir, folder):
 
 def command(folder):
     """(the ./pod that runs it, pod, resolved member folder) for a folder inside a pod member's folder
-    (<root>/pods/<pod>/<member>, including symlinked member dirs, or ~/pod-homes/<pod>/<member> /
-    $POD_HOMES_DIR/<pod>/<member>), else None."""
+    (<root>/pods/<pod>/<member>, including symlinked member dirs, allowlisted 3-level
+    ~/pod-homes/<company>/<pod>/<member>, or legacy 2-level ~/pod-homes/<pod>/<member> /
+    $POD_HOMES_DIR/...), else None."""
     if not folder:
         return None
     try:
@@ -100,7 +201,7 @@ def command(folder):
             except OSError:
                 member_dir = str(d)
             return cmd, d.parent.name, member_dir
-    # External seat homes: $POD_HOMES_DIR/<pod>/<member> or <base>/pod-homes/<pod>/<member>.
+    # External seat homes: allowlisted 3-level <homes>/<company>/<pod>/<member> BEFORE legacy 2-level <homes>/<pod>/<member>.
     homes_env = os.environ.get("POD_HOMES_DIR")
     homes_root = None
     if homes_env:
@@ -108,9 +209,24 @@ def command(folder):
             homes_root = Path(os.path.expanduser(homes_env)).resolve()
         except OSError:
             homes_root = None
+    companies = _known_companies()
     for d in (resolved, *resolved.parents):
-        if (homes_root is not None and d.parent.parent == homes_root) or d.parent.parent.name == "pod-homes":
-            cmd = _pod_command_for_home(d.parent.parent.parent, d.parent.name, d.name, d, resolved)
+        if d == d.parent or d.parent == d.parent.parent:
+            continue
+        root = d.parent.parent.parent
+        comp = d.parent.parent.name
+        if comp in companies and ((homes_root is not None and root == homes_root) or root.name == "pod-homes"):
+            cmd = _pod_command_for_home(root.parent, d.parent.name, d.name, d, resolved, company=comp)
+            return (cmd, d.parent.name, str(d)) if cmd else None
+    for d in (resolved, *resolved.parents):
+        if d == d.parent or d.parent == d.parent.parent:
+            continue
+        root = d.parent.parent
+        if (homes_root is not None and root == homes_root) or root.name == "pod-homes":
+            if d.parent.name in companies:
+                continue
+            comp = root.name if (homes_root is not None and root == homes_root and root.name in companies) else None
+            cmd = _pod_command_for_home(root.parent, d.parent.name, d.name, d, resolved, company=comp)
             if cmd:
                 return cmd, d.parent.name, str(d)
     return None
@@ -197,7 +313,12 @@ def of(reach):
 def now(seat):
     """(session id or None when ./pod can't read it, pane) of the session running in the seat's tab now, or None when
     nothing runs there. Raises Unreadable."""
-    return listed(seat["pod_command"], seat.get("herdr_session")).get((seat["pod"], seat["copy"]))
+    key = (seat["pod"], seat["copy"])
+    hs = seat.get("herdr_session")
+    hit = listed(seat["pod_command"], hs).get(key)
+    if hit is None and hs:
+        hit = listed(seat["pod_command"], None).get(key)
+    return hit
 
 
 def in_folder(folder):

@@ -624,7 +624,8 @@ def test_a_comments_pictures_are_posted_under_his_words_and_given_to_the_asker(h
     reply = store.load(RID)["events"][-1]
     assert (reply["ts"], reply["text"], reply["answer"]) == ("9.1", "this screen", 1)
     [said] = asker_texts()
-    assert f"With it, 2 pictures of his: http://record.test/pictures/{png} http://record.test/pictures/{jpg}" in said
+    assert f"With it, 2 pictures of his: open with `pd picture {png}`, open with `pd picture {jpg}`" in said
+    assert "http://record.test/pictures/" not in said
     assert carried(hub, record, "comment", words="", detail={"pictures": [png]}) is None
     assert posts[-1][1] == "💬 Sam replied on the card:" and len(posts[-1][2]) == 2
 
@@ -654,7 +655,9 @@ def test_a_comments_videos_link_to_the_card_without_uploading_to_slack(hub, reco
     expected_link = f"▶️ <http://record.test/#/thing/{RID}|Watch video on the card>"
     assert posts[-1][1] == f"💬 Sam replied on the card:\n> look at this clip\n{expected_link}"
     assert [b["type"] for b in posts[-1][2]] == ["section", "image"]
-    assert f"http://record.test/pictures/{png} http://record.test/pictures/{mp4}" in asker_texts()[-1]
+    said_mixed = asker_texts()[-1]
+    assert f"open with `pd picture {png}`" in said_mixed and f"open with `pd picture {mp4}`" in said_mixed
+    assert "http://record.test/pictures/" not in said_mixed
 
     # 2) Video-only comment with public_record_url configured: uses slackapi.note, never calls upload_private_picture
     s = json.loads(config.CONFIG.read_text())
@@ -665,7 +668,9 @@ def test_a_comments_videos_link_to_the_card_without_uploading_to_slack(hub, reco
     assert carried(hub, record, "comment", words="two clips", detail={"pictures": [mp4, mov]}) is None
     assert fetched == [] and uploads == []
     assert slack.notes[-1] == ("1.1", f"💬 Sam replied on the card:\n> two clips\n▶️ <https://dashboard.example/#/thing/{RID}|Watch 2 videos on the card>")
-    assert f"http://record.test/pictures/{mp4} http://record.test/pictures/{mov}" in asker_texts()[-1]
+    said_videos = asker_texts()[-1]
+    assert f"open with `pd picture {mp4}`" in said_videos and f"open with `pd picture {mov}`" in said_videos
+    assert "http://record.test/pictures/" not in said_videos
 
 
 def test_long_words_go_in_sections_slack_takes_whole():
@@ -769,3 +774,229 @@ def test_recording_his_answer_acknowledges_what_was_sent(hub, record, slack, mon
                    detail={"verdict": "declined", "where": "Slack thread"},
                    words="No dude. Don't introduce this complexity right now") is None
     assert reply_item(store.load(RID))["acked_at"]
+
+
+def test_record_picture_sends_hub_token_header(monkeypatch):
+    """Record.picture() authenticates with X-Hub-Token over the private internal network."""
+    import io
+    import urllib.request
+
+    seen = []
+
+    class FakeResp(io.BytesIO):
+        def __enter__(self):
+            return self
+        def __exit__(self, *a):
+            return False
+
+    def fake_urlopen(req, timeout=None):
+        seen.append((req.full_url, dict(req.header_items()), timeout))
+        return FakeResp(b"png-bytes")
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    rec = store.Record("http://record.internal", "secret-hub-tok")
+    assert rec.picture("abc.png") == b"png-bytes"
+    assert len(seen) == 1
+    url, headers, _ = seen[0]
+    assert url == "http://record.internal/pictures/abc.png"
+    assert headers.get("X-hub-token") == "secret-hub-tok"
+
+
+def test_app_token_file_relaxed_under_record_url_in_missing_and_tokens(tmp_path, monkeypatch):
+    """Cloud Hub using record_url needs zero Socket Mode app_token_file in BOTH missing() and _tokens()."""
+    tok_file = tmp_path / "slack.env"
+    tok_file.write_text("SLACK_BOT_TOKEN=xoxb-from-file\n")
+    monkeypatch.delenv("SLACK_BOT_TOKEN", raising=False)
+    monkeypatch.delenv("SLACK_APP_TOKEN", raising=False)
+
+    # 1) Hub WITH record_url and NO app_token_file: both missing() and _tokens() succeed.
+    config.CONFIG.write_text(json.dumps({
+        "hub": "testbox",
+        "bot_token_file": str(tok_file),
+        "record_url": "http://record.internal",
+        "record_token": "rec-tok",
+    }))
+    assert config.is_hub()
+    assert config.missing() == []
+    assert config._tokens()["bot_token_file"] == str(tok_file)
+    assert config.bot_token() == "xoxb-from-file"
+    assert config.hub_token()
+    with pytest.raises(config.ConfigError, match="app_token_file"):
+        config.app_token()
+
+    # 2) Hub WITHOUT record_url and NO app_token_file: BOTH missing() and _tokens() fail.
+    config.CONFIG.write_text(json.dumps({
+        "hub": "testbox",
+        "channel": "CTEST",
+        "approver": "UAPPROVER",
+        "bot_token_file": str(tok_file),
+    }))
+    assert "app_token_file" in config.missing()
+    with pytest.raises(config.ConfigError, match="app_token_file"):
+        config._tokens()
+
+    # 3) Non-hub delivery machine WITHOUT record_url and NO app_token_file: succeeds.
+    config.CONFIG.write_text(json.dumps({
+        "hub": "other-hub",
+        "hub_url": "http://other-hub:8790",
+        "bot_token_file": str(tok_file),
+    }))
+    assert not config.is_hub()
+    assert config.missing() == []
+    assert config._tokens()["bot_token_file"] == str(tok_file)
+
+
+def test_alarm_with_record_url_and_no_via_stays_on_local_subprocess_wake(monkeypatch):
+    """Critical Studio Poker Skill invariant: record_url alone NEVER switches alarm() to POST /api/cards/alarm."""
+    import io
+    import urllib.request
+
+    now = store.now()
+    monkeypatch.setattr(store, "now", lambda: now)
+
+    alarm_http_calls = []
+    who_body = json.dumps({
+        "channel": "CTEST", "approver": "UAPPROVER", "approver_name": "Sam",
+        "approvers": {}, "team": {}, "team_order": [], "team_answers_any": False,
+    }).encode()
+
+    class FakeResp(io.BytesIO):
+        status = 200
+        def __enter__(self):
+            return self
+        def __exit__(self, *a):
+            return False
+
+    def fake_urlopen(req, timeout=None):
+        if req.full_url.endswith("/api/cards/who"):
+            return FakeResp(who_body)
+        alarm_http_calls.append((req.get_method(), req.full_url))
+        return FakeResp(b"{}")
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    # Give the hub a real Record object so store.record() is truthy (just like live Studio Hub)
+    fake_rec_store = store.Record("http://record.internal", "hub-tok")
+    monkeypatch.setattr(store, "record", lambda: fake_rec_store)
+    config.forget_lists()
+
+    from test_cards_store import make_rec
+    from samples import SAMPLES
+
+    rec = make_rec(SAMPLES["money"], reach={"machine": "mini-3"})
+    core.enqueue(rec, "feedback", "answer")
+    rec["outbox"][0].update(created=store.iso(now - timedelta(seconds=75)), last_error="Herdr down")
+    stored = {rec["id"]: rec}
+    monkeypatch.setattr(store, "all_records", lambda: [stored[rec["id"]]])
+    monkeypatch.setattr(store, "update", lambda rid, fn: fn(stored[rid]))
+
+    slack_posts, sub_wakes = [], []
+    monkeypatch.setattr(listener.slackapi, "message_url", lambda ts, **kw: "https://slack.test/p/" + ts)
+    monkeypatch.setattr(listener.slackapi, "post", lambda blocks, text, channel_id: slack_posts.append((channel_id, text)))
+    monkeypatch.setattr(listener.subprocess, "run", lambda cmd, **kw: sub_wakes.append((cmd, kw)))
+
+    L = listener.Listener()
+    L.s["alarm"] = {"channel": "COPS", "wake": ["~/workspace/psbrain/pod", "send", "machine-steward", "-"]}
+    L.alarm()
+
+    assert len(slack_posts) == 1 and slack_posts[0][0] == "COPS"
+    assert len(sub_wakes) == 1
+    assert sub_wakes[0][0][1:] == ["send", "machine-steward", "-"]
+    assert alarm_http_calls == []
+
+
+def test_alarm_via_record_posts_to_record_and_raises_on_http_error(monkeypatch, caplog):
+    """Opt-in alarm.via == 'record' POSTs /api/cards/alarm with X-Hub-Token and exact JSON body, failing loud on errors."""
+    import io
+    import urllib.error
+    import urllib.request
+
+    now = store.now()
+    monkeypatch.setattr(store, "now", lambda: now)
+
+    from test_cards_store import make_rec
+    from samples import SAMPLES
+
+    who_body = json.dumps({
+        "channel": "CTEST", "approver": "UAPPROVER", "approver_name": "Sam",
+        "approvers": {}, "team": {}, "team_order": [], "team_answers_any": False,
+    }).encode()
+
+    def setup_overdue(rid="AP-0001"):
+        rec = make_rec(SAMPLES["money"], id=rid, reach={"machine": "mini-4"})
+        core.enqueue(rec, "feedback", "answer")
+        rec["outbox"][0].update(created=store.iso(now - timedelta(seconds=90)), last_error="Pane closed")
+        stored = {rid: rec}
+        monkeypatch.setattr(store, "all_records", lambda: [stored[rid]])
+        monkeypatch.setattr(store, "update", lambda r_id, fn: fn(stored[r_id]))
+        return rec
+
+    real_record = store.Record("http://record.internal", "hub-secret-123")
+    monkeypatch.setattr(store, "record", lambda: real_record)
+    config.forget_lists()
+
+    slack_posts, sub_wakes, http_reqs = [], [], []
+    monkeypatch.setattr(listener.slackapi, "message_url", lambda ts, **kw: "https://slack.test/p/" + ts)
+    monkeypatch.setattr(listener.slackapi, "post", lambda blocks, text, channel_id: slack_posts.append((channel_id, text)))
+    monkeypatch.setattr(listener.subprocess, "run", lambda cmd, **kw: sub_wakes.append((cmd, kw)))
+
+    class FakeResp(io.BytesIO):
+        status = 200
+        def __enter__(self):
+            return self
+        def __exit__(self, *a):
+            return False
+
+    def ok_urlopen(req, timeout=None):
+        if req.full_url.endswith("/api/cards/who"):
+            return FakeResp(who_body)
+        body = json.loads(req.data.decode()) if req.data else None
+        http_reqs.append((req.get_method(), req.full_url, dict(req.header_items()), body))
+        return FakeResp(b'{"ok": true}')
+
+    monkeypatch.setattr(urllib.request, "urlopen", ok_urlopen)
+    setup_overdue("AP-0101")
+    L = listener.Listener()
+    L.s["alarm"] = {
+        "via": "record",
+        "channel": "COPS",
+        "target_seat": "exec-watcher",
+        "backup_seat": "marketing-watcher",
+    }
+    L.alarm()
+
+    assert len(slack_posts) == 1
+    assert sub_wakes == []
+    assert len(http_reqs) == 1
+    method, url, headers, body = http_reqs[0]
+    assert method == "POST"
+    assert url == "http://record.internal/api/cards/alarm"
+    assert headers.get("X-hub-token") == "hub-secret-123"
+    assert set(body) == {"target_seat", "backup_seat", "message", "card_id", "machine"}
+    assert body["target_seat"] == "exec-watcher"
+    assert body["backup_seat"] == "marketing-watcher"
+    assert body["card_id"] == "AP-0101"
+    assert body["machine"] == "mini-4"
+    assert "AP-0101" in body["message"] and "Pane closed" in body["message"]
+
+    # Non-2xx (e.g. 500 or 404) MUST log an error and raise StoreError (never fail silently).
+    for status_code in (500, 404):
+        caplog.clear()
+        setup_overdue(f"AP-0{status_code}")
+
+        def err_urlopen(req, timeout=None, code=status_code):
+            if req.full_url.endswith("/api/cards/who"):
+                return FakeResp(who_body)
+            raise urllib.error.HTTPError(req.full_url, code, "err", {}, io.BytesIO(b'{"error": "boom"}'))
+
+        monkeypatch.setattr(urllib.request, "urlopen", err_urlopen)
+        with pytest.raises(store.StoreError):
+            L.alarm()
+        assert "alarm record post" in caplog.text
+
+    # Misconfigured alarm.via == 'record' when store.record() is None MUST also raise StoreError loudly.
+    caplog.clear()
+    setup_overdue("AP-0999")
+    monkeypatch.setattr(store, "record", lambda: None)
+    with pytest.raises(store.StoreError, match="record_url"):
+        L.alarm()
+    assert "alarm record post" in caplog.text

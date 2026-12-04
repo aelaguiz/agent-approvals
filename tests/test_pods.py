@@ -159,6 +159,7 @@ def pod_home_layout(tmp_path, monkeypatch):
     cmd.chmod(0o755)
     monkeypatch.delenv("POD_COMMAND", raising=False)
     monkeypatch.delenv("POD_HOMES_DIR", raising=False)
+    monkeypatch.setattr(pods.config, "ROOT", home / ".approvals")
     return SimpleNamespace(home=home, member_dir=member_dir, repo=repo, cmd=cmd, other=other)
 
 
@@ -236,3 +237,140 @@ def test_successor_and_is_agent_heal_seat_null_card_for_single_copy_only(pod, po
     rec_m1 = make_rec(SAMPLES["money"], id="AP-0012", reach=old_multi)
     rec_m2 = make_rec(SAMPLES["money"], id="AP-0013", reach=new_multi)
     assert core.successor(rec_m1, [rec_m1, rec_m2]) is None
+
+
+def _make_pod_repo(workspace, name, pod_names, company_slug=None):
+    repo = workspace / name
+    for p_name, members in pod_names.items():
+        for m in members:
+            (repo / "pods" / p_name / m).mkdir(parents=True, exist_ok=True)
+    if company_slug is not None:
+        (repo / "pod.toml").write_text(f'company_slug = "{company_slug}"\n')
+    cmd = repo / "pod"
+    cmd.write_text("#!/bin/sh\nexit 0\n")
+    cmd.chmod(0o755)
+    return repo, cmd
+
+
+def test_three_level_pod_homes_allowlist_and_negative_growth_edge(tmp_path, monkeypatch):
+    """3-level ~/pod-homes/<company>/<pod>/<member> matches ONLY when <company> is in the ~/.approvals/*/config.json
+    allowlist; ~/pod-homes/growth/lead/sub MUST fall through to legacy 2-level (pod='growth', member='lead')."""
+    home = tmp_path / "home"
+    approvals_root = home / ".approvals"
+    (approvals_root / "cratejoy").mkdir(parents=True)
+    ws = home / "workspace"
+
+    cj_repo, cj_cmd = _make_pod_repo(ws, "aaa-agentspace", {"exec": ["lead"]}, company_slug="cratejoy")
+    ps_repo, ps_cmd = _make_pod_repo(ws, "zzz-psbrain", {"growth": ["lead"], "exec": ["lead"]}, company_slug="pokerskill")
+
+    (approvals_root / "config.json").write_text(json.dumps({"id_prefix": "AP", "folders": []}))
+    (approvals_root / "cratejoy" / "config.json").write_text(json.dumps({
+        "id_prefix": "CJ",
+        "folders": [str(home / "pod-homes" / "cratejoy")],
+    }))
+
+    monkeypatch.setattr(pods.config, "ROOT", approvals_root)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("POD_COMMAND", raising=False)
+    monkeypatch.delenv("POD_HOMES_DIR", raising=False)
+
+    # 1) Allowlisted 3-level: ~/pod-homes/cratejoy/exec/lead and subdirs -> (cj_cmd, "exec", .../cratejoy/exec/lead)
+    cj_member = home / "pod-homes" / "cratejoy" / "exec" / "lead"
+    (cj_member / "scratch").mkdir(parents=True)
+    assert pods.command(cj_member) == (str(cj_cmd.resolve()), "exec", str(cj_member.resolve()))
+    assert pods.command(cj_member / "scratch") == (str(cj_cmd.resolve()), "exec", str(cj_member.resolve()))
+    # Pod directory alone under an allowlisted company must NOT fall through to 2-level (pod="cratejoy", member="exec").
+    assert pods.command(home / "pod-homes" / "cratejoy" / "exec") is None
+
+    # 2) CRITICAL negative edge: 'growth' is NOT in allowlist -> ~/pod-homes/growth/lead/sub is 2-level pod='growth', member='lead'!
+    growth_sub = home / "pod-homes" / "growth" / "lead" / "sub"
+    growth_sub.mkdir(parents=True)
+    assert pods.command(growth_sub) == (str(ps_cmd.resolve()), "growth", str((home / "pod-homes" / "growth" / "lead").resolve()))
+
+    # 3) 2-level ~/pod-homes/exec/lead skips aaa-agentspace (company_slug="cratejoy") and picks zzz-psbrain!
+    ps_exec_lead = home / "pod-homes" / "exec" / "lead"
+    ps_exec_lead.mkdir(parents=True)
+    assert pods.command(ps_exec_lead) == (str(ps_cmd.resolve()), "exec", str(ps_exec_lead.resolve()))
+
+
+def test_pod_command_for_home_prefers_workspace_config_and_fails_closed(tmp_path, monkeypatch):
+    """_pod_command_for_home prefers matching workspace config pod_command and fails closed when no repo's
+    pod.toml matches company_slug (never picking another company's ./pod or leaking default ROOT pod_command)."""
+    home = tmp_path / "home"
+    approvals_root = home / ".approvals"
+    (approvals_root / "cratejoy").mkdir(parents=True)
+    ws = home / "workspace"
+
+    # Only Poker Skill's repo exists (alphabetically before/after doesn't matter; wrong company_slug).
+    _, ps_cmd = _make_pod_repo(ws, "psbrain", {"exec": ["lead"]}, company_slug="pokerskill")
+    # And an untagged repo (no pod.toml) that also happens to have pods/exec/lead.
+    _make_pod_repo(ws, "untagged", {"exec": ["lead"]}, company_slug=None)
+
+    # Default ROOT config has PS pod_command; cratejoy config has NO pod_command yet.
+    (approvals_root / "config.json").write_text(json.dumps({
+        "id_prefix": "AP",
+        "folders": [],
+        "pod_command": str(ps_cmd),
+    }))
+    (approvals_root / "cratejoy" / "config.json").write_text(json.dumps({
+        "id_prefix": "CJ",
+        "folders": [str(home / "pod-homes" / "cratejoy")],
+    }))
+
+    monkeypatch.setattr(pods.config, "ROOT", approvals_root)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("POD_COMMAND", raising=False)
+    monkeypatch.delenv("POD_HOMES_DIR", raising=False)
+
+    cj_member = home / "pod-homes" / "cratejoy" / "exec" / "lead"
+    cj_member.mkdir(parents=True)
+    # Fail closed: neither psbrain (wrong slug) nor untagged (no pod.toml) matches company_slug='cratejoy',
+    # and ROOT's ps_cmd must NEVER leak into cratejoy!
+    assert pods.command(cj_member) is None
+
+    # Even if folders didn't list ~/pod-homes/cratejoy, ROOT's pod_command must NOT leak into cratejoy.
+    (approvals_root / "cratejoy" / "config.json").write_text(json.dumps({"id_prefix": "CJ", "folders": []}))
+    assert pods.command(cj_member) is None
+
+    # Once cratejoy's workspace config declares pod_command, it is preferred directly.
+    custom_cj_cmd = tmp_path / "custom-cj-pod"
+    custom_cj_cmd.write_text("#!/bin/sh\nexit 0\n")
+    custom_cj_cmd.chmod(0o755)
+    (approvals_root / "cratejoy" / "config.json").write_text(json.dumps({
+        "id_prefix": "CJ",
+        "folders": [str(home / "pod-homes" / "cratejoy")],
+        "pod_command": str(custom_cj_cmd),
+    }))
+    assert pods.command(cj_member) == (str(custom_cj_cmd.resolve()), "exec", str(cj_member.resolve()))
+
+
+def test_now_falls_back_once_when_saved_herdr_session_misses(monkeypatch):
+    """pods.now() falls back once to listed(pod_command, None) when saved herdr_session misses, and never loops."""
+    calls = []
+
+    def fake_listed(cmd, hs=None):
+        calls.append((cmd, hs))
+        if hs == "old-session":
+            return {}
+        if hs is None:
+            return {("exec", "lead"): ("sid-live", "w2:p1")}
+        return {("exec", "lead"): ("sid-saved", "w1:p1")}
+
+    monkeypatch.setattr(pods, "listed", fake_listed)
+
+    # 1) Saved session misses -> falls back ONCE to hs=None and finds the live tab.
+    seat_missed = {"pod_command": "/p/pod", "herdr_session": "old-session", "pod": "exec", "copy": "lead"}
+    assert pods.now(seat_missed) == ("sid-live", "w2:p1")
+    assert calls == [("/p/pod", "old-session"), ("/p/pod", None)]
+
+    # 2) Saved session hits -> single call, no fallback.
+    calls.clear()
+    seat_hit = {"pod_command": "/p/pod", "herdr_session": "good-session", "pod": "exec", "copy": "lead"}
+    assert pods.now(seat_hit) == ("sid-saved", "w1:p1")
+    assert calls == [("/p/pod", "good-session")]
+
+    # 3) herdr_session is already None and misses -> single call only (no redundant second call).
+    calls.clear()
+    seat_none = {"pod_command": "/p/pod", "herdr_session": None, "pod": "exec", "copy": "missing"}
+    assert pods.now(seat_none) is None
+    assert calls == [("/p/pod", None)]
