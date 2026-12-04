@@ -105,8 +105,8 @@ def test_record_put_does_not_write_frame_line_facts(monkeypatch):
     record = store.Record("http://record.invalid", "token")
     writes = []
     monkeypatch.setattr(record, "call", lambda method, path, body: writes.append(body) or (200, {"rev": 2}))
-    rec = store.Record.came_from({"record": {"id": "AP-1", "title": "Pay"},
+    rec = store.Record.came_from({"record": {"id": "AP-1", "title": "Pay", "versions": []},
                                   "from": {"process": "P"}, "decides": subject()})
     assert record.put(rec, rev=1) == 2
-    assert writes[0]["record"] == {"id": "AP-1", "title": "Pay"}
+    assert writes[0]["record"] == {"id": "AP-1", "title": "Pay", "versions": []}
     assert "from" in rec and "decides" in rec
