@@ -347,7 +347,7 @@ def msg_part(rec, j, a):
                 f'and run `approvals done {rid} "<what you did and how you checked it>"` once every approved part is real.')
     if a["verdict"] == "chose":
         return (f'{top} {name} chose "{a["choice"]}" for this part ({where}, {t}). {scope} {ack_step(rec, "what you are about to do")} '
-                f'Then do exactly that, nothing more; post its progress with `approvals status {rid} "<what happened>" --part {j}`.')
+                f'Then take that step, nothing more (what comes after it stays yours); post its progress with `approvals status {rid} "<what happened>" --part {j}`.')
     if a["verdict"] == "declined":
         return (f'{top} {name} declined this part ({where}, {t}). {scope} {ack_step(rec, "that you are dropping it")} '
                 f'Then drop part {j} only, and don\'t send it again.')
