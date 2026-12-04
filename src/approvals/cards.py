@@ -150,6 +150,18 @@ STOP = re.compile(r"PV-[0-9]+:[0-9]+")
 # A choice named by a key ("C", "Option 2") sends him to look up what it stands for, on a card that may not say.
 KEY_NAME = re.compile(r"(?:option|choice|plan)?\s*(?:[a-z]|\d{1,2})[.):]?", re.I)
 
+# D-5692: A single-proposal card already has Decline and Chat/Feedback; a fake second option like
+# "Hold or adjust plan first", "Request mock changes first", or "Pause and revise" is not a real alternative.
+NON_CHOICE_OPTION = re.compile(
+    r"^(?:"
+    r"(?:hold|pause|defer)(?:\s+(?:off|for\s+now|first|or\s+(?:adjust|revise|rework|change|tweak)\b.*|and\s+(?:revise|rework|adjust|change|tweak|discuss|refine)\b.*))$"
+    r"|(?:adjust|revise|rework|change|tweak|refine|redo|edit|update)\b.*\b(?:first|before\s+\w+)$"
+    r"|(?:request|ask\s+for|need|want|give)\b.*\b(?:changes?|revisions?|edits?|feedback|adjustments?|rework)\b.*"
+    r"|(?:decline|reject|no,?\s*(?:hold|wait|stop|don'?t\b.*)|don'?t\s+(?:build|ship|proceed|do\s+it|run|send|launch)\b.*|do\s+not\s+(?:build|ship|proceed|do\s+it|run|send|launch)\b.*)"
+    r")$",
+    re.I,
+)
+
 
 def option_button(o):
     """An option's name is its button, so it says what a tap makes happen ("Keep training")."""
@@ -755,6 +767,12 @@ def _validate_options(options, pick, where, pictures):
         if KEY_NAME.fullmatch(o["name"].strip()):
             errs.append(f'{where}: option {i} is named "{o["name"]}", a key he would have to look up; name it for what '
                         'a tap on it makes happen, like "Keep training"')
+        elif NON_CHOICE_OPTION.fullmatch(o["name"].strip()):
+            errs.append(
+                f'{where}: option {i} ("{o["name"]}") is a hold/revise/decline placeholder, not a second proposal — '
+                'every card already has Decline and Chat/Feedback. For a single proposal, omit options so he gets '
+                'plain Approve / Decline; only use options when offering 2+ genuinely distinct proposals.'
+            )
         if o.get("title") is not None and not _text(o["title"], LABEL_MAX):
             errs.append(f"{where}: option {i}'s title must be under {LABEL_MAX} characters")
         if o.get("image"):
