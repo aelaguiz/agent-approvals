@@ -1277,8 +1277,8 @@ class Listener:
         same post and posts nothing again.
 
         His pictures (the pod dashboard's picture store names, up to 10; its rule 18.12) are fetched from the record,
-        sent to Slack as the hub's own files, and shown in the same post under his words; the asker is given each one's
-        address in the record with his reply."""
+        sent to Slack as the hub's own files, and shown in the same post under his words; the asker is told to open each
+        one with `pd picture <name>` with his reply."""
         rid = rec["id"]
         name = core.answerer(rec, {"by": user, "version": len(rec["versions"])})
         images = [p for p in pictures if not cards.is_video(p)]
@@ -1302,11 +1302,9 @@ class Listener:
             except Exception as e:
                 return (getattr(e, "response", None) or {}).get("error") or str(e), None
             store.keep_comment_post(answer_id, ts)
-        addresses = [f"{store.record().url}/pictures/{picture}" for picture in pictures]
-
         def apply(r):
             dm = core.conversation_send(r) if user == config.card_target(r)["approver"] else None
-            return core.take_replies(r, [(ts, words)], by=user, pictures=addresses), dm
+            return core.take_replies(r, [(ts, words)], by=user, pictures=pictures), dm
         try:
             kind, dm = store.update(rid, apply)
         except store.Refused:   # the record refused the write: the answer is refused, and no pass comes back to it
@@ -1459,6 +1457,7 @@ class Listener:
             return
         records = store.all_records()
         now = store.now()
+        record_failure = None
         for rec, item, reason in core.overdue(records, now):
             if rec.get("test") and not config.is_test_run():
                 continue
@@ -1478,25 +1477,53 @@ class Listener:
             age = int((now - store.parse(i["created"])).total_seconds())
             machine = core.machine_of(r)
             name = i.get("answerer") or core.who(r)
-            try:
-                line = (f"🚨 {name}'s answer on {rid} ({core.one_line(r['title'])}) hasn't reached "
-                        f"{core.one_line(r['agent'])} after {age} seconds: {core.one_line(reason)}."
-                        # A card made without a Slack post has no thread to link (AP-1942, November 21, 2026).
-                        + (f" {slackapi.message_url(r['thread_ts'], **config.channel_args(r))}" if r.get("thread_ts") else ""))
-                slackapi.post([], line, channel_id=alarm["channel"])
-            except Exception:
-                log.exception("alarm post for %s %s failed", rid, ref)
+            if alarm.get("channel"):
+                try:
+                    line = (f"🚨 {name}'s answer on {rid} ({core.one_line(r['title'])}) hasn't reached "
+                            f"{core.one_line(r['agent'])} after {age} seconds: {core.one_line(reason)}."
+                            # A card made without a Slack post has no thread to link (AP-1942, November 21, 2026).
+                            + (f" {slackapi.message_url(r['thread_ts'], **config.channel_args(r))}" if r.get("thread_ts") else ""))
+                    slackapi.post([], line, channel_id=alarm["channel"])
+                except Exception:
+                    log.exception("alarm post for %s %s failed", rid, ref)
             paragraph = (f"This is an alarm from the approvals service on the hub, not a person. "
                          f"{name}'s answer on {rid} ({core.one_line(r['title'])}) has not reached "
                          f"{core.one_line(r['agent'])} on {machine}: {core.one_line(reason)}. "
                          f"The answer is safe on the hub and will be typed in as soon as delivery works, "
                          f"or handed over when the agent runs `approvals inbox`. "
                          f"Look at {machine}'s ~/.approvals/logs/listener.log.")
-            try:
-                cmd = [os.path.expanduser(alarm["wake"][0]), *alarm["wake"][1:]]
-                subprocess.run(cmd, input=paragraph, text=True, timeout=60, check=True)
-            except Exception:
-                log.exception("alarm wake for %s %s failed", rid, ref)
+            via = alarm.get("via")
+            if via == "record":
+                payload = {
+                    "target_seat": alarm.get("target_seat"),
+                    "backup_seat": alarm.get("backup_seat"),
+                    "message": paragraph,
+                    "card_id": rid,
+                    "machine": machine,
+                }
+                try:
+                    rec_store = store.record()
+                    if not rec_store:
+                        raise store.StoreError("alarm.via is 'record' but record_url is not configured")
+                    rec_store.alarm(payload)
+                except Exception as e:
+                    log.exception("alarm record post for %s %s failed", rid, ref)
+                    if record_failure is None:
+                        record_failure = e
+            elif via is None:
+                if alarm.get("wake"):
+                    try:
+                        cmd = [os.path.expanduser(alarm["wake"][0]), *alarm["wake"][1:]]
+                        subprocess.run(cmd, input=paragraph, text=True, timeout=60, check=True)
+                    except Exception:
+                        log.exception("alarm wake for %s %s failed", rid, ref)
+            else:
+                err = config.ConfigError(f"unknown alarm.via: {via!r}")
+                log.error("alarm for %s %s failed: %s", rid, ref, err)
+                if record_failure is None:
+                    record_failure = err
+        if record_failure is not None:
+            raise record_failure
 
     def loop(self, every, fn):
         while not self.stop.is_set():

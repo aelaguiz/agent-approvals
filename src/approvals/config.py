@@ -42,7 +42,7 @@ def use(home):
 
 use(os.environ.get("APPROVALS_HOME", ROOT))
 
-REQUIRED = ["bot_token_file", "app_token_file"]
+REQUIRED = ["bot_token_file"]
 # Who may answer, as the hub holds them: the record's lists, or the hub's own settings.
 LISTS = ("channel", "approver", "approver_name", "approvers", "team", "team_answers_any")
 LISTS_SECONDS = 15
@@ -218,19 +218,30 @@ def choose(request_id=None, cwd=None):
     return ROOT
 
 
+def _required_tokens(s=None):
+    """Token files this machine needs: bot_token_file always, plus app_token_file only on a Socket Mode hub
+    (a hub without record_url; a hub using record_url takes answers from the record without Socket Mode)."""
+    s = file_settings() if s is None else s
+    req = list(REQUIRED)
+    if is_hub() and not s.get("record_url"):
+        req.append("app_token_file")
+    return req
+
+
 def missing():
     """What this machine's settings lack: the token files, and who decides on a hub that keeps him in its settings."""
     s = file_settings()
     from . import store
-    own = ["channel", "approver"] if is_hub() and not store.record() else []
-    return [k for k in REQUIRED + own if not s.get(k)]
+    own = ["channel", "approver"] if is_hub() and not s.get("record_url") and not store.record() else []
+    return [k for k in _required_tokens(s) + own if not s.get(k)]
 
 
 def _tokens():
-    gaps = [k for k in REQUIRED if not file_settings().get(k)]
+    s = file_settings()
+    gaps = [k for k in _required_tokens(s) if not s.get(k)]
     if gaps:
         raise ConfigError(f"{CONFIG} needs: {', '.join(gaps)} (see config.example.json)")
-    return file_settings()
+    return s
 
 
 def require():
@@ -272,6 +283,8 @@ def app_token():
     if os.environ.get("SLACK_APP_TOKEN"):
         return os.environ["SLACK_APP_TOKEN"]
     s = _tokens()
+    if not s.get("app_token_file"):
+        raise ConfigError(f"{CONFIG} needs: app_token_file (see config.example.json)")
     return _read_env_file(s["app_token_file"], s["app_token_key"])
 
 

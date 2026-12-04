@@ -842,11 +842,19 @@ class Record:
 
     def picture(self, name):
         """One picture in the record's picture store, by its name there (a comment's, from the pod dashboard)."""
+        req = urllib.request.Request(f"{self.url}/pictures/{name}", headers={"X-Hub-Token": self.token})
         try:
-            with urllib.request.urlopen(f"{self.url}/pictures/{name}", timeout=FILE_TIMEOUT) as r:
+            with urllib.request.urlopen(req, timeout=FILE_TIMEOUT) as r:
                 return r.read()
         except (urllib.error.URLError, OSError) as e:
             raise StoreError(f"the record ({self.url}) didn't give picture {name}: {e}")
+
+    def alarm(self, payload):
+        """Deliver a hub alarm via POST /api/cards/alarm, authenticated with X-Hub-Token; fails loud on non-2xx."""
+        code, body = self.call("POST", "/api/cards/alarm", payload)
+        if not (200 <= code < 300):
+            raise StoreError(f"the record refused POST /api/cards/alarm: {code} {body}")
+        return body
 
     def put_file(self, name, data, length=None):
         """Keep one picture or video, named by its sha256 and extension; True when the record has it."""

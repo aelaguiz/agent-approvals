@@ -1215,8 +1215,8 @@ def add_continuity_line(rec, prior):
 
 
 def take_replies(rec, replies, react_ts=None, by=None, pictures=()):
-    """replies: [(ts, text)] from one person who can answer, oldest first; pictures, the addresses of the pictures
-    that came with them (a comment typed on the pod dashboard), given to the asker with them."""
+    """replies: [(ts, text)] from one person who can answer, oldest first; pictures, the picture store names
+    that came with them (a comment typed on the pod dashboard), given to the asker as `pd picture <name>` commands."""
     texts = [t for _, t in replies]
     last_ts = react_ts or replies[-1][0]
     if rec["status"] in CLOSED:
@@ -1243,7 +1243,8 @@ def take_replies(rec, replies, react_ts=None, by=None, pictures=()):
         rec["card_dirty"] = True
     message = msg_replies(rec, kind, texts, q, member)
     if pictures:
-        message += f" With it, {len(pictures)} picture{'s' if len(pictures) > 1 else ''} of his: {' '.join(pictures)}"
+        cmds = ", ".join(f"open with `pd picture {p.rsplit('/', 1)[-1]}`" for p in pictures)
+        message += f" With it, {len(pictures)} picture{'s' if len(pictures) > 1 else ''} of his: {cmds}"
     enqueue(rec, kind, message, react_ts=last_ts, member=member, by=by)
     said = " / ".join(f'"{one_line(x)}"' for x in texts)
     tell_reviewer(rec, f"{name} replied in the thread: {said}.")
