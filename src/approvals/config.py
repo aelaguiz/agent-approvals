@@ -219,11 +219,14 @@ def choose(request_id=None, cwd=None):
 
 
 def _required_tokens(s=None):
-    """Token files this machine needs: bot_token_file always, plus app_token_file only on a Socket Mode hub
-    (a hub without record_url; a hub using record_url takes answers from the record without Socket Mode)."""
+    """Token files this machine needs: bot_token_file unless SLACK_BOT_TOKEN is set, plus app_token_file only on a
+    Socket Mode hub (a hub without record_url; a hub using record_url takes answers from the record without Socket
+    Mode)."""
     s = file_settings() if s is None else s
-    req = list(REQUIRED)
-    if is_hub() and not s.get("record_url"):
+    req = []
+    if not os.environ.get("SLACK_BOT_TOKEN", "").strip():
+        req.extend(REQUIRED)
+    if is_hub() and not s.get("record_url") and not os.environ.get("SLACK_APP_TOKEN", "").strip():
         req.append("app_token_file")
     return req
 
@@ -273,15 +276,17 @@ def _read_env_file(path, key):
 
 
 def bot_token():
-    if os.environ.get("SLACK_BOT_TOKEN"):
-        return os.environ["SLACK_BOT_TOKEN"]
+    tok = os.environ.get("SLACK_BOT_TOKEN", "").strip()
+    if tok:
+        return tok
     s = _tokens()
     return _read_env_file(s["bot_token_file"], s["bot_token_key"])
 
 
 def app_token():
-    if os.environ.get("SLACK_APP_TOKEN"):
-        return os.environ["SLACK_APP_TOKEN"]
+    tok = os.environ.get("SLACK_APP_TOKEN", "").strip()
+    if tok:
+        return tok
     s = _tokens()
     if not s.get("app_token_file"):
         raise ConfigError(f"{CONFIG} needs: app_token_file (see config.example.json)")
@@ -289,15 +294,20 @@ def app_token():
 
 
 def record_token():
-    """The token the pod dashboard's record takes from the hub: record_token_file/record_token_key, read from the
-    secrets checkout like the Slack tokens, or a raw record_token in this machine's own settings. Read from the file
-    alone: the full settings ask the record who may answer, which needs this token."""
+    """The token the pod dashboard's record takes from the hub: APPROVALS_RECORD_TOKEN or POD_DASHBOARD_HUB_TOKEN from
+    the environment, else record_token_file/record_token_key, or a raw record_token in this machine's own settings.
+    Read from the file alone: the full settings ask the record who may answer, which needs this token."""
+    for env in ("APPROVALS_RECORD_TOKEN", "POD_DASHBOARD_HUB_TOKEN"):
+        tok = os.environ.get(env, "").strip()
+        if tok:
+            return tok
     s = file_settings()
     if s.get("record_token_file"):
         return _read_env_file(s["record_token_file"], s.get("record_token_key", "APPROVALS_RECORD_TOKEN"))
     if s.get("record_token"):
         return s["record_token"]
-    raise ConfigError("record_url is set but neither record_token_file nor record_token is")
+    raise ConfigError("record_url is set but neither APPROVALS_RECORD_TOKEN, POD_DASHBOARD_HUB_TOKEN, "
+                      "record_token_file nor record_token is")
 
 
 def hostname():
