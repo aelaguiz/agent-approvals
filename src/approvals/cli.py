@@ -423,6 +423,12 @@ def _submit_one(card, a, set_pos, thread=None):
         # this happened was posting over ssh from another machine, whose shell carries no session.
         _die("This shell isn't a Claude, Codex or Antigravity session, so the answer to this card could never reach you. "
              "Run `approvals submit` in your own session, on the machine you run on; every machine has the command.")
+    if reach.is_junk_agent(who.get("agent")):
+        _die(
+            f'Refusing card with sender "{who.get("agent")}" — a filename, repo folder, or "@me" does not tell the '
+            'approver which pod or agent sent this card. Run from your pod seat (or set APPROVALS_FROM / --agent '
+            '"<Pod · role>" for a non-pod session).'
+        )
     hours = card.get("deadline_hours") or cards.TYPES[card["type"]]["hours"]
     deadline = store.now() + (timedelta(minutes=a.deadline_minutes) if a.deadline_minutes else timedelta(hours=hours))
     # The corrections the agent was shown go with the card, not on it; the record keeps that they were shown to the
