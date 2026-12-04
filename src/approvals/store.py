@@ -74,6 +74,16 @@ def hub_client():
     return hub.Client()
 
 
+def record_prep_run(command, card_type, seat, card_id=None):
+    if not seat or not card_type or command not in ("guide", "read"):
+        return False
+    try:
+        target = hub_client() or record()
+        return target.record_prep_run(command, card_type, seat, card_id=card_id) if target else False
+    except Exception:
+        return False
+
+
 # ---------- the calls everything uses ----------
 
 def create(rec_without_id, media=None):
@@ -650,17 +660,17 @@ class Record:
         self.writes = 0
         self.shared = (None, [])   # (the look's revisions, its cards): the copy readers that only read share
 
-    def call(self, method, path, body=None):
+    def call(self, method, path, body=None, *, timeout=30):
         """(HTTP status, JSON body). A missing card (404) and a changed one (409) are answers; a write the record's
         rules refuse (422) raises Refused with its words; anything else that isn't 200 is an error."""
-        if method != "GET" and path != "/api/cards/read":
+        if method != "GET" and path not in ("/api/cards/read", "/api/cards/prep-runs"):
             self.writes += 1
             self.fresh = None
         data = json.dumps(body, ensure_ascii=False).encode() if body is not None else None
         req = urllib.request.Request(self.url + path, data=data, method=method,
                                      headers={"X-Hub-Token": self.token, "Content-Type": "application/json"})
         try:
-            with urllib.request.urlopen(req, timeout=30) as r:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
                 return r.status, json.loads(r.read() or b"{}")
         except urllib.error.HTTPError as e:
             text = e.read().decode(errors="replace")
@@ -674,6 +684,14 @@ class Record:
             raise StoreError(f"the record refused {method} {path}: {e.code} {text[:300]}")
         except (urllib.error.URLError, OSError) as e:
             raise StoreError(f"the record ({self.url}) isn't answering: {e}")
+
+    def record_prep_run(self, command, card_type, seat, card_id=None):
+        payload = {"command": command, "card_type": card_type, "seat": seat,
+                   **({"card_id": card_id} if card_id else {})}
+        try:
+            return self.call("POST", "/api/cards/prep-runs", payload, timeout=2)[0] in (200, 201)
+        except Exception:
+            return False
 
     @staticmethod
     def came_from(body):

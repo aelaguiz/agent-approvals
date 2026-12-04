@@ -79,6 +79,14 @@ class Client:
     def create(self, rec, media=None):
         return self.call("POST", "/records", {"record": rec, **({"media": media} if media else {})})[1]["record"]
 
+    def record_prep_run(self, command, card_type, seat, card_id=None):
+        payload = {"command": command, "card_type": card_type, "seat": seat,
+                   **({"card_id": card_id} if card_id else {})}
+        try:
+            return bool(self.call("POST", "/prep-runs", payload, answers=(201,), timeout=2)[1]["ok"])
+        except Exception:
+            return False
+
     def read(self, rid):
         code, body = self.call("GET", f"/records/{rid}")
         if code == 404:
@@ -210,6 +218,12 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(401, {"error": "this machine can't post as the workspace's bot"})
         q = parse_qs(url.query)
         try:
+            if method == "POST" and parts == ["prep-runs"]:
+                body = self._body()
+                rec_store = store.record()
+                ok = rec_store.record_prep_run(body.get("command"), body.get("card_type"), body.get("seat"),
+                                               card_id=body.get("card_id")) if rec_store else False
+                return self._send(200, {"ok": bool(ok)})
             if method == "GET" and parts == ["health"]:
                 return self._send(200, {"machine": config.machine(), "id_prefix": config.settings()["id_prefix"],
                                         "files": bool(store.record()), "record": bool(store.record())})

@@ -100,11 +100,22 @@ def _type_section(card_type):
     return text[start:end if end != -1 else None].rstrip() + "\n"
 
 
+def _prep_seat(explicit=None):
+    try:
+        return reach.capture(explicit).get("agent") or ""
+    except Exception:
+        return ""
+
+
 def cmd_guide(a):
     """What to read before writing a card of one type: his open corrections for that type first, since they are
     the judgments earlier cards got wrong, then how to write that type."""
     if a.type not in cards.TYPES:
         _die(f"No card type {a.type!r}. The types: {', '.join(cards.TYPES)}")
+    try:
+        store.record_prep_run("guide", a.type, _prep_seat())
+    except Exception:
+        pass
     try:
         open_ones = store.corrections(a.type)
     except store.StoreError as e:
@@ -199,6 +210,13 @@ def cmd_read(a):
         except (OSError, UnicodeError, ValueError) as e:
             print(f"{path}: {e}", file=sys.stderr)
             raise SystemExit(2)
+    for card in loaded:
+        if card.get("type"):
+            try:
+                store.record_prep_run("read", card["type"], _prep_seat(card.get("agent")),
+                                      card_id=card.get("id") or card.get("continues"))
+            except Exception:
+                pass
     try:
         held = {}
         unnamed = [_unnamed_corrections(card, held) for card in loaded]

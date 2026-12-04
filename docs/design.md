@@ -25,6 +25,8 @@
 
 `approvals read` gives each card to a fresh headless reader with the approver's configured writing rules and knowledge, so the writer can find places that are hard to understand without the writer's context. It prints the reader's observations without posting or saving a request. The reader is not the approver and is not a gate: `submit` neither calls it nor requires it.
 
+`guide` records each valid type and `read` records each loaded card with a type in the dashboard's `/api/cards/prep-runs`, along with the seat and any card ID. A remote machine sends the record through the hub's `/prep-runs`; the hub posts it directly. Each HTTP call has a two-second timeout, and recording failures do not change the command's result or output. An unidentified seat or absent dashboard record skips the write.
+
 When a draft cites cards in its workspace, `read` includes who actually approved them in the reader's brief and prints the same details after the read. `show` uses the same record for its `approved_by` field. `submit` and `revise` check attribution before posting, warning about unreadable citations and ignoring the card's own number on a revision.
 
 ## The sender

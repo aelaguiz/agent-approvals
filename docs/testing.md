@@ -3,6 +3,7 @@
 ## Unit tests
 
 `make test` runs the unit tests without external network access; hub tests use a temporary localhost server. They cover:
+- guide and read preparation recording, including missing records, a hub that cannot be reached and unchanged command output when recording fails;
 - every card type rendering, required fields, escaping;
 - where the approver stands: missing and malformed claims get the same question, a claim that he is still shaping the whole refuses a first version, single-card and set submits post nothing when refused, revisions can omit the field and keep the first version's yes, only a yes to the whole appears on the card, and the reader and deputy receive the claim;
 - 20 processes submitting at once and getting distinct numbers;
