@@ -625,10 +625,12 @@ def row(rec, part):
 
 def record_answer(rec, verdict, words, where, part=None, choice=None):
     """An answer the approver gave somewhere else, as an agent records it (`approvals record`), on the newest version:
-    'ok', or why it wasn't recorded. In a Slack thread, a teammate's newest reply on that version is the answer."""
+    'ok', or why it wasn't recorded. In a Slack thread or on the pod dashboard, a teammate's newest reply on that
+    version is the answer."""
     n = len(rec["versions"])
     by = who(rec)
-    if where == "Slack thread":
+    where_l = (where or "").strip().lower()
+    if where_l == "slack thread" or "dashboard" in where_l:
         reply = next((e for e in reversed(rec.get("events", [])) if e["kind"] in ("feedback", "answer", "comment")), {})
         if reply.get("version") == n and cards.teammate(rec, reply):
             by = reply["by"]
