@@ -14,6 +14,7 @@ import http.client
 import json
 import logging
 import os
+import socket
 import re
 import threading
 import urllib.error
@@ -352,7 +353,17 @@ def serve(port=None, carrier=None):
     carrier takes and carries out an answer given on another machine, when the record keeps the answers. Returns the
     server."""
     port = listen_port() if port is None else port
-    srv = ThreadingHTTPServer(("", port), Handler)
+    class DualStackServer(ThreadingHTTPServer):
+        address_family = socket.AF_INET6
+
+        def server_bind(self):
+            self.socket.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+            super().server_bind()
+
+    try:
+        srv = DualStackServer(("::", port), Handler)
+    except OSError:
+        srv = ThreadingHTTPServer(("", port), Handler)
     srv.daemon_threads = True
     srv.token = config.hub_token()
     srv.carrier = carrier
