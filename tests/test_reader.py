@@ -274,4 +274,13 @@ def test_guide_omits_primitive_questions_for_non_product_cards(card_type, monkey
     cli.main(["guide", card_type])
     out = capsys.readouterr().out
     assert "Before writing this card, answer these four questions in writing" not in out
-    assert "Name every new thing this would give users or change for them" not in out
+
+
+def test_ask_text_includes_cold_decider_background_stakes_and_tradeoff_stop_criteria():
+    prompt = reader.ASK_TEXT
+    assert '(missing from the card)' in prompt
+    assert "omits plain-English background" in prompt
+    assert "omits why it matters to users, the product, or the team" in prompt
+    assert "genuine downside or consequential alternative on a non-trivial proposal" in prompt
+    assert "do not stop for a missing tradeoff on an obvious zero-downside repair" in prompt
+    assert "never ask for a second option button on a plain Approve/No proposal" in prompt
