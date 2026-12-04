@@ -146,15 +146,35 @@ def _check_cited_attribution(card, skip_id=None):
         return re.search(rf"\b{re.escape(word)}\b", in_text, re.I)
 
     deputies = [c["id"] for c in cited if c["decision"]["kind"] == "deputy"]
+    sentences = [sentence for line in text.splitlines() for sentence in re.split(r"(?<=[.!?])\s+", line)]
     # Keep semicolons inside a sentence, including in a parenthetical about a cited card.
-    deputy_claims = [sentence for line in text.splitlines() for sentence in re.split(r"(?<=[.!?])\s+", line)
+    deputy_claims = [sentence for sentence in sentences
                      if re.search(r"\b(deputy|has not seen|hasn't seen|did not see|didn't see|never saw)\b", sentence, re.I)
                      and not any(mentions(cid, sentence) for cid in deputies)]
+    # C-33: never call a deputy- or teammate-approved card "you approved" / "your approval" / "your card" / "your yes".
+    you_claim = re.compile(
+        r"\b(?:you\s+(?:approved|said\s+yes|okayed|ok'd|greenlit|signed\s+off)|"
+        r"your\s+(?:yes|approval|approved|card|go-ahead|sign-off))\b",
+        re.I,
+    )
+    not_you_negation = re.compile(r"\b(?:not\s+your|didn't|did\s+not|hasn't|has\s+not|never)\b", re.I)
+    you_claims = [sentence for sentence in sentences
+                  if you_claim.search(sentence) and not not_you_negation.search(sentence)]
     errors, fixes = [], []
     for c in cited:
         cid, d = c["id"], c["decision"]
         kind, name = d["kind"], d["name"]
-        if kind == "deputy" and not (mentions("deputy", text) or mentions(name, text)):
+        if kind != "approver" and any(mentions(cid, sentence) for sentence in you_claims):
+            if kind == "deputy":
+                error = 'the card calls a deputy-approved card "you approved"/"your approval"/"your card"'
+                fix = f"credit {name} as deputy instead of 'you'"
+            elif kind == "teammate" and name:
+                error = 'the card calls a teammate-approved card "you approved"/"your approval"/"your card"'
+                fix = f"credit {name} by name instead of 'you'"
+            else:
+                error = 'the card says "you approved"/"your approval"/"your card" for a card the approver did not approve'
+                fix = f"state {cid}'s actual approver or status ({d['text']})"
+        elif kind == "deputy" and not (mentions("deputy", text) or mentions(name, text)):
             error, fix = "the card doesn't credit the deputy", f"credit {name} as deputy"
         elif kind == "teammate" and name and not mentions(name, text):
             error, fix = "the card doesn't name the teammate who approved it", f"credit {name} by name"
