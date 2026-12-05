@@ -553,3 +553,21 @@ def test_streaming_file_upload_validates_names_and_reuses_keep_alive_connection(
     finally:
         dashboard.shutdown()
         dashboard.server_close()
+
+
+def test_list_records_filters_open_and_projects_summary_on_hub(hubbox):
+    """B-634: GET /records?open=1&summary=1 filters closed cards and strips full card bodies server-side."""
+    open_rec = make_rec(dict(SAMPLES["money"]), status="pending")
+    done_rec = make_rec(dict(SAMPLES["money"]), status="done")
+    open_id = store.create(open_rec)["id"]
+    done_id = store.create(done_rec)["id"]
+
+    all_rows = hub.Client().list_records(open_only=False)
+    assert {r["id"] for r in all_rows} >= {open_id, done_id}
+    row = next(r for r in all_rows if r["id"] == open_id)
+    assert set(row.keys()) == {"id", "status", "versions", "agent", "title"}
+    assert row["versions"] == len(open_rec["versions"])
+
+    open_rows = hub.Client().list_records(open_only=True)
+    open_ids = {r["id"] for r in open_rows}
+    assert open_id in open_ids and done_id not in open_ids

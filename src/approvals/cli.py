@@ -1385,10 +1385,9 @@ def cmd_show(a):
 
 
 def cmd_list(a):
-    for rec in store.all_records():
-        if a.open and rec["status"] in ("done", "declined", "withdrawn"):
-            continue
-        print(f'{rec["id"]}  {rec["status"]:9}  v{len(rec["versions"])}  {rec["agent"]}: {rec["title"]}')
+    for rec in store.list_records(open_only=a.open):
+        v = rec["versions"] if isinstance(rec["versions"], int) else len(rec["versions"])
+        print(f'{rec["id"]}  {rec["status"]:9}  v{v}  {rec["agent"]}: {rec["title"]}')
 
 
 def cmd_purge_tests(a):

@@ -129,6 +129,19 @@ def all_records(shared=False):
     return h.records() if h else local_all(shared)
 
 
+def list_records(open_only=False):
+    """Lightweight card rows for `approvals list` — filtered and projected on the hub so listing open cards
+    doesn't pull every full card body across the network."""
+    h = hub_client()
+    if h:
+        return h.list_records(open_only=open_only)
+    recs = local_all(shared=True)
+    if open_only:
+        recs = [r for r in recs if r["status"] not in ("done", "declined", "withdrawn")]
+    return [{"id": r["id"], "status": r["status"], "versions": len(r["versions"]),
+             "agent": r["agent"], "title": r["title"]} for r in recs]
+
+
 def history_records(agent=None, type=None, since=None, limit=20, calls=False):
     """Cards newest first that match: part of the asker's name, a type, posted since a time, called by the deputy.
     Filtered where the records are kept, so a look at a few cards doesn't bring every record across the network."""
@@ -659,6 +672,7 @@ class Record:
         self.fresh = None   # (when, revisions) of the last whole look, good for a moment and dropped by any write
         self.writes = 0
         self.shared = (None, [])   # (the look's revisions, its cards): the copy readers that only read share
+        self.shared_writes = -1
 
     def call(self, method, path, body=None, *, timeout=30):
         """(HTTP status, JSON body). A missing card (404) and a changed one (409) are answers; a write the record's
@@ -768,12 +782,13 @@ class Record:
             revs = self._look()
             if self.writes == writes:
                 self.fresh = (started, revs)
-        if shared and self.shared[0] == revs:
+        if shared and self.shared[0] == revs and self.shared_writes == self.writes:
             return self.shared[1]
         with self.lock:
             out = [marshal.loads(self.cache[rid][1]) for rid in sorted(revs) if rid in self.cache]
         if shared:
             self.shared = (revs, out)
+            self.shared_writes = self.writes
         return out
 
     def _look(self):

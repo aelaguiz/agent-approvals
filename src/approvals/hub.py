@@ -116,6 +116,10 @@ class Client:
     def records(self, waiting=False):
         return self.call("GET", "/records" + ("?waiting=1" if waiting else ""))[1]["records"]
 
+    def list_records(self, open_only=False):
+        q = {"summary": "1", **({"open": "1"} if open_only else {})}
+        return self.call("GET", "/records?" + urlencode(q))[1]["records"]
+
     def history(self, agent, type, since, limit, calls):
         q = {k: v for k, v in (("agent", agent), ("type", type), ("since", since), ("limit", limit), ("calls", 1 if calls else None)) if v}
         code, body = self.call("GET", "/history?" + urlencode(q))
@@ -307,6 +311,11 @@ class Handler(BaseHTTPRequestHandler):
                     recs = store.local_all(shared=True)
                     if q.get("waiting"):
                         recs = [r for r in recs if store.waiting(r)]
+                    if q.get("open"):
+                        recs = [r for r in recs if r["status"] not in ("done", "declined", "withdrawn")]
+                    if q.get("summary"):
+                        recs = [{"id": r["id"], "status": r["status"], "versions": len(r["versions"]),
+                                 "agent": r["agent"], "title": r["title"]} for r in recs]
                     return self._send(200, {"records": recs})
                 if method == "POST":
                     body = self._body()
