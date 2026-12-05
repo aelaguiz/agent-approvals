@@ -108,6 +108,39 @@ def _prep_seat(explicit=None):
         return ""
 
 
+_VISUAL_CHECK_TYPES = ("feature", "experiment", "player_message")
+_VOICE_CHECK_TYPES = ("player_message", "email", "reply")
+
+
+def _has_visual_attachments(card):
+    """True when a card carries visual attachments (image, video, gallery/options/parts pictures, or journey screens)."""
+    return bool(
+        card.get("image")
+        or card.get("video")
+        or cards.pictures(card)
+        or cards.embedded_videos(card)
+        or journey.entries(card)
+    )
+
+
+def _prep_check_lines(card_type, *, card=None):
+    """Lightweight 1-line prep checks for I-330 (PROC-152 visual surfaces) and I-331 (PROC-232 user voice).
+    Advisory prep reminders only — never a hard-block in submit, and zero output for unrelated card types."""
+    lines = []
+    if card_type in _VISUAL_CHECK_TYPES and (card is None or _has_visual_attachments(card)):
+        lines.append(
+            "Visual surface check (PROC-152): for a new or redesigned visual surface, link the designer's PROC-152 "
+            "run on the card; otherwise confirm this is a text-only/parameter edit inside an already-approved locked "
+            "template (or non-visual change)."
+        )
+    if card_type in _VOICE_CHECK_TYPES:
+        lines.append(
+            "User voice check (PROC-232): check user-facing copy against `pd open PROC-232 steps` before sending "
+            "(skip for internal/team or non-user-facing messages)."
+        )
+    return lines
+
+
 def cmd_guide(a):
     """What to read before writing a card of one type: his open corrections for that type first, since they are
     the judgments earlier cards got wrong, then how to write that type."""
@@ -134,6 +167,9 @@ def cmd_guide(a):
     if a.type in reader.PRIMITIVE_CHECK_TYPES:
         print()
         print(reader.GUIDE_PRIMITIVE_QUESTIONS)
+    for line in _prep_check_lines(a.type):
+        print()
+        print(line)
 
 
 def _found_citations(card, skip_id=None):
@@ -262,7 +298,8 @@ def cmd_read(a):
                 print(f"{path}: reader {reason}" + (f"\n{tail}" if tail else ""), file=sys.stderr)
     for path, card, open_ones, cited in zip(a.card, loaded, unnamed, cited_per_card):
         needs_primitives = card.get("type") in reader.PRIMITIVE_CHECK_TYPES
-        if open_ones or cited or needs_primitives:
+        prep_lines = _prep_check_lines(card.get("type"), card=card)
+        if open_ones or cited or needs_primitives or prep_lines:
             print(f"\n{path}:" if len(loaded) > 1 else "")
         if open_ones:
             _print_corrections(card["type"], open_ones, sys.stdout)
@@ -274,6 +311,11 @@ def cmd_read(a):
             if open_ones or cited:
                 print()
             print(reader.PRIMITIVE_QUESTIONS)
+        if prep_lines:
+            if open_ones or cited or needs_primitives:
+                print()
+            for line in prep_lines:
+                print(line)
     if failed:
         raise SystemExit(1)
     channel = settings.get("channel")
