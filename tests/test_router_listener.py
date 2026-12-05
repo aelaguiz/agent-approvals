@@ -817,3 +817,33 @@ def test_listener_never_requeues_or_retypes_ref_awaiting_or_just_typed(tmp_home,
     monkeypatch.setattr(router, "deliver", lambda *a, **kw: typed.append(1))
     svc.deliver_one(rec["id"], "e0f40c")
     assert typed == []
+
+
+def test_alarm_skips_item_already_sent_or_typed_on_fresh_record(tmp_home, monkeypatch):
+    """If a client saved sent_at/typed_at after all_records() ran, alarm mark() must not fire a false alarm."""
+    from datetime import timedelta
+
+    old_created = store.iso(store.now() - timedelta(seconds=core.ALARM_SECONDS + 10))
+    rec = make_rec(dict(SAMPLES["money"]))
+    rec["outbox"].append({
+        "ref": "a1b2c3", "kind": "feedback", "text": "hello",
+        "created": old_created, "next_try": old_created,
+    })
+    store.save(rec)
+    stale_snapshot = [store.load(rec["id"])]
+
+    # Client finishes saving sent_at + typed_at before mark() runs
+    def mark_sent(r):
+        r["outbox"][0]["sent_at"] = store.iso()
+        r["outbox"][0]["typed_at"] = store.iso()
+    store.update(rec["id"], mark_sent)
+
+    posted = []
+    monkeypatch.setattr(store, "all_records", lambda *a, **kw: stale_snapshot)
+    monkeypatch.setattr(listener.slackapi, "post", lambda *a, **kw: posted.append(a))
+
+    svc = listener.Listener()
+    svc.s = {**svc.s, "alarm": {"channel": "C123", "via": "slack"}}
+    svc.alarm()
+    assert posted == []
+    assert not store.load(rec["id"])["outbox"][0].get("alarmed_at")

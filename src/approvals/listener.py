@@ -1465,7 +1465,10 @@ class Listener:
 
             def mark(r):
                 i = next(i for i in r["outbox"] if i["ref"] == ref)
-                if i.get("alarmed_at") or i.get("delivered_at"):
+                if (i.get("alarmed_at") or i.get("delivered_at") or i.get("seen_by_agent")
+                        or i.get("acked_at") or i.get("waiting_for_agent")
+                        or (not i.get("last_error") and not i.get("inbox_only")
+                            and (i.get("sent_at") or i.get("typed_at")))):
                     return None
                 i["alarmed_at"] = store.iso(now)
                 return r, i
