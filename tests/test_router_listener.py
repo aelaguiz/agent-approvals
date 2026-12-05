@@ -860,3 +860,46 @@ def test_to_deliver_does_not_strand_outbox_item_when_thread_ts_is_missing(tmp_ho
     })
     due, _ = core.to_deliver([rec], "mini-2")
     assert due == [[rec["id"], "20afbd"]]
+
+
+def test_enqueue_deduplicates_identical_undelivered_ping():
+    """I-340: duplicate enqueue of identical undelivered outbox text returns existing ref instead of double-waking."""
+    rec = make_rec(dict(SAMPLES["money"]))
+    ref1 = core.enqueue(rec, "decision", "Approved: ship it")
+    ref2 = core.enqueue(rec, "decision", "Approved: ship it")
+    assert ref1 == ref2
+    assert len(rec["outbox"]) == 1
+    # Different text or already-delivered item still enqueues normally
+    rec["outbox"][0]["delivered_at"] = store.iso()
+    ref3 = core.enqueue(rec, "decision", "Approved: ship it")
+    assert ref3 != ref1
+    assert len(rec["outbox"]) == 2
+
+
+def test_to_deliver_skips_stale_non_reply_pings_on_done_or_withdrawn_but_keeps_human_replies(tmp_home):
+    """I-340: skip stale decision/again/handed/expired pings on done/withdrawn cards, never human replies."""
+    for status in ("done", "withdrawn"):
+        for kind in ("decision", "again", "handed", "expired"):
+            rec = make_rec(dict(SAMPLES["money"]), status=status)
+            rec["reach"] = {"machine": "mini-2", "session_id": "sess-1"}
+            core.enqueue(rec, kind, f"stale {kind}")
+            due, _ = core.to_deliver([rec], "mini-2")
+            assert due == []
+        # New human comment/feedback on done/withdrawn card MUST still deliver
+        rec = make_rec(dict(SAMPLES["money"]), status=status)
+        rec["reach"] = {"machine": "mini-2", "session_id": "sess-1"}
+        ref = core.enqueue(rec, "comment", "Amir: follow-up question")
+        due, _ = core.to_deliver([rec], "mini-2")
+        assert due == [[rec["id"], ref]]
+
+
+def test_deliver_one_skips_already_acked_or_seen_item(tmp_home, monkeypatch):
+    """I-340: deliver_one must not type a ping already acked or seen by the agent."""
+    rec = make_rec(dict(SAMPLES["money"]))
+    ref = core.enqueue(rec, "decision", "Approved")
+    rec["outbox"][0]["acked_at"] = store.iso()
+    store.save(rec)
+    typed = []
+    monkeypatch.setattr(router, "deliver", lambda *a, **kw: typed.append(a))
+    listener.Listener().deliver_one(rec["id"], ref)
+    assert typed == []

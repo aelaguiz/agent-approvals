@@ -969,7 +969,10 @@ class Listener:
     def deliver_one(self, rid, ref):
         rec = store.load(rid)
         item = next(i for i in rec["outbox"] if i["ref"] == ref)
-        if item.get("delivered_at") or core.just_typed(item):
+        if (item.get("delivered_at") or item.get("acked_at") or item.get("seen_by_agent")
+                or core.just_typed(item)
+                or (not item.get("to") and item["kind"] in core.SKIP_ON_DONE
+                    and rec.get("status") in ("done", "withdrawn"))):
             return
         to = item.get("to")
         owner = None if to else rec.get("owner_revision", 0)

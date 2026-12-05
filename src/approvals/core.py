@@ -120,6 +120,7 @@ def cited_cards(draft, skip_id=None):
 FINAL = {"approved", "declined", "expired", "done", "withdrawn"}
 CLOSED = {"approved", "declined", "done", "withdrawn"}   # a reply now is about a settled request
 REPLIES = {"feedback", "answer", "comment"}
+SKIP_ON_DONE = {"decision", "again", "handed", "expired"}  # never suppresses new human REPLIES
 
 
 def one_line(s):
@@ -140,6 +141,12 @@ def enqueue(rec, kind, text, react_ts=None, to=None, member=None, by=None):
             first = f"{member} is on {who(rec)}'s team"
         text += (f" {first}, and {member}'s answer counts as {who(rec)}'s, "
                  "for exactly what the card describes.")
+    if kind not in REPLIES:
+        for existing in rec.get("outbox", []):
+            if (not existing.get("delivered_at") and not existing.get("seen_by_agent")
+                    and existing.get("kind") == kind and existing.get("to") == to
+                    and existing.get("text", "").rsplit(" (ref ", 1)[0] == text):
+                return existing["ref"]
     rec.setdefault("outbox", []).append({
         "ref": ref, "kind": kind, "text": f"{text} (ref {ref})", "created": store.iso(),
         "react_ts": react_ts, "attempts": 0, "next_try": store.iso(), "delivered_at": None,
@@ -1507,7 +1514,7 @@ def to_deliver(records, machine, reviewer=None, deputy=None):
         if not rec.get("thread_ts") and not rec.get("outbox"):
             continue
         item = next_item(rec)
-        if item and item["kind"] == "decision" and rec.get("status") == "done":
+        if item and item["kind"] in SKIP_ON_DONE and rec.get("status") in ("done", "withdrawn"):
             item = None
         has_route = not rec.get("transferred_from") or (rec.get("reach") or {}).get("session_id")
         if has_route and item and due(item) and (rec["id"], item["ref"]) not in hold and (one_machine or machine_of(rec) == machine):
