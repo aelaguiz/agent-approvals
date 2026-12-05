@@ -571,3 +571,17 @@ def test_list_records_filters_open_and_projects_summary_on_hub(hubbox):
     open_rows = hub.Client().list_records(open_only=True)
     open_ids = {r["id"] for r in open_rows}
     assert open_id in open_ids and done_id not in open_ids
+
+
+def test_create_refuses_duplicate_submit_key_within_15_minutes(hubbox):
+    """TL-412: retrying a submit after a hub timeout must not create a second duplicate card."""
+    first = make_rec(dict(SAMPLES["money"]), status="pending")
+    first["submit_key"] = "deadbeef01234567"
+    created = hub.Client().create(first)
+
+    dup = make_rec(dict(SAMPLES["money"]), status="pending")
+    dup["submit_key"] = "deadbeef01234567"
+    with pytest.raises(store.Refused) as exc:
+        hub.Client().create(dup)
+    assert created["id"] in str(exc.value)
+    assert "approvals list --open" in str(exc.value)

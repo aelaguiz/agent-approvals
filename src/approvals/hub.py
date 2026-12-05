@@ -9,6 +9,7 @@ When the hub keeps its cards in the pod dashboard's record, the record takes eve
 carries each out. An answer given on another machine (the deputy's call, one an agent records) comes here (`/answers`)
 and is taken and carried out by that service; who may answer comes from the record (`/who`).
 """
+from datetime import timedelta
 import hmac
 import http.client
 import json
@@ -319,7 +320,21 @@ class Handler(BaseHTTPRequestHandler):
                     return self._send(200, {"records": recs})
                 if method == "POST":
                     body = self._body()
-                    return self._send(200, {"record": store.local_create(body["record"], body.get("media"))})
+                    rec = body["record"]
+                    key = rec.get("submit_key")
+                    if key:
+                        cutoff = store.now() - timedelta(minutes=15)
+                        for existing in store.local_all(shared=True):
+                            if (existing.get("submit_key") == key
+                                    and existing.get("status") not in ("done", "declined", "withdrawn")
+                                    and existing.get("created")
+                                    and store.parse(existing["created"]) >= cutoff):
+                                raise store.Refused(
+                                    f"This exact card was already created as {existing['id']} a moment ago "
+                                    f"(a prior submit likely timed out after succeeding). "
+                                    f"Check `approvals show {existing['id']}` or `approvals list --open` instead of posting a duplicate."
+                                )
+                    return self._send(200, {"record": store.local_create(rec, body.get("media"))})
             if len(parts) == 2 and parts[0] == "records" and RID.match(parts[1]):
                 rid = parts[1]
                 if method == "GET":

@@ -1,5 +1,6 @@
 """The `approvals` command: what agents use, plus `listen` for the service."""
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -475,12 +476,18 @@ def _submit_one(card, a, set_pos, thread=None):
     seen = card.pop("corrections_seen", None)
     version = {"n": 1, "card": card, "posted_at": store.iso(), **({"actor": store.ACTOR.get()} if store.ACTOR.get() else {})}
     media = _media(card, 1, _prepare_media(card, version))
+    submit_key = hashlib.sha256(json.dumps(
+        {"agent": who["agent"], "type": card["type"], "title": card["title"],
+         "about": card.get("about"), "why": card.get("why")},
+        sort_keys=True, ensure_ascii=False,
+    ).encode()).hexdigest()[:16]
     rec = {
         "type": card["type"], "title": card["title"], "agent": who["agent"],
         "created": store.iso(), "deadline": store.iso(deadline), "status": "pending",
         "test": bool(a.test or card.get("test") or config.is_test_run()), "versions": [version], "thread_ts": None,
         "last_seen": None, "open_question": None, "decision": None, "done": None,
         "events": [], "outbox": [], "reach": who, "moves": [], "card_dirty": False,
+        "submit_key": submit_key,
     }
     if getattr(a, "allow_parallel", None):
         rec["allow_parallel"] = a.allow_parallel
@@ -498,7 +505,14 @@ def _submit_one(card, a, set_pos, thread=None):
         rec["thread"] = thread
     if set_pos:
         rec["set"] = set_pos
-    rec = store.create(rec, media)
+    try:
+        rec = store.create(rec, media)
+    except store.Refused:
+        raise
+    except store.StoreError as e:
+        raise store.StoreError(
+            f"{e} — the card may still have been created on the hub; check `approvals list --open` before retrying."
+        ) from e
     try:
         ts = slackapi.post(cards.card_blocks(rec, 1, "open"), cards.card_text(rec, 1), **config.channel_args(rec))
     except Exception:
