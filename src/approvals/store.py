@@ -835,7 +835,7 @@ class Record:
         """The record's stream of changes: (event id, {"thing", "kind", "pod"}) as each is made, starting with
         (the id it starts after, None), and from `after` when given. Ends when the stream is cut."""
         path = "/api/changes" + (f"?after={after}" if after is not None else "")
-        req = urllib.request.Request(self.url + path, headers={"X-Hub-Token": self.token})
+        req = urllib.request.Request(self.url + path, headers={"X-Hub-Token": self.token, "User-Agent": "agent-approvals/1.0"})
         try:
             with urllib.request.urlopen(req, timeout=60) as r:
                 kind, event_id, data = None, None, None
@@ -861,7 +861,7 @@ class Record:
 
     def picture(self, name):
         """One picture in the record's picture store, by its name there (a comment's, from the pod dashboard)."""
-        req = urllib.request.Request(f"{self.url}/pictures/{name}", headers={"X-Hub-Token": self.token})
+        req = urllib.request.Request(f"{self.url}/pictures/{name}", headers={"X-Hub-Token": self.token, "User-Agent": "agent-approvals/1.0"})
         try:
             with urllib.request.urlopen(req, timeout=FILE_TIMEOUT) as r:
                 return r.read()
