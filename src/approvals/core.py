@@ -1504,7 +1504,7 @@ def to_deliver(records, machine, reviewer=None, deputy=None):
     one_machine = not config.settings().get("hub")   # every card is this machine's, whatever name it gave then
     hold = held(records)
     for rec in records:
-        if not rec.get("thread_ts"):
+        if not rec.get("thread_ts") and not rec.get("outbox"):
             continue
         item = next_item(rec)
         has_route = not rec.get("transferred_from") or (rec.get("reach") or {}).get("session_id")

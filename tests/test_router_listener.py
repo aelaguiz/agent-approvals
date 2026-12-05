@@ -847,3 +847,16 @@ def test_alarm_skips_item_already_sent_or_typed_on_fresh_record(tmp_home, monkey
     svc.alarm()
     assert posted == []
     assert not store.load(rec["id"])["outbox"][0].get("alarmed_at")
+
+
+def test_to_deliver_does_not_strand_outbox_item_when_thread_ts_is_missing(tmp_home):
+    """AP-4515: an outbox item (e.g. dashboard approval) must still deliver even if thread_ts save was lost."""
+    rec = make_rec(dict(SAMPLES["money"]))
+    rec["thread_ts"] = None
+    rec["reach"] = {"machine": "mini-2", "session_id": "sess-1"}
+    rec["outbox"].append({
+        "ref": "20afbd", "kind": "decision", "text": "approved",
+        "created": store.iso(), "next_try": store.iso(),
+    })
+    due, _ = core.to_deliver([rec], "mini-2")
+    assert due == [[rec["id"], "20afbd"]]
