@@ -794,3 +794,26 @@ def test_refresh_skips_the_slack_card_when_a_card_has_no_thread(monkeypatch):
     store.save(rec)
     core.refresh_and_clear(rec["id"])
     assert None not in updates and not store.load(rec["id"])["card_dirty"]
+
+
+def test_listener_never_requeues_or_retypes_ref_awaiting_or_just_typed(tmp_home, monkeypatch):
+    """A stale /due read from the hub must not re-queue an awaiting ref or re-type a just_typed item."""
+    rec = make_rec(dict(SAMPLES["money"]))
+    rec["outbox"].append({
+        "ref": "e0f40c", "kind": "feedback", "text": "hello",
+        "created": store.iso(), "next_try": store.iso(), "typed_at": store.iso(),
+    })
+    store.save(rec)
+
+    svc = listener.Listener()
+    # 1. queue() skips refs already in self.awaiting
+    svc.awaiting[(rec["id"], "e0f40c")] = ("agy", "sess-1", 0.0, 0)
+    svc.queue([[rec["id"], "e0f40c"]])
+    assert (rec["id"], "e0f40c") not in svc.in_flight
+    assert svc.deliveries.empty()
+
+    # 2. deliver_one() skips items whose fresh record is core.just_typed()
+    typed = []
+    monkeypatch.setattr(router, "deliver", lambda *a, **kw: typed.append(1))
+    svc.deliver_one(rec["id"], "e0f40c")
+    assert typed == []

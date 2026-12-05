@@ -869,7 +869,7 @@ class Listener:
 
     def queue(self, due):
         for rid, ref in due:
-            if (rid, ref) not in self.in_flight:
+            if (rid, ref) not in self.in_flight and (rid, ref) not in self.awaiting:
                 self.in_flight.add((rid, ref))
                 self.deliveries.put((rid, ref))
 
@@ -969,7 +969,7 @@ class Listener:
     def deliver_one(self, rid, ref):
         rec = store.load(rid)
         item = next(i for i in rec["outbox"] if i["ref"] == ref)
-        if item.get("delivered_at"):
+        if item.get("delivered_at") or core.just_typed(item):
             return
         to = item.get("to")
         owner = None if to else rec.get("owner_revision", 0)
