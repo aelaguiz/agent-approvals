@@ -1087,7 +1087,7 @@ class Listener:
             return None
         if res.status == "delivered":
             item["delivered_at"] = store.iso()
-            store.event(r, "delivered", ref=ref)
+            store.event(r, "delivered", ref=ref, **({"to": item["to"]} if item.get("to") else {}))
             return None
         item.pop("typed_at", None)
         if res.status in ("waiting", "inbox"):

@@ -374,3 +374,41 @@ def test_now_falls_back_once_when_saved_herdr_session_misses(monkeypatch):
     seat_none = {"pod_command": "/p/pod", "herdr_session": None, "pod": "exec", "copy": "missing"}
     assert pods.now(seat_none) is None
     assert calls == [("/p/pod", None)]
+
+
+def test_refresh_preserves_seat_when_copied_session_has_no_seat(monkeypatch):
+    """ST-12379: revising/refreshing from a non-seat cwd (repo root / job folder) never drops an existing seat."""
+    from approvals import reach, transcripts
+
+    monkeypatch.setattr(transcripts, "is_copy", lambda *a, **kw: True)
+    seat = {"pod": "feature", "copy": "lead", "pod_command": "/p/pod", "herdr_session": "pods"}
+    rec = {
+        "id": "AP-4054",
+        "events": [],
+        "reach": {"runtime": "claude", "session_id": "sess-1", "agent": "Feature pod · lead", "seat": seat},
+    }
+    reach.refresh(rec, {"runtime": "claude", "session_id": "sess-2", "agent": "psbrain", "seat": None})
+    assert rec["reach"]["seat"] == seat
+    assert rec["reach"]["session_id"] == "sess-2"
+
+
+def test_delivered_event_records_to_for_deputy_not_owner():
+    """ST-12379: delivered events tag deputy/reviewer deliveries with `to` so they aren't confused with owner delivery."""
+    from approvals import listener, router
+
+    rec = {
+        "id": "AP-4054",
+        "events": [],
+        "outbox": [
+            {"ref": "795d18", "to": "deputy", "kind": "deputy"},
+            {"ref": "0e2496", "kind": "feedback"},
+        ],
+    }
+    listener.Listener._after(rec, "795d18", router.Result("delivered", "seen in the transcript"))
+    listener.Listener._after(rec, "0e2496", router.Result("delivered", "seen in the transcript"))
+    assert rec["events"][0]["kind"] == "delivered"
+    assert rec["events"][0]["ref"] == "795d18"
+    assert rec["events"][0]["to"] == "deputy"
+    assert rec["events"][1]["kind"] == "delivered"
+    assert rec["events"][1]["ref"] == "0e2496"
+    assert "to" not in rec["events"][1]

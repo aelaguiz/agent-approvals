@@ -107,8 +107,8 @@ def refresh(rec, new):
     merged = dict(new, earlier_ids=ids)
     if not new.get("agent") and old.get("agent"):
         merged["agent"] = old["agent"]
-    if not new.get("seat") and old.get("seat") and new["session_id"] == old.get("session_id"):
-        merged["seat"] = old["seat"]   # ./pod couldn't be read this time; the session is still that member
+    if not new.get("seat") and old.get("seat"):
+        merged["seat"] = old["seat"]   # never drop an existing seat when revising/refreshing from a non-seat cwd
     rec["reach"] = merged
 
 
