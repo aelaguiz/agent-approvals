@@ -668,7 +668,8 @@ class Record:
             self.fresh = None
         data = json.dumps(body, ensure_ascii=False).encode() if body is not None else None
         req = urllib.request.Request(self.url + path, data=data, method=method,
-                                     headers={"X-Hub-Token": self.token, "Content-Type": "application/json"})
+                                     headers={"X-Hub-Token": self.token, "Content-Type": "application/json",
+                                              "User-Agent": "agent-approvals/1.0"})
         try:
             with urllib.request.urlopen(req, timeout=timeout) as r:
                 return r.status, json.loads(r.read() or b"{}")
@@ -883,7 +884,8 @@ class Record:
                 raise ValueError("length is required when streaming put_file")
         try:
             return put_stream(f"{self.url}/api/cards/files/{name}",
-                              {"X-Hub-Token": self.token, "Content-Type": "application/octet-stream"},
+                              {"X-Hub-Token": self.token, "Content-Type": "application/octet-stream",
+                               "User-Agent": "agent-approvals/1.0"},
                               data, length, timeout=FILE_TIMEOUT) == 200
         except (http.client.HTTPException, OSError):
             return False
