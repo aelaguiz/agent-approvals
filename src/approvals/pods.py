@@ -237,7 +237,9 @@ def listed(pod_command, herdr_session=None):
     order. Raises Unreadable when it can't read them."""
     env = dict(os.environ, POD_HERDR_SESSION=herdr_session) if herdr_session else None
     try:
-        r = subprocess.run([pod_command, "list"], capture_output=True, text=True, timeout=60, env=env)
+        # `pod list` asks herdr about every running pane; on a Mac at three to four times its cores in load it has
+        # taken more than a minute, and each timeout cost a delivery its next retry, minutes later.
+        r = subprocess.run([pod_command, "list"], capture_output=True, text=True, timeout=180, env=env)
     except (OSError, subprocess.SubprocessError) as e:
         raise Unreadable(str(e)) from e
     if r.returncode:
