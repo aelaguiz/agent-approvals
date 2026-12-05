@@ -48,3 +48,24 @@ def test_submit_one_rejects_junk_sender(monkeypatch, tmp_path, junk):
     with pytest.raises(SystemExit) as exc:
         cli._submit_one(card, args, set_pos=None)
     assert exc.value.code != 0
+
+
+def test_capture_drops_cwd_basename_fallback_and_submit_refuses(monkeypatch, tmp_path):
+    """PL-444 / RQ-664 T1: never fall back to Path(cwd).name when no seat/env/--agent is present."""
+    work_dir = tmp_path / "random-folder"
+    work_dir.mkdir()
+    monkeypatch.chdir(work_dir)
+    monkeypatch.delenv("APPROVALS_FROM", raising=False)
+    monkeypatch.delenv("APPROVALS_AGENT", raising=False)
+    monkeypatch.delenv("PD_MEMBER", raising=False)
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "sess-4")
+    monkeypatch.setattr(pods, "here", lambda: None)
+
+    who = reach.capture(None)
+    assert who["agent"] is None
+
+    args = SimpleNamespace(agent=None, deadline_minutes=None, test=True, allow_parallel=None, to=None)
+    card = {"type": "experiment", "title": "Test"}
+    with pytest.raises(SystemExit) as exc:
+        cli._submit_one(card, args, set_pos=None)
+    assert exc.value.code != 0

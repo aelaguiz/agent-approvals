@@ -34,17 +34,21 @@ def capture(agent_name=None):
     seat = pods.here()
     seat_name = pods.name(seat)
     explicit = agent_name if not is_junk_agent(agent_name) else None
+    env_from = env.get("APPROVALS_FROM")
+    if is_junk_agent(env_from):
+        env_from = None
+    env_member = env.get("PD_MEMBER")
+    if is_junk_agent(env_member):
+        env_member = None
     env_agent = env.get("APPROVALS_AGENT")
     if is_junk_agent(env_agent):
         env_agent = None
     agent = (
-        env.get("APPROVALS_FROM")
+        env_from
         or seat_name
-        or env.get("PD_MEMBER")
+        or env_member
         or explicit
         or env_agent
-        or agent_name
-        or Path(cwd).name
     )
     return {
         "agent": agent,
