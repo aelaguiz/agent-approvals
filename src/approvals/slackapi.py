@@ -171,7 +171,7 @@ def read_thread(thread):
     text = re.sub(r"<(https?://[^>|]+)\|([^>]+)>", r"\2 (\1)", text)
     text = re.sub(r"<(https?://[^>]+)>", r"\1", text)
     text = html.unescape(text)
-    thread["text"] = text[:299].rstrip() + "…" if len(text) > 300 else text
+    thread["text"] = text
     thread["user"] = msg.get("user")
     thread["approver"] = msg.get("user") == config.settings().get("approver")
     thread["readable"] = True

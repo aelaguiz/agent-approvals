@@ -76,6 +76,20 @@ def test_link_validation_and_read_only_linked_message(monkeypatch):
     monkeypatch.setattr(slackapi, "client", HistoryClient)
     slackapi.read_thread(bare)
     assert bare["root_ts"] == "1234567890.000001" and calls[-1]["oldest"] == bare["ts"]
+    long_msg = "prefix " * 60 + "tail requirement past 300 chars"
+    class LongClient(Client):
+        def conversations_replies(self, **kw):
+            return {"messages": [{"ts": thread["ts"], "thread_ts": "1234567890.000001", "user": "UAPPROVER", "text": long_msg}]}
+    long_thread = slackapi.thread_link(LINK)
+    monkeypatch.setattr(slackapi, "client", LongClient)
+    slackapi.read_thread(long_thread)
+    assert long_thread["text"] == long_msg
+    assert "tail requirement past 300 chars" in long_thread["text"]
+    huge_rec = source_rec()
+    huge_rec["thread"]["text"] = "x " * 2000
+    for blk in cards.origin_blocks(huge_rec):
+        if blk["type"] == "section":
+            assert len(blk["text"]["text"]) <= 3000
 
 
 def test_cards_keep_origin_and_small_card_uses_main_buttons():
