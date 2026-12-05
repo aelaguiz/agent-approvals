@@ -768,7 +768,7 @@ class Record:
             revs = self._look()
             if self.writes == writes:
                 self.fresh = (started, revs)
-        if shared and self.shared[0] is revs:
+        if shared and self.shared[0] == revs:
             return self.shared[1]
         with self.lock:
             out = [marshal.loads(self.cache[rid][1]) for rid in sorted(revs) if rid in self.cache]
