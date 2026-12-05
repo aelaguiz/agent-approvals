@@ -1507,6 +1507,8 @@ def to_deliver(records, machine, reviewer=None, deputy=None):
         if not rec.get("thread_ts") and not rec.get("outbox"):
             continue
         item = next_item(rec)
+        if item and item["kind"] == "decision" and rec.get("status") == "done":
+            item = None
         has_route = not rec.get("transferred_from") or (rec.get("reach") or {}).get("session_id")
         if has_route and item and due(item) and (rec["id"], item["ref"]) not in hold and (one_machine or machine_of(rec) == machine):
             due_now.append([rec["id"], item["ref"]])
