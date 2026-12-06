@@ -662,11 +662,15 @@ class Listener:
                 core.expire(rec)
                 return True
 
-        records = store.all_records()
+        records = list(store.all_records(shared=True))
         warnings = collections.defaultdict(list)
         for i, rec in enumerate(records):
             if not rec.get("thread_ts"):
                 continue
+            if rec.get("status") == "pending" and not rec.get("events"):
+                if store.update(rec["id"], core.ensure_submitted):
+                    log.info("reconciled missing submitted/deputy notification for %s", rec["id"])
+                    rec = store.load(rec["id"])
             if rec["status"] in ("pending", "question") and store.parse(rec["deadline"]) <= store.now():
                 if store.record():
                     self.give_own(rec, "expire", f"expire:{rec['id']}:{rec['deadline']}")
@@ -790,7 +794,7 @@ class Listener:
         channel = send["channel"]
         try:
             entries = []
-            for rec in store.all_records():
+            for rec in store.all_records(shared=True):
                 current = core.awaiting_hand_return(rec)
                 if current and (current.get("channel"), current.get("warning_ts")) == (channel, ts):
                     entries.append((rec, current))
@@ -1011,7 +1015,7 @@ class Listener:
         again, or its pod moved to another machine), every open card of the old session goes to that one, and this
         answer is typed in there on the next pass of the machine it is on. True when this card moved; False leaves
         the answer waiting for an agent that really is stopped."""
-        records = store.all_records()
+        records = store.all_records(shared=True)
         new = core.successor(rec, records)
         if not new:
             return False
@@ -1439,7 +1443,7 @@ class Listener:
         """Every card whose versions aren't yet kept with their pop-ups gets them, once: the write draws them. Newest
         first, since those are the cards still open: on the hub's first start every card lacks them, drawing all
         takes about 20 seconds, and a pop-up button the record keeps nothing for is refused until then."""
-        store.all_records()
+        store.all_records(shared=True)
         lacking = store.record().without_views()
         for rid in sorted(lacking, reverse=True):
             try:
@@ -1458,7 +1462,7 @@ class Listener:
         alarm = self.s.get("alarm")
         if not alarm:
             return
-        records = store.all_records()
+        records = store.all_records(shared=True)
         now = store.now()
         record_failure = None
         for rec, item, reason in core.overdue(records, now):

@@ -171,6 +171,29 @@ def tell_deputy(rec, news):
     enqueue(rec, "deputy", f"{head(rec)} {news}", to="deputy")
 
 
+def ensure_submitted(rec):
+    """Idempotently record the initial 'submitted' event and enqueue reviewer + deputy notifications.
+    Returns True if anything was added, False if already recorded."""
+    if not (rec.get("id") and rec.get("versions") and rec.get("agent") and rec.get("type")):
+        return False
+    changed = False
+    if not any(e.get("kind") == "submitted" for e in rec.get("events") or ()):
+        store.event(rec, "submitted")
+        changed = True
+    if not any(i.get("to") == "reviewer" for i in rec.get("outbox") or ()):
+        before = len(rec.get("outbox") or ())
+        tell_reviewer(rec, f"{rec['agent']} posted it for {who(rec)}'s answer. Your read goes in its thread with "
+                           f"`approvals note {rec['id']} --file <note.md>`; he may answer first, and nothing waits on it.")
+        if len(rec.get("outbox") or ()) > before:
+            changed = True
+    if not any(i.get("to") == "deputy" for i in rec.get("outbox") or ()):
+        before = len(rec.get("outbox") or ())
+        tell_deputy(rec, f"a {rec['type']} card from {rec['agent']}, posted for {who(rec)}'s answer. {make_your_call(rec)}")
+        if len(rec.get("outbox") or ()) > before:
+            changed = True
+    return changed
+
+
 def make_your_call(rec):
     rid = rec["id"]
     send = cards.also_on(rec, len(rec["versions"]))

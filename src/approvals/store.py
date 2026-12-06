@@ -434,7 +434,7 @@ def local_create(rec_without_id, media=None):
         return held.create(rec_without_id, media)
     with locked():
         if target:
-            _check_new_ask(rec_without_id, target, held.all() if held else local_all(shared=True))
+            _check_new_ask(rec_without_id, target, held.all(shared=True) if held else local_all(shared=True))
         if held:
             try:
                 return held.create(rec_without_id, media)
@@ -508,7 +508,7 @@ def local_all(shared=False):
 
 def local_history(agent=None, type=None, since=None, limit=20, calls=False):
     out = []
-    for rec in sorted(local_all(), key=lambda r: (r["created"], r["id"]), reverse=True):
+    for rec in sorted(local_all(shared=True), key=lambda r: (r["created"], r["id"]), reverse=True):
         if ((agent and agent.lower() not in rec["agent"].lower()) or (type and rec["type"] != type)
                 or (since and parse(rec["created"]) < parse(since)) or (calls and not rec.get("calls"))):
             continue
@@ -524,7 +524,7 @@ def local_names(days, *, channel=None, test=False, exclude=None):
     cutoff = now() - timedelta(days=days)
     targets = config.targets() if channel else {}
     names = {}
-    for rec in sorted(local_all(), key=lambda r: (r["created"], r["id"]), reverse=True):
+    for rec in sorted(local_all(shared=True), key=lambda r: (r["created"], r["id"]), reverse=True):
         if (not rec.get("thread_ts") or rec["id"] == exclude or bool(rec.get("test")) != test
                 or parse(rec["created"]) < cutoff or channel and targets[rec.get("target")]["channel"] != channel):
             continue
@@ -668,6 +668,7 @@ class Record:
         self.url, self.token = url, token
         self.lock = threading.Lock()
         self.cache = {}   # id -> (rev, marshal bytes of the card without its pop-ups, whether a version lacks them)
+        self.shared_map = {}   # id -> read-only dict for shared=True callers, updated only for moved cards
         self.looking = threading.Lock()   # one look at every card at a time; the asks that come during it share it
         self.fresh = None   # (when, revisions) of the last whole look, good for a moment and dropped by any write
         self.writes = 0
@@ -785,7 +786,10 @@ class Record:
         if shared and self.shared[0] == revs and self.shared_writes == self.writes:
             return self.shared[1]
         with self.lock:
-            out = [marshal.loads(self.cache[rid][1]) for rid in sorted(revs) if rid in self.cache]
+            if shared:
+                out = [self.shared_map[rid] for rid in sorted(revs) if rid in self.shared_map]
+            else:
+                out = [marshal.loads(self.cache[rid][1]) for rid in sorted(revs) if rid in self.cache]
         if shared:
             self.shared = (revs, out)
             self.shared_writes = self.writes
@@ -796,6 +800,7 @@ class Record:
         with self.lock:
             for rid in self.cache.keys() - revs.keys():
                 del self.cache[rid]
+                self.shared_map.pop(rid, None)
             moved = [rid for rid, rev in revs.items() if self.cache.get(rid, (None,))[0] != rev]
             for i in range(0, len(moved), 200):
                 for c in self.call("POST", "/api/cards/read", {"ids": moved[i:i + 200]})[1]["cards"]:
@@ -804,7 +809,9 @@ class Record:
                     lacking = any("views" not in v for v in versions)
                     for v in versions:
                         v.pop("views", None)
-                    self.cache[c["record"]["id"]] = (c["rev"], marshal.dumps(c["record"]), lacking)
+                    rid = c["record"]["id"]
+                    self.cache[rid] = (c["rev"], marshal.dumps(c["record"]), lacking)
+                    self.shared_map[rid] = c["record"]
         return revs
 
     def without_views(self):

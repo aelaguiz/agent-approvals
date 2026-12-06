@@ -718,3 +718,57 @@ def test_each_role_is_delivered_its_own_messages_and_takes_only_its_own_from_the
         cli.cmd_inbox(SimpleNamespace(agent=None, all=False))
         out = capsys.readouterr().out
         assert has in out and hasnt not in out and out.count("[Approvals]") == 1
+
+
+def test_ensure_submitted_idempotent_and_hub_put_reconciles_deputy(hubbox):
+    """A pending card that lands with thread_ts but no submitted event (timeout/backfill) gets submitted + deputy exactly once."""
+    store.set_deputy({"reach": dict(DEPUTY, machine="laptop"), "live": True, "test": False})
+    rec = make_rec(SAMPLES["money"], reach=dict(ASKER, machine="hubbox"))
+    rec.pop("id")
+    rec["events"] = []
+    rec["outbox"] = []
+    created = store.create(rec)
+    rid = created["id"]
+    created["thread_ts"] = "1700000000.000001"
+    store.save(created)
+    saved = store.load(rid)
+    assert [e["kind"] for e in saved["events"]] == ["submitted"]
+    assert len([i for i in saved["outbox"] if i.get("to") == "deputy"]) == 1
+    # Calling ensure_submitted again is a strict no-op (no duplicate event or outbox item).
+    assert core.ensure_submitted(saved) is False
+    assert [e["kind"] for e in saved["events"]] == ["submitted"]
+    assert len([i for i in saved["outbox"] if i.get("to") == "deputy"]) == 1
+
+
+def test_record_shared_all_avoids_full_unmarshal_on_single_card_change(monkeypatch):
+    """Record.all(shared=True) reuses shared_map for unchanged cards instead of unmarshaling every card on each write."""
+    import marshal
+    rec_store = store.Record("http://127.0.0.1:9", "tok")
+    cards_db = {
+        "AP-0001": (1, {"id": "AP-0001", "status": "pending", "versions": []}),
+        "AP-0002": (1, {"id": "AP-0002", "status": "done", "versions": []}),
+    }
+
+    def fake_call(method, path, body=None, *, timeout=30):
+        if method == "GET" and path == "/api/cards":
+            return 200, {"cards": [{"id": k, "rev": v[0]} for k, v in cards_db.items()]}
+        if method == "POST" and path == "/api/cards/read":
+            return 200, {"cards": [{"rev": cards_db[i][0], "record": dict(cards_db[i][1])} for i in body["ids"]]}
+        raise AssertionError(f"unexpected {method} {path}")
+
+    monkeypatch.setattr(rec_store, "call", fake_call)
+    unmarshals = []
+    real_loads = marshal.loads
+    monkeypatch.setattr(marshal, "loads", lambda b: (unmarshals.append(1), real_loads(b))[1])
+
+    first = rec_store.all(shared=True)
+    assert [r["id"] for r in first] == ["AP-0001", "AP-0002"]
+    assert len(unmarshals) == 0
+
+    # Mutate 1 card and bump writes: shared=True still does zero marshal.loads()
+    cards_db["AP-0001"] = (2, {"id": "AP-0001", "status": "approved", "versions": []})
+    rec_store.writes += 1
+    rec_store.fresh = None
+    second = rec_store.all(shared=True)
+    assert second[0]["status"] == "approved" and second[1]["status"] == "done"
+    assert len(unmarshals) == 0

@@ -347,7 +347,10 @@ class Handler(BaseHTTPRequestHandler):
                     body = self._body()
                     if body["record"].get("id") != rid:
                         return self._send(400, {"error": "the record's id doesn't match the address"})
-                    rev = store.local_put(body["record"], body.get("rev"), body.get("media"))
+                    rec = body["record"]
+                    if rec.get("status") == "pending" and rec.get("thread_ts") and not rec.get("events"):
+                        core.ensure_submitted(rec)
+                    rev = store.local_put(rec, body.get("rev"), body.get("media"))
                     return self._send(200, {"rev": rev}) if rev else self._send(409, {"error": f"{rid} changed"})
                 if method == "DELETE":
                     store.local_delete(rid)

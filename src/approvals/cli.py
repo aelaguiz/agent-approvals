@@ -567,10 +567,7 @@ def _submit_one(card, a, set_pos, thread=None):
     link = slackapi.permalink(ts, **config.channel_args(rec))
     rec["link"] = link
     version["ts"] = ts
-    store.event(rec, "submitted")
-    core.tell_reviewer(rec, f"{rec['agent']} posted it for {core.who(rec)}'s answer. Your read goes in its thread with "
-                            f"`approvals note {rec['id']} --file <note.md>`; he may answer first, and nothing waits on it.")
-    core.tell_deputy(rec, f"a {rec['type']} card from {rec['agent']}, posted for {core.who(rec)}'s answer. {core.make_your_call(rec)}")
+    core.ensure_submitted(rec)
     for attempt in range(3):
         try:
             store.save(rec)
