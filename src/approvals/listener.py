@@ -1307,7 +1307,13 @@ class Listener:
                 else:
                     ts = slackapi.note(rec["thread_ts"], text, **config.channel_args(rec))
             except Exception as e:
-                return (getattr(e, "response", None) or {}).get("error") or str(e), None
+                resp = getattr(e, "response", None) or {}
+                meta = resp.get("response_metadata") if hasattr(resp, "get") else None
+                detail = resp.get("errors") if hasattr(resp, "get") else None
+                if meta or detail:
+                    log.warning("%s: Slack rejected comment post (error=%s, errors=%s, meta=%s)",
+                                rid, resp.get("error"), detail, meta)
+                return (resp.get("error") if hasattr(resp, "get") else None) or str(e), None
             store.keep_comment_post(answer_id, ts)
         def apply(r):
             dm = core.conversation_send(r) if user == config.card_target(r)["approver"] else None

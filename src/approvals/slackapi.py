@@ -28,13 +28,40 @@ def channel():
     return config.require()["channel"]
 
 
-def _media_retry(call):
-    """An image uploaded a moment ago can be refused until Slack finishes processing it."""
+def _has_slack_file(blocks):
+    """True when any block (image or carousel slide) references a Slack file."""
+    if not blocks:
+        return False
+    for b in blocks:
+        if not isinstance(b, dict):
+            continue
+        if b.get("slack_file"):
+            return True
+        for elem in b.get("elements") or ():
+            if isinstance(elem, dict) and (elem.get("slack_file") or (elem.get("hero_image") or {}).get("slack_file")):
+                return True
+    return False
+
+
+def _is_retryable_media_error(err, has_media=False):
+    if "slack_file" in str(err):
+        return True
+    if not has_media:
+        return False
+    resp = getattr(err, "response", None)
+    if isinstance(resp, dict) or hasattr(resp, "get"):
+        if resp.get("error") == "invalid_blocks":
+            return True
+    return "invalid_blocks" in str(err)
+
+
+def _media_retry(call, *, has_media=False):
+    """An image uploaded a moment ago can be refused with invalid_blocks until Slack finishes processing it."""
     for attempt in range(8):
         try:
             return call()
         except SlackApiError as e:
-            if "slack_file" not in str(e) or attempt == 7:
+            if not _is_retryable_media_error(e, has_media=has_media) or attempt == 7:
                 raise
             time.sleep(2)
 
@@ -51,11 +78,14 @@ def post(blocks, text, thread_ts=None, broadcast=False, channel_id=None, sender=
         kw["thread_ts"] = thread_ts
         if broadcast:
             kw["reply_broadcast"] = True
-    return _media_retry(lambda: client().chat_postMessage(**kw)["ts"])
+    return _media_retry(lambda: client().chat_postMessage(**kw)["ts"], has_media=_has_slack_file(blocks))
 
 
 def update(ts, blocks, text, channel_id=None):
-    _media_retry(lambda: client().chat_update(channel=channel_id or channel(), ts=ts, blocks=blocks, text=text))
+    _media_retry(
+        lambda: client().chat_update(channel=channel_id or channel(), ts=ts, blocks=blocks, text=text),
+        has_media=_has_slack_file(blocks),
+    )
 
 
 def note(thread_ts, text, channel_id=None, sender=None):
@@ -196,10 +226,24 @@ def upload_private_image(path, title):
     return r["file"]["id"]
 
 
+def _wait_for_file_ready(file_id, deadline):
+    """Wait until Slack finishes processing an uploaded image (original_w or thumb_360 populated)."""
+    while time.monotonic() < deadline:
+        info = client().files_info(file=file_id)["file"]
+        if info.get("original_w") or info.get("thumb_360"):
+            return info
+        time.sleep(1)
+    return {}
+
+
 def upload_private_picture(data, name, title):
-    """A picture's bytes uploaded without sharing anywhere; a post shows it through an image block. Its file id."""
+    """A picture's bytes uploaded without sharing anywhere; a post shows it through an image block.
+    Waits for Slack to finish processing the image before returning its file id so chat.postMessage
+    does not reject the image block with invalid_blocks."""
     r = client().files_upload_v2(file=data, filename=name, title=title[:200])
-    return r["file"]["id"]
+    file_id = r["file"]["id"]
+    _wait_for_file_ready(file_id, time.monotonic() + 30)
+    return file_id
 
 
 def upload_pictures_to_thread(items, thread_ts, comment, channel_id=None):
