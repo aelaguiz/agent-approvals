@@ -108,6 +108,77 @@ def _prep_seat(explicit=None):
         return ""
 
 
+_PREP_TTL_SECONDS = 24 * 60 * 60
+
+
+def _prep_ledger_path():
+    override = os.environ.get("APPROVALS_PREP_FILE")
+    if override:
+        return Path(override).expanduser()
+    return Path.home() / ".cache" / "approvals" / "prep_runs.json"
+
+
+def _read_local_prep():
+    path = _prep_ledger_path()
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def _record_local_prep(kind, seat, key):
+    if not key:
+        return
+    now = time.time()
+    data = {k: v for k, v in _read_local_prep().items() if isinstance(v, (int, float)) and now - v <= _PREP_TTL_SECONDS}
+    data[f"{kind}:{seat or ''}:{key}"] = now
+    path = _prep_ledger_path()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(data, sort_keys=True), encoding="utf-8")
+        tmp.replace(path)
+    except Exception:
+        pass
+
+
+def _card_prep_hash(card):
+    return hashlib.sha256(json.dumps(card, sort_keys=True, default=str).encode("utf-8")).hexdigest()[:16]
+
+
+def _has_local_prep(seat, card_type, card_hash):
+    now = time.time()
+    data = _read_local_prep()
+    s = seat or ""
+    for entry_key in (f"guide:{s}:{card_type}", f"read:{s}:{card_type}", f"submit_prompted:{s}:{card_hash}"):
+        ts = data.get(entry_key)
+        if isinstance(ts, (int, float)) and now - ts <= _PREP_TTL_SECONDS:
+            return True
+    return False
+
+
+def _enforce_submit_prep_gate(card, a):
+    """Surface Q1-Q4 once at submit if this seat has not run approvals guide or approvals read (RUN-4898 / I-291).
+    Seats that already ran guide or read see nothing new; a card whose upstream base is approved & live
+    passes cleanly on re-submit after answering Q1-Q4."""
+    if getattr(a, "test", False):
+        return
+    card_type = card.get("type") or ""
+    seat = _prep_seat(card.get("agent") or getattr(a, "agent", None))
+    card_hash = _card_prep_hash(card)
+    if _has_local_prep(seat, card_type, card_hash):
+        return
+    _record_local_prep("submit_prompted", seat, card_hash)
+    _die(
+        f"Card not posted yet: this seat has not run `approvals guide {card_type}` or `approvals read` before submitting.\n\n"
+        f"{reader.PRIMITIVE_QUESTIONS}\n\n"
+        f"If any answer changes the card or shows an unapproved/unshipped upstream base, hold this card and move the "
+        f"missing base first. Otherwise run `approvals read <card>` or re-run `approvals submit` once you have answered "
+        f"Q1-Q4 in writing."
+    )
+
+
 _VISUAL_CHECK_TYPES = ("feature", "experiment", "player_message")
 _VOICE_CHECK_TYPES = ("player_message", "email", "reply")
 
@@ -146,8 +217,10 @@ def cmd_guide(a):
     the judgments earlier cards got wrong, then how to write that type."""
     if a.type not in cards.TYPES:
         _die(f"No card type {a.type!r}. The types: {', '.join(cards.TYPES)}")
+    seat = _prep_seat()
+    _record_local_prep("guide", seat, a.type)
     try:
-        store.record_prep_run("guide", a.type, _prep_seat())
+        store.record_prep_run("guide", a.type, seat)
     except Exception:
         pass
     try:
@@ -249,8 +322,10 @@ def cmd_read(a):
             raise SystemExit(2)
     for card in loaded:
         if card.get("type"):
+            seat = _prep_seat(card.get("agent"))
+            _record_local_prep("read", seat, card["type"])
             try:
-                store.record_prep_run("read", card["type"], _prep_seat(card.get("agent")),
+                store.record_prep_run("read", card["type"], seat,
                                       card_id=card.get("id") or card.get("continues"))
             except Exception:
                 pass
@@ -476,6 +551,7 @@ def cmd_submit(a):
             which = f"Card {i} of {len(loaded)} ({a.card[i - 1]}) refused; nothing was posted" if len(loaded) > 1 else "Card refused"
             _die(which + ":\n- " + "\n- ".join(errs))
         _check_cited_attribution(card)
+        _enforce_submit_prep_gate(card, a)
     for thread in threads:
         if thread:
             try:
