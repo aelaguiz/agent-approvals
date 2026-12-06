@@ -1068,8 +1068,20 @@ def call_line(rec, n):
 
 
 def take_back_row(rec, n):
-    return {"type": "actions", "block_id": f"ap|{rec['id']}|{n}|takeback", "elements": [
-        button("Take it back", f"{rec['id']}|{n}|takeback")]}
+    """Buttons on an auto-approved card: 1-tap Undo & pause POL-* when a policy is stamped, plus Take it back."""
+    elems = []
+    pol_id = (rec.get("decision") or {}).get("pol_id")
+    if pol_id:
+        elems.append(button(f"Undo & pause {pol_id}", f"{rec['id']}|{n}|pol_undo", "danger"))
+    elems.append(button("Take it back", f"{rec['id']}|{n}|takeback"))
+    return {"type": "actions", "block_id": f"ap|{rec['id']}|{n}|takeback", "elements": elems}
+
+
+def needs_human_train_row(rec, n):
+    """1-tap Train deputy button on a card the deputy left for the human approver (NEEDS_HUMAN, PL-1500 Step 3.1)."""
+    return {"type": "actions", "block_id": f"ap|{rec['id']}|{n}|pol_train", "elements": [
+        button("Train deputy", f"{rec['id']}|{n}|pol_train"),
+    ]}
 
 
 def waiting_on(rec):
@@ -1250,6 +1262,8 @@ def _card_blocks(rec, n, mode, compact=False, origin=True, deputy=True):
                 blocks.append(ctx(f"↩️ {name} hadn't answered by {due}, so it's back with you."))
     if mode == "final" and auto_approved(rec):
         blocks.append(take_back_row(rec, n))
+    elif (call_on(rec, n) or {}).get("call") == "his" and rec.get("status") in ("pending", "approved", "done"):
+        blocks.append(needs_human_train_row(rec, n))
     blocks.append(_footer(rec, n, mode))
     return blocks
 
@@ -1994,6 +2008,27 @@ def hand_back_view(rec, n):
         {"type": "input", "block_id": "words", "optional": True, "label": plain("One-line note (optional)"),
          "element": {"type": "plain_text_input", "action_id": "words", "max_length": HANDOFF_NOTE_MAX}},
     ], f"{rec['id']}|{n}|send_to_approver", label)
+
+
+def policy_undo_view(rec, n):
+    """1-tap Undo modal: captures the turning edge, demotes POL-* immediately, and generates a tightened POL-* proposal."""
+    pol_id = (rec.get("decision") or {}).get("pol_id") or "policy"
+    return _modal(f"Undo {pol_id}", [
+        ctx(esc(f"{rec['id']} · {rec['versions'][n - 1]['card']['title']}")),
+        {"type": "input", "block_id": "words", "label": plain(f"Why should {pol_id} NOT have auto-approved this?"),
+         "element": {"type": "plain_text_input", "action_id": "words", "multiline": True}},
+        ctx(f"Immediately demotes {pol_id} to demoted_paused, reverts {rec['id']} to pending, and drafts a deepened POL-* diff + golden-corpus replay."),
+    ], f"{rec['id']}|{n}|pol_undo", "Undo & pause")
+
+
+def policy_train_view(rec, n):
+    """1-tap Train deputy modal on a NEEDS_HUMAN card: drafts a deepened POL-* diff + golden-corpus replay proposal."""
+    return _modal("Train deputy", [
+        ctx(esc(f"{rec['id']} · {rec['versions'][n - 1]['card']['title']}")),
+        {"type": "input", "block_id": "words", "label": plain("Rule or turning edge the deputy should learn"),
+         "element": {"type": "plain_text_input", "action_id": "words", "multiline": True}},
+        ctx("Drafts an in-place POL-* diff + golden-corpus replay summary for an approval card (never auto-activates without your yes)."),
+    ], f"{rec['id']}|{n}|pol_train", "Draft proposal")
 
 
 def change_view(rec, n, j=None):

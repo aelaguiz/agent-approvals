@@ -26,7 +26,7 @@ from datetime import datetime, timedelta, timezone
 from slack_sdk.socket_mode import SocketModeClient
 from slack_sdk.socket_mode.response import SocketModeResponse
 
-from . import cards, config, core, digest, groups, router, slackapi, store, transcripts
+from . import cards, config, core, digest, groups, policy_training, router, slackapi, store, transcripts
 from . import reach as reach_of
 
 log = logging.getLogger("approvals")
@@ -195,7 +195,7 @@ class Listener:
         if user == target["approver"]:
             return None
         only = f"Only {target['approver_name']} can decide approvals."
-        if what in ("remove", "takeback", "mine", "sleep", "wake") or what.startswith("hand:"):
+        if what in ("remove", "takeback", "mine", "sleep", "wake", "pol_undo", "pol_train") or what.startswith("hand:"):
             return only
         send = cards.also_on(rec, n)
         if n != len(rec["versions"]) and send and send["user"] == user and (send.get("sent_at") or send.get("handed")):
@@ -244,7 +244,7 @@ class Listener:
         refused = self.answer_refusal(rec, n, what, user)
         if refused:
             return lambda: slackapi.ephemeral(user, refused, thread_ts, channel_id=channel_id)
-        if what in ("change", "edit", "items", "send_to_approver") or what.endswith(":change"):
+        if what in ("change", "edit", "items", "send_to_approver", "pol_undo", "pol_train") or what.endswith(":change"):
             return lambda: self.open_view(rid, n, what, trigger, user, thread_ts, channel_id, message_ts)
         r, follow_up = self.press(rec, n, what, user)
         if r != "ok":
@@ -385,14 +385,15 @@ class Listener:
             refused = self.answer_refusal(rec, n, what, user)
             if refused:
                 return slackapi.ephemeral(user, refused, thread_ts, channel_id=channel_id)
-            bad = core._check(rec, n)
-            j = int(what[1:].split(":")[0]) if what.startswith("p") else None
-            if not bad and j and cards.part_id(rec["versions"][-1]["card"]["parts"][j - 1], j) in (rec.get("answers") or {}):
-                bad = "already"
-            if not bad and not j and (rec.get("decision") or {}).get("version") == n:
-                bad = "already"
-            if bad:
-                return slackapi.ephemeral(user, self.REFUSED[bad], thread_ts, channel_id=channel_id)
+            if what not in ("pol_undo", "pol_train"):
+                bad = core._check(rec, n)
+                j = int(what[1:].split(":")[0]) if what.startswith("p") else None
+                if not bad and j and cards.part_id(rec["versions"][-1]["card"]["parts"][j - 1], j) in (rec.get("answers") or {}):
+                    bad = "already"
+                if not bad and not j and (rec.get("decision") or {}).get("version") == n:
+                    bad = "already"
+                if bad:
+                    return slackapi.ephemeral(user, self.REFUSED[bad], thread_ts, channel_id=channel_id)
         if what == "see":
             view = cards.see_view(rec, n)
         elif what.startswith("read:"):
@@ -405,6 +406,10 @@ class Listener:
             view = cards.items_view(rec, n)
         elif what == "send_to_approver":
             view = cards.hand_back_view(rec, n)
+        elif what == "pol_undo":
+            view = cards.policy_undo_view(rec, n)
+        elif what == "pol_train":
+            view = cards.policy_train_view(rec, n)
         else:
             view = cards.change_view(rec, n, int(what[1:].split(":")[0]) if what.startswith("p") else None)
         if what in ("edit", "items") and channel_id and (thread_ts or message_ts):
@@ -452,7 +457,7 @@ class Listener:
             ticked = self._ticked(view)
             if not ticked:
                 return {"response_action": "errors", "errors": {first: "Tick at least one, or press No on the card."}}, None
-        elif what == "edit":
+        elif what in ("edit", "pol_undo", "pol_train"):
             if not words.strip():
                 return {"response_action": "errors", "errors": {"words": "The words can't be empty."}}, None
         r, follow_up = self.submit(rec, n, what, words, user, "view:" + view.get("id", ""), ticked)
@@ -467,6 +472,23 @@ class Listener:
         if what == "send_to_approver":
             return self.press(rec, n, what, user, words=words)
         rid = rec["id"]
+        if what in ("pol_undo", "pol_train"):
+            approver_name = config.card_target(rec)["approver_name"]
+            stamped_pol = (rec.get("decision") or {}).get("pol_id")
+            stamped_ver = (rec.get("decision") or {}).get("pol_version")
+            def save_policy(rec):
+                if bad := self.answer_refusal(rec, n, what, user):
+                    return bad
+                if what == "pol_undo":
+                    return core.undo_auto_approval(rec, approver_name, words)
+                store.event(rec, "policy_training_requested", version=n, by=approver_name, reason=words)
+                return "ok"
+            r = store.update(rid, save_policy)
+            log.info("policy %s %s v%s -> %s", what, rid, n, r)
+            if r != "ok":
+                return r, None
+            kind = "undo" if what == "pol_undo" else "train"
+            return r, lambda: self.after_policy_training(rid, kind, words, stamped_pol, stamped_ver)
         if what == "items":
             apply = lambda rec: core.decide(rec, n, "approved", by=user, where="pop-up", items=ticked)
         elif what == "edit":
@@ -486,6 +508,32 @@ class Listener:
             return r, None
         name = core.answerer(rec, {"by": user, "version": n})
         return r, lambda: self.after_submission(rid, what, words, key, name, send)
+
+    def after_policy_training(self, rid, kind, words, pol_id=None, pol_version=None):
+        """Post closed-loop deepened POL-* diff + golden-corpus replay + AP-* proposal to the card's Slack thread."""
+        rec = store.load(rid)
+        proposal = policy_training.build_policy_diff_proposal(
+            rec, kind=kind, reason=words, pol_id=pol_id, pol_version=pol_version,
+        )
+        if kind == "undo":
+            try:
+                self.redraw(rec)
+            except Exception as e:
+                log.warning("redraw after pol_undo on %s failed: %s", rid, e)
+        if rec.get("thread_ts"):
+            try:
+                slackapi.reply(
+                    rec["thread_ts"],
+                    proposal["thread_text"],
+                    channel_id=config.card_target(rec)["channel"],
+                )
+            except Exception as e:
+                log.warning("policy training thread reply on %s failed: %s", rid, e)
+        try:
+            self.deliver_now(rid)
+        except Exception as e:
+            log.warning("deliver_now after policy %s on %s failed: %s", kind, rid, e)
+        return proposal
 
     def after_submission(self, rid, what, words, key, who, send):
         """Words from a pop-up, or a note on a yes or no from the pod dashboard, go in the thread too, so the thread

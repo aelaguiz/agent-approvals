@@ -477,4 +477,15 @@ def summary(d, since, records):
         more += left
     if more:
         body.append(cards.ctx(f"…and {more} more"))
+    # PL-1500 Step 3.1: 1-tap Undo buttons on the live morning digest for auto-approved cards with a stamped POL-*.
+    if live:
+        undo_elems = []
+        for r, c in sorted(yeses, key=lambda x: x[0]["id"]):
+            pol_id = (r.get("decision") or {}).get("pol_id")
+            if pol_id and not r.get("taken_back") and cards.auto_approved(r):
+                undo_elems.append(cards.button(f"Undo {r['id']} ({pol_id})", f"{r['id']}|{c['version']}|pol_undo", "danger"))
+                if len(undo_elems) >= 5:
+                    break
+        if undo_elems:
+            body.append({"type": "actions", "block_id": "deputy-undo", "elements": undo_elems})
     return top + body + [_switch(live)], headline.replace("*", "")
