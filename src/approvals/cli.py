@@ -143,35 +143,42 @@ def _record_local_prep(kind, seat, key):
         pass
 
 
-def _card_prep_hash(card):
-    return hashlib.sha256(json.dumps(card, sort_keys=True, default=str).encode("utf-8")).hexdigest()[:16]
+def _card_prep_keys(card):
+    """Per-card keys so a seat's read/prompt on Card A never silently waives Q1-Q4 on a different Card B."""
+    keys = [hashlib.sha256(json.dumps(card, sort_keys=True, default=str).encode("utf-8")).hexdigest()[:16]]
+    title = " ".join(str(card.get("title") or "").strip().lower().split())
+    if title:
+        keys.append("t:" + hashlib.sha256(title.encode("utf-8")).hexdigest()[:16])
+    return keys
 
 
-def _has_local_prep(seat, card_type, card_hash):
+def _has_local_prep(seat, card_keys):
     now = time.time()
     data = _read_local_prep()
     s = seat or ""
-    for entry_key in (f"guide:{s}:{card_type}", f"read:{s}:{card_type}", f"submit_prompted:{s}:{card_hash}"):
-        ts = data.get(entry_key)
-        if isinstance(ts, (int, float)) and now - ts <= _PREP_TTL_SECONDS:
-            return True
+    for key in card_keys:
+        for kind in ("read", "submit_prompted"):
+            ts = data.get(f"{kind}:{s}:{key}")
+            if isinstance(ts, (int, float)) and now - ts <= _PREP_TTL_SECONDS:
+                return True
     return False
 
 
 def _enforce_submit_prep_gate(card, a):
-    """Surface Q1-Q4 once at submit if this seat has not run approvals guide or approvals read (RUN-4898 / I-291).
-    Seats that already ran guide or read see nothing new; a card whose upstream base is approved & live
-    passes cleanly on re-submit after answering Q1-Q4."""
+    """Surface Q1-Q4 once per card at submit if this seat has not run approvals read on this card (RUN-4898 / I-291).
+    Scoped per card (hash + normalized title) rather than per card_type so a seat's earlier guide/read on a
+    different card of the same type cannot silently waive Q1-Q4 on a teammate's pre-built card.json."""
     if getattr(a, "test", False):
         return
     card_type = card.get("type") or ""
     seat = _prep_seat(card.get("agent") or getattr(a, "agent", None))
-    card_hash = _card_prep_hash(card)
-    if _has_local_prep(seat, card_type, card_hash):
+    card_keys = _card_prep_keys(card)
+    if _has_local_prep(seat, card_keys):
         return
-    _record_local_prep("submit_prompted", seat, card_hash)
+    for key in card_keys:
+        _record_local_prep("submit_prompted", seat, key)
     _die(
-        f"Card not posted yet: this seat has not run `approvals guide {card_type}` or `approvals read` before submitting.\n\n"
+        f"Card not posted yet: this seat has not run `approvals read` on this {card_type} card before submitting.\n\n"
         f"{reader.PRIMITIVE_QUESTIONS}\n\n"
         f"If any answer changes the card or shows an unapproved/unshipped upstream base, hold this card and move the "
         f"missing base first. Otherwise run `approvals read <card>` or re-run `approvals submit` once you have answered "
@@ -323,7 +330,8 @@ def cmd_read(a):
     for card in loaded:
         if card.get("type"):
             seat = _prep_seat(card.get("agent"))
-            _record_local_prep("read", seat, card["type"])
+            for key in _card_prep_keys(card):
+                _record_local_prep("read", seat, key)
             try:
                 store.record_prep_run("read", card["type"], seat,
                                       card_id=card.get("id") or card.get("continues"))
