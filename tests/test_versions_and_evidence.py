@@ -199,6 +199,14 @@ def test_a_card_without_a_why_is_refused_and_says_what_goes_in_it():
     assert any(e.startswith("why is required") and "what the business gets" in e for e in errs)
 
 
+def test_revision_shows_what_changed_before_why():
+    rec = make_rec(SAMPLES["money"])
+    rec["versions"].append({"n": 2, "card": dict(SAMPLES["money"], changes="The transfer is now $2,000.")})
+    for mode in ("open", "view"):
+        text = json.dumps(cards.card_blocks(rec, 2, mode))
+        assert max(text.index("The transfer is now $2,000."), text.index("Your yes covers")) < text.index("*Why:*")
+
+
 def test_a_row_can_be_named_by_its_id(slack):
     from kinds import KINDS
     from test_kinds import rec_for

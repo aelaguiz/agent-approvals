@@ -231,7 +231,8 @@ def write_page(folder, rec, n):
                     row[side] = {"ends": cell["ends"]}
             rows.append(row)
         page_entries.append({"who": entry["who"], shape: rows, **{s: entry.get(s, PATH_NAMES[s]) for s in SIDES}})
-    data = {"id": rec["id"], "version": n, "agent": rec["agent"], "title": card["title"], "why": card["why"],
+    data = {"id": rec["id"], "version": n, "agent": rec["agent"], "title": card["title"],
+            "approves": card.get("approves"), "why": card.get("why"),
             "link": rec.get("link"), "entries": page_entries, "images": list(names.values())}
     write_html(folder, data)
     return {"entries": data["entries"], "images": data["images"]}

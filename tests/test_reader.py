@@ -15,7 +15,7 @@ def test_card_drawing_keeps_the_words_and_table_whole():
     cell = "value " * 300
     card = {
         "type": "price", "title": "Choose a price", "why": "People can buy it.",
-        "answers": '"What about Mexico?"',
+        "answers": '"What about Mexico?"', "changes": "Include Mexico.",
         "stands": {"state": "still-shaping", "whole": "New pricing", "his_latest": '"What about Mexico?" today in chat with Pricing.'},
         "facts": [["Markets", ["US", "UK"]]],
         "quotes": [{"label": "Customer", "text": quote, "note": "Exact"}],
@@ -30,10 +30,22 @@ def test_card_drawing_keeps_the_words_and_table_whole():
     assert ('WHERE HE STANDS (the sender\'s claim): still-shaping; whole: New pricing; '
             'his latest: "What about Mexico?" today in chat with Pricing.') in text
     for part in ('ANSWERS: "What about Mexico?"', "Markets:   - US\n  - UK", f"SHOWN WORD FOR WORD (Customer):\n{quote}",
-                 f"TABLE: Today | Proposed\n  old | {cell}", "CHOICE BUTTON: Lower the price (the writer's pick)\n  (line above the buttons: to $59.99 in the US)",
+                 f"TABLE: Today | Proposed\n  old | {cell}", "CHOICE BUTTON: Lower the price (the writer's pick)\n  (what it does: to $59.99 in the US)",
                  "ROW 1: First (Test)", f"SHOWN WORD FOR WORD (Reply):\n{quote}",
                  "SECTION Details:\n  - Plain\n  - Who: Sam\n  - Ready · today", "A YES COVERS: Change the price"):
         assert part in text
+    for what in ("A YES COVERS: Change the price", "WHAT CHANGED IN THIS VERSION: Include Mexico.",
+                 "SHOWN WORD FOR WORD (Customer)", "TABLE: Today | Proposed", "OPTIONS:", "CHOICE BUTTON: Lower the price",
+                 "ROW 1: First (Test)", "SECTION Details"):
+        assert text.index(what) < text.index("WHY:")
+    assert text.index("WHY:") < text.index("Markets:")
+
+
+def test_card_drawing_puts_batch_items_before_why():
+    text = reader.card_text({"title": "Send two emails", "approves": "Send to these recipients",
+                             "items": ["Jo", ["Lee", "with the follow-up link"]], "why": "They asked for an update."})
+    assert text.index("A YES COVERS:") < text.index("ITEMS:") < text.index("  1. Jo")
+    assert text.index("  1. Jo") < text.index("  2. Lee · with the follow-up link") < text.index("WHY:")
 
 
 def test_card_drawing_labels_gallery_part_and_option_videos():

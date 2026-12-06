@@ -128,7 +128,8 @@
   <p id="part-of" class="group-label" hidden>Part of</p>
   <h1 id="title"></h1>
   <p id="meta" class="meta"></p>
-  <p id="why"></p>
+  <p id="approves" hidden><strong>Your yes covers:</strong> <span></span></p>
+  <p id="why" hidden><strong>Why:</strong> <span></span></p>
   <p id="slack" hidden><a>Answer on the card in Slack</a></p>
   <div id="group-index" hidden></div>
   <p class="keys">Click any screen to open it big. <kbd>←</kbd> <kbd>→</kbd> <span id="arrow-keys">move along the journey</span>. <kbd>↑</kbd> shows today alone, <kbd>↓</kbd> the change alone, <kbd>B</kbd> both side by side. <kbd>Esc</kbd> closes. On a phone, swipe.</p>
@@ -396,7 +397,6 @@
     const waiting = data.cards.filter(card => card.waiting);
     const answered = data.cards.filter(card => !card.waiting);
     document.getElementById('part-of').hidden = false;
-    document.getElementById('why').hidden = true;
     document.getElementById('meta').innerHTML = data.cards.length + ' cards · <b>' +
       waiting.length + ' waiting on you</b> · ' + answered.length + ' answered';
     document.getElementById('arrow-keys').textContent = 'step through every screen of every card';
@@ -452,7 +452,12 @@
     renderGroup(host);
   } else {
     document.getElementById('meta').textContent = data.id + ' · v' + data.version + ' · Asked by ' + data.agent;
-    document.getElementById('why').textContent = data.why;
+    for (const field of ['approves', 'why']) {
+      if (!data[field]) continue;
+      const line = document.getElementById(field);
+      line.querySelector('span').textContent = data[field];
+      line.hidden = false;
+    }
     if (data.link) {
       const slack = document.getElementById('slack');
       slack.querySelector('a').href = data.link;

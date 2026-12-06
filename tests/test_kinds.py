@@ -68,7 +68,39 @@ def test_every_kind_validates_and_renders_within_slacks_limits(kind):
     assert len(cards.see_view(rec, 1)["blocks"]) <= 100
     text = txt(cards.card_blocks(rec, 1, "open"))
     frame = f"Part of: {card['part_of']}" if card["part_of"] else "Stands alone"
-    assert frame in text and "Your yes covers" in text and "*Why:*" in text
+    assert frame in text
+    assert text.index("Your yes covers") < text.index("*Why:*")
+
+
+@pytest.mark.parametrize(("card", "proposal"), [
+    pytest.param(SAMPLES["money"], ["Your yes covers", "It doesn't cover"], id="standard"),
+    pytest.param(SAMPLES["reply"], ["Pause the video &amp; pick your play first &lt;really&gt;."], id="exact-reply"),
+    pytest.param(SAMPLES["price"], ["R$219.90", "MX$899"], id="price-table"),
+    pytest.param(KINDS["choice"], ["Build the hand-count panel", "Build the rail of past hands"], id="media-options"),
+    pytest.param(k(type="content", title="Pick a library layout", why="Readers need to find past lessons.",
+                   options=[{"name": "Add a search box"}, {"name": "Add a topic filter"}], pick="Add a search box",
+                   part_of=None, facts=[["Who", "Returning readers"]]),
+                 ["Add a search box", "Add a topic filter"], id="text-options-without-titles"),
+    pytest.param(KINDS["batch"], ["Creator One", "Instagram Reels", "Creator Eleven"], id="batch-items"),
+    pytest.param(KINDS["set"], ["take payers to what they came for", "Tickets stops selling Plus"], id="separate-rows"),
+])
+@pytest.mark.parametrize("mode", ["open", "view"])
+def test_proposal_precedes_why(card, proposal, mode):
+    # Render the existing wire format with neither a migration nor changes to the loaded JSON.
+    payload = txt(card)
+    rec = rec_for(json.loads(payload))
+    text = txt(cards.card_blocks(rec, 1, mode))
+    assert all(text.index(what) < text.index("*Why:*") for what in proposal)
+    assert txt(rec["versions"][0]["card"]) == payload
+
+
+def test_older_card_without_why_keeps_its_scope_and_buttons():
+    card = dict(SAMPLES["money"])
+    for field in ("why", "stands", "part_of"):
+        del card[field]
+    blocks = cards.card_blocks(rec_for(card), 1)
+    assert "Your yes covers" in txt(blocks) and "*Why:*" not in txt(blocks)
+    assert values(blocks) == ["AP-0001|1|approve", "AP-0001|1|decline"]
 
 
 def test_several_pictures_are_a_carousel_and_one_is_full_width():

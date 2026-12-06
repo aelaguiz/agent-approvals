@@ -174,6 +174,8 @@ def test_map_and_page_keep_the_screens_in_order(entry, screens, tmp_path, monkey
     html = (folder / "index.html").read_text()
     payload = page_data(folder)
     assert (payload["id"], payload["version"], payload["agent"], payload["link"]) == ("AP-0001", 1, "Tester", rec["link"])
+    assert (payload["approves"], payload["why"]) == (card["approves"], card["why"])
+    assert html.index('id="approves"') < html.index('id="why"') < html.index('id="journeys"')
     names = ["journey-0-0-today.jpg", "journey-0-1-after.jpg", "journey-0-2-after.jpg", "journey-1-0-after.jpg"]
     assert payload["images"] == names
     assert all(html.count(name) == 1 for name in names)

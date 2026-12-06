@@ -169,7 +169,7 @@ def option_button(o):
 
 
 def option_lines(options, pick):
-    """The options' titles, drawn right above their buttons: what each one means when its button can't say it all."""
+    """Name each choice and what it means when its button can't say it all."""
     return md("\n".join(f"• *{esc(o['name'])}*" + (" · our pick" if o["name"] == pick else "")
                         + (f": {esc(o['title'])}" if o.get("title") else "") for o in options))
 
@@ -416,7 +416,7 @@ def validate(card, revision=False, previous=None, card_id=None):
     if len(str(card.get("title", ""))) > LABEL_MAX:
         errs.append(f"title is the card's headline, which Slack cuts at {LABEL_MAX} characters: say the action, and put the rest in facts")
     if not _text(card.get("why"), WHY_MAX):
-        errs.append(f"why is required, under {WHY_MAX} characters: one or two sentences, first on the card, saying what the "
+        errs.append(f"why is required, under {WHY_MAX} characters: one or two sentences below the proposal, saying what the "
                     "business gets and why now, in the approver's words. For a test, say what its result decides. If you "
                     "can't write it, or don't believe it, the card isn't ready to send")
     if "part_of" not in card or not (card["part_of"] is None or _text(card["part_of"], 120)):
@@ -1199,25 +1199,25 @@ def _card_blocks(rec, n, mode, compact=False, origin=True, deputy=True):
         mode = "open"
     if origin:
         blocks += origin_blocks(rec, include_quote=mode != "final" and origin != "link")
-    if card.get("why"):
-        blocks.append(md(f"*Why:* {esc(card['why'])}"))
     if n > 1 and card.get("changes"):
         blocks += _version_note(rec, n, card, mode)
+    blocks += _proposal(rec, n, mode)
+    proposal_end = len(blocks)
+    if card.get("why"):
+        blocks.append(md(f"*Why:* {esc(card['why'])}"))
     open_ = mode == "open"
     waits = waiting_on(rec)
     if waits and mode != "view":
         blocks.append(md(status_line(waits)))
     blocks += _body(rec, n, mode, compact)
-    if card.get("parts"):
-        blocks += _rows(rec, n, mode)
     if mode == "final":
         blocks += _timeline_blocks(rec, card)
-    elif mode == "open" and status_lines(rec):
-        blocks.append(ctx("\n".join(status_lines(rec))))
-    if mode != "final":
-        if blocks[-1].get("type") != "divider":   # rows end on their own divider
+    else:
+        status = status_lines(rec) if open_ else []
+        if status:
+            blocks.append(ctx("\n".join(status)))
+        if (status or not card.get("parts")) and blocks[-1]["type"] != "divider":
             blocks.append({"type": "divider"})
-        blocks.append(md(f"*Your yes covers:* {esc(card['approves'])}\n*It doesn't cover:* {esc(card['does_not_approve'])}"))
     links = [button(label, url=url, action_id=f"link{i}") for i, (label, url) in enumerate(card.get("links") or [])] if mode != "final" else []
     if mode != "view" and (group := group_button(rec, n)):
         links.append(group)
@@ -1228,7 +1228,13 @@ def _card_blocks(rec, n, mode, compact=False, origin=True, deputy=True):
         if deputy and len(row) < ACTIONS_MAX and (menu := hand_menu(rec, n)):
             row.append(menu)
         if row:
-            blocks.append({"type": "actions", "block_id": f"ap|{rec['id']}|{n}", "elements": row})
+            actions = {"type": "actions", "block_id": f"ap|{rec['id']}|{n}", "elements": row}
+            opts = card.get("options")
+            if opts and not any(o.get("image") or o.get("video") or o.get("title") for o in opts):
+                # The buttons are the proposal when the options are just names.
+                blocks.insert(proposal_end, actions)
+            else:
+                blocks.append(actions)
         line = call_line(rec, n) if deputy else None
         if line:
             blocks.append(line)
@@ -1514,28 +1520,25 @@ def _version_note(rec, n, card, mode):
     return out
 
 
-def _body(rec, n, mode, compact=False):
-    v = rec["versions"][n - 1]
-    card = v["card"]
+def _proposal(rec, n, mode):
+    card = rec["versions"][n - 1]["card"]
     blocks = []
+    if mode != "final":   # A closed set keeps its rows and their answers.
+        scope = [f"*{label}:* {esc(card[key])}" for label, key in (
+            ("Your yes covers", "approves"), ("It doesn't cover", "does_not_approve")) if card.get(key)]
+        if scope:
+            blocks.append(md("\n".join(scope)))
+    if audit := card.get("meta_audit"):
+        blocks.append(md(f"*{META_ACTIONS[audit['action']]} · {esc(audit['money_badge'])}*\n{esc(audit['scope_crumb'])}"))
     head = ([f"👤 *From {esc(card['from'])}*"] if card.get("from") else []) + (
         [f"*To:* {esc(recipients_line(card))}"] if card.get("recipients") else [])
     if head:
         blocks.append(md("\n".join(head)))
-    if card.get("meta_audit"):
-        blocks += _meta_audit_blocks(rec, n, compact)
     for q in card.get("quotes") or []:
         if not q.get("button"):
             blocks.append(quote_block(q))
-    if v.get("image_file_id"):
-        label = "The video's first frame: play it below" if card.get("video") else (card.get("image_alt") or card["title"])
-        blocks.append(dict(picture(v["image_file_id"], card.get("image_alt") or card["title"]), title=plain(label, 1900)))
-    if v.get("video_url"):
-        blocks.append(md(f"▶️ *<{v['video_url']}|Play the video>*" + (f" · {esc(card['video_note'])}" if card.get("video_note") else "")))
-    blocks += _journey(rec, n)
-    blocks += _gallery(rec, n, stacked=mode == "view")
-    if card.get("options") and any(o.get("image") or o.get("video") for o in card["options"]):
-        blocks += _option_cards(rec, n, mode)
+    if card.get("table"):
+        blocks.append(table_block(card["table"]))
     for s in card.get("sections") or []:
         lines = [f"*{esc(s['title'])}*"]
         for line in s["lines"]:
@@ -1546,18 +1549,34 @@ def _body(rec, n, mode, compact=False):
             else:
                 lines.append(f"*{esc(line[0])}:* {esc(line[1])}")
         blocks.append(md("\n".join(lines)))
+    if opts := card.get("options"):
+        if any(o.get("image") or o.get("video") for o in opts):
+            blocks += _option_cards(rec, n, mode)
+        elif mode != "open" or any(o.get("title") for o in opts):
+            blocks.append(option_lines(opts, card.get("pick")))
+    if card.get("items"):
+        blocks += _items(card, rec.get("decision") if mode == "final" else None)
+    if card.get("parts"):
+        blocks += _rows(rec, n, mode)
+    return blocks
+
+
+def _body(rec, n, mode, compact=False):
+    v = rec["versions"][n - 1]
+    card = v["card"]
+    blocks = _meta_audit_blocks(rec, n, compact) if card.get("meta_audit") else []
+    if v.get("image_file_id"):
+        label = "The video's first frame: play it below" if card.get("video") else (card.get("image_alt") or card["title"])
+        blocks.append(dict(picture(v["image_file_id"], card.get("image_alt") or card["title"]), title=plain(label, 1900)))
+    if v.get("video_url"):
+        blocks.append(md(f"▶️ *<{v['video_url']}|Play the video>*" + (f" · {esc(card['video_note'])}" if card.get("video_note") else "")))
+    blocks += _journey(rec, n)
+    blocks += _gallery(rec, n, stacked=mode == "view")
     blocks.append({"type": "divider"})
     if compact:
         blocks.append(md("\n".join(f"*{esc(k)}:* {esc(val)}" for k, val in card["facts"])))
     else:
         blocks += [md(f"*{esc(k)}*\n{bullets(esc(val))}") for k, val in card["facts"]]
-    if card.get("table"):
-        blocks.append(table_block(card["table"]))
-    if card.get("items"):
-        blocks += _items(card, rec.get("decision") if mode == "final" else None)
-    opts = card.get("options")
-    if opts and not any(o.get("image") or o.get("video") for o in opts) and (mode == "view" or any(o.get("title") for o in opts)):
-        blocks.append(option_lines(opts, card.get("pick")))
     return blocks
 
 
@@ -1565,7 +1584,6 @@ def _meta_audit_blocks(rec, n, compact):
     version = rec["versions"][n - 1]
     audit = version["card"]["meta_audit"]
     blocks = [
-        md(f"*{META_ACTIONS[audit['action']]} · {esc(audit['money_badge'])}*\n{esc(audit['scope_crumb'])}"),
         md(f"*Thesis:* {esc(audit['thesis'])}\n*Rule:* {esc(audit['rule'])}"),
         {"type": "section", "fields": [
             plain(f"{tile['k']}\n{tile['v']}\n{tile['sub']}\n{tile['why']}"
@@ -1738,7 +1756,7 @@ def _rows(rec, n, mode):
             sec["accessory"] = picture(files[f"part:{j}"], p["title"])
         out.append(sec)
         out += [quote_block(q) for q in p.get("quotes") or []]   # the row's own words, right above its buttons
-        if any(o.get("title") for o in p.get("options") or []):
+        if p.get("options") and (mode == "view" or any(o.get("title") for o in p["options"])):
             out.append(option_lines(p["options"], p.get("pick")))
         under = ([answer_line(a, deadline, teammate(rec, a))] if a else []) + status_lines(rec, pid)
         if under:

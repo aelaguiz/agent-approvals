@@ -26,7 +26,6 @@ def _media_note(item):
 
 def _meta_audit_lines(audit):
     out = [
-        f"META ACTION: {audit.get('action')} · {audit.get('money_badge')}\n  {audit.get('scope_crumb')}",
         f"THESIS: {audit.get('thesis')}",
         f"RULE: {audit.get('rule')}",
         "AUDIT TILES:",
@@ -59,32 +58,18 @@ def card_text(c):
     if c.get("continues"): L.append(f"CONTINUES: {c['continues']}")
     L.append(cards.stands_line(c.get("stands")))
     if c.get("thread"): L.append("(opens with his own Slack message that it answers)")
-    if c.get("why"): L.append(f"WHY: {c['why']}")
-    if c.get("answers"): L.append(f"ANSWERS: {c['answers']}")
     if c.get("changes"): L.append(f"WHAT CHANGED IN THIS VERSION: {c['changes']}")
-    if isinstance(c.get("meta_audit"), dict):
-        L.extend(_meta_audit_lines(c["meta_audit"]))
-    for f in c.get("facts") or []:
-        if isinstance(f, (list, tuple)) and len(f) >= 2: L.append(f"{f[0]}: {lines(f[1])}")
-        else: L.append(str(f))
+    L.append(f"A YES COVERS: {lines(c.get('approves'))}")
+    L.append(f"A YES DOES NOT COVER: {lines(c.get('does_not_approve'))}")
+    audit = c.get("meta_audit")
+    if isinstance(audit, dict):
+        L.append(f"META ACTION: {audit.get('action')} · {audit.get('money_badge')}\n  {audit.get('scope_crumb')}")
     for q in c.get("quotes") or []:
         L.append(f"SHOWN WORD FOR WORD ({q.get('label') or q.get('who') or ''}):\n{q.get('text')}" + (f"\n  (note: {q['note']})" if q.get("note") else ""))
     t = c.get("table")
     if t:
         L.append("TABLE: " + " | ".join(str(x) for x in t.get("columns", [])))
         for r in t.get("rows", []): L.append("  " + " | ".join(str(x) for x in r))
-    for o in c.get("options") or []:
-        L.append(f"CHOICE BUTTON: {o.get('name')}" + (" (the writer's pick)" if o.get("name") == c.get("pick") else "")
-                 + _media_note(o)
-                 + (f"\n  (line above the buttons: {o['title']})" if o.get("title") else ""))
-    for j, p in enumerate(c.get("parts") or [], 1):
-        L.append(f"ROW {j}: {p.get('title')}" + (f" ({p['note']})" if p.get("note") else "") + _media_note(p))
-        for q in p.get("quotes") or []:
-            L.append(f"    SHOWN WORD FOR WORD ({q.get('label') or q.get('who') or ''}):\n{q.get('text')}" + (f"\n      (note: {q['note']})" if q.get("note") else ""))
-        for f in p.get("facts") or []: L.append(f"    {f[0]}: {lines(f[1], '      ')}" if isinstance(f, (list, tuple)) and len(f) >= 2 else "    " + str(f))
-        for o in p.get("options") or []:
-            L.append(f"    CHOICE BUTTON: {o.get('name')}" + (" (the writer's pick)" if o.get("name") == p.get("pick") else "")
-                     + (f" ({o['title']})" if o.get("title") else ""))
     for s in c.get("sections") or []:
         section_lines = []
         for line in s.get("lines") or []:
@@ -95,6 +80,31 @@ def card_text(c):
             else:
                 section_lines.append(line)
         L.append(f"SECTION {s.get('title')}:\n" + lines(section_lines))
+    if options := c.get("options"):
+        L.append("OPTIONS:")
+        for o in options:
+            L.append(f"CHOICE BUTTON: {o.get('name')}" + (" (the writer's pick)" if o.get("name") == c.get("pick") else "")
+                     + _media_note(o)
+                     + (f"\n  (what it does: {o['title']})" if o.get("title") else ""))
+    if items := c.get("items"):
+        L.append("ITEMS:")
+        for i, item in enumerate(items, 1):
+            L.append(f"  {i}. {cards.item_name(item)}" + (f" · {item[1]}" if not isinstance(item, str) else ""))
+    for j, p in enumerate(c.get("parts") or [], 1):
+        L.append(f"ROW {j}: {p.get('title')}" + (f" ({p['note']})" if p.get("note") else "") + _media_note(p))
+        for q in p.get("quotes") or []:
+            L.append(f"    SHOWN WORD FOR WORD ({q.get('label') or q.get('who') or ''}):\n{q.get('text')}" + (f"\n      (note: {q['note']})" if q.get("note") else ""))
+        for f in p.get("facts") or []: L.append(f"    {f[0]}: {lines(f[1], '      ')}" if isinstance(f, (list, tuple)) and len(f) >= 2 else "    " + str(f))
+        for o in p.get("options") or []:
+            L.append(f"    CHOICE BUTTON: {o.get('name')}" + (" (the writer's pick)" if o.get("name") == p.get("pick") else "")
+                     + (f" ({o['title']})" if o.get("title") else ""))
+    if c.get("why"): L.append(f"WHY: {c['why']}")
+    if c.get("answers"): L.append(f"ANSWERS: {c['answers']}")
+    if isinstance(audit, dict):
+        L.extend(_meta_audit_lines(audit))
+    for f in c.get("facts") or []:
+        if isinstance(f, (list, tuple)) and len(f) >= 2: L.append(f"{f[0]}: {lines(f[1])}")
+        else: L.append(str(f))
     for entry in journey.entries(c):
         L.append(f"JOURNEY ({entry['who']})")
         for i, row in enumerate(entry.get("steps") or entry["places"], 1):
@@ -123,8 +133,6 @@ def card_text(c):
     if c.get("image"): L.append("PICTURE (one image)")
     if c.get("video"): L.append("VIDEO (plays on the card)")
     if c.get("if_no_answer"): L.append(f"IF NO ANSWER: {c['if_no_answer']}")
-    L.append(f"A YES COVERS: {lines(c.get('approves'))}")
-    L.append(f"A YES DOES NOT COVER: {lines(c.get('does_not_approve'))}")
     for k in ("yes_label", "no_label"):
         if c.get(k): L.append(f"BUTTON: {c[k]}")
     return "\n".join(L)
