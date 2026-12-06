@@ -533,10 +533,69 @@ def _post_evidence(rec, evidence):
             slackapi.note(rec["thread_ts"], item, **config.channel_args(rec))
 
 
+def _query_human_routing(query: str) -> dict | None:
+    """Best-effort live `pd route` lookup for approval-card target surfacing (I-1360 / PL-1498)."""
+    q = (query or "").strip()
+    if not q or not shutil.which("pd"):
+        return None
+    try:
+        proc = subprocess.run(
+            ["pd", "route", q[:300], "--lane", "approvals", "--json"],
+            capture_output=True,
+            text=True,
+            timeout=3,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if proc.returncode != 0 or not proc.stdout.strip():
+        return None
+    try:
+        data = json.loads(proc.stdout)
+    except ValueError:
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _check_human_routing(card: dict, a, target: dict) -> None:
+    """Soft-warn when live `pd route` suggests a different approver than the card target (honoring MC-100)."""
+    parts = [str(card.get(k) or "").strip() for k in ("about", "title", "why")]
+    query = " ".join(p for p in parts if p)
+    if not query:
+        return
+    data = _query_human_routing(query)
+    if not data or data.get("used_fallback"):
+        return
+    matches = data.get("matches") or []
+    if not matches:
+        return
+    top = matches[0]
+    primary_name = (top.get("primary_name") or "").strip()
+    target_name = (target.get("approver_name") or "").strip()
+    if not primary_name or not target_name or primary_name.lower() == target_name.lower():
+        return
+    rule_id = top.get("id") or "HR-?"
+    rule_title = top.get("title") or ""
+    override = (getattr(a, "override_reason", None) or "").strip()
+    if override:
+        print(
+            f"Routing override noted ({rule_id} suggests {primary_name}, targeting {target_name}): {override}",
+            file=sys.stderr,
+        )
+        return
+    print(
+        f"Routing notice: live `pd route` matched {rule_id} ({rule_title}) -> {primary_name}, "
+        f"but this card targets {target_name}. Pass --override-reason \"<1-line reason>\" when intentionally "
+        f"overriding (e.g., Amir explicitly named {target_name}, MC-100).",
+        file=sys.stderr,
+    )
+
+
 def cmd_submit(a):
     """One card, or several as a set: each its own decision, posted one after another, each showing "1 of 3"."""
     try:
-        channel = config.target(getattr(a, "to", None))["channel"]
+        target = config.target(getattr(a, "to", None))
+        channel = target["channel"]
     except config.ConfigError as e:
         _die(str(e))
     if len(a.card) > 1 and "-" in a.card:
@@ -560,6 +619,7 @@ def cmd_submit(a):
             _die(which + ":\n- " + "\n- ".join(errs))
         _check_cited_attribution(card)
         _enforce_submit_prep_gate(card, a)
+        _check_human_routing(card, a, target)
     for thread in threads:
         if thread:
             try:
@@ -1725,6 +1785,7 @@ def main(argv=None):
     s.add_argument("--agent", help="your agent name, as the approver knows it (e.g. Monetization)")
     s.add_argument("--allow-parallel", metavar="WHY", help="why a separate open card for the same thing needs its own decision")
     s.add_argument("--idempotency-key", help="explicit idempotency key preventing duplicate cards across retries (TL-412)")
+    s.add_argument("--override-reason", metavar="WHY", help="1-line reason when intentionally routing a card to a different approver than pd route suggests (MC-100)")
     s.add_argument("--test", action="store_true", help=argparse.SUPPRESS)
     s.add_argument("--deadline-minutes", type=int, help=argparse.SUPPRESS)
     s.set_defaults(fn=cmd_submit)
