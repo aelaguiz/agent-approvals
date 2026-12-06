@@ -660,6 +660,8 @@ def record_answer(rec, verdict, words, where, part=None, choice=None):
     n = len(rec["versions"])
     by = who(rec)
     where_l = (where or "").strip().lower()
+    if where_l == "deputy" or "auto-approv" in where_l:
+        return "deputy auto-approvals must go through `approvals call --approve --pol POL-...`, never `approvals record`"
     if where_l == "slack thread" or "dashboard" in where_l:
         reply = next((e for e in reversed(rec.get("events", [])) if e["kind"] in ("feedback", "answer", "comment")), {})
         if reply.get("version") == n and cards.teammate(rec, reply):
@@ -1031,11 +1033,21 @@ def end_sleep(rec):
     rec.pop("sleep", None)
 
 
-def call(rec, what, why, by, live, also=None, urgent=False):
-    """The deputy's call on the newest version: "approve" (for the approver) or "his" (left for him). Recorded
-    either way; an approve approves the card for him only when auto-approval is on (live). Returns 'ok', or why
-    nothing was recorded."""
+POL_ID_RE = re.compile(r"^POL-\d+$")
+
+
+def call(rec, what, why, by, live, also=None, urgent=False, *, pol_id=None, pol_version=None, idempotency_key=None):
+    """The deputy's 3-state call on the newest version:
+    - "approve": auto-approve for the approver (live requires verified active_auto POL-* when pol_id is passed)
+    - "bounce": BOUNCED_TO_MAKER — return unready card straight to maker without touching the approver's screen
+    - "his": NEEDS_HUMAN — leave for the human approver (optionally with --also).
+    Returns 'ok', or why nothing was recorded."""
+    if idempotency_key:
+        if any(c.get("idempotency_key") == idempotency_key for c in rec.get("calls") or ()):
+            return "ok"
     n = len(rec["versions"])
+    if what not in ("approve", "his", "bounce"):
+        return f"unknown deputy call {what!r}; use approve, bounce, or his"
     if urgent and (also is None or what != "his"):
         return "--urgent requires --his and --also <name>"
     if also is not None:
@@ -1048,6 +1060,17 @@ def call(rec, what, why, by, live, also=None, urgent=False):
             return f"--also takes a team name with --his on a card for {config.settings()['approver_name']}. Configured names: {names}"
     if rec.get("target") is not None:
         return "this card is for a different approver"
+    if pol_id is not None:
+        pol_id = str(pol_id).strip()
+        if not POL_ID_RE.match(pol_id):
+            return f"invalid policy id {pol_id!r}; expected POL-<number>"
+        if pol_version is not None:
+            try:
+                pol_version = int(pol_version)
+                if pol_version < 1:
+                    raise ValueError
+            except (TypeError, ValueError):
+                return f"invalid policy version {pol_version!r}; expected a positive integer"
     bad = _not_callable(rec, n)
     if bad:
         return bad
@@ -1056,7 +1079,7 @@ def call(rec, what, why, by, live, also=None, urgent=False):
     # nothing, so the card would otherwise wait on the approver for a call that was only ever shown. The new call
     # stands as the call on that version; the dry-run one stays in the events. A call that also sends the card
     # already took effect in either mode, so it stands.
-    if prior and (prior["live"] or not live or prior.get("also") is not None):
+    if prior and (prior["live"] or not live or prior.get("also") is not None or prior.get("call") == "bounce"):
         return f"v{n} already has your call"
     c = card(rec)
     open_rows = cards.open_rows(rec)
@@ -1068,12 +1091,36 @@ def call(rec, what, why, by, live, also=None, urgent=False):
         if (c.get("options") and not c.get("pick")) or any(p.get("options") and not p.get("pick") for _, p in open_rows):
             return "it asks for a pick and names none, so there is nothing for an approval to take"
         choice = c.get("pick") if c.get("options") else None
+        if live and pol_id is not None:
+            try:
+                store.verify_policy(pol_id, pol_version, card_id=rec.get("id"), deputy_member=by)
+            except (store.Refused, store.StoreError) as err:
+                return str(err)
     now = store.now()
     extra = {"also": also} if also is not None else {}
     if urgent:
         extra["urgent"] = True
+    if pol_id is not None:
+        extra["pol_id"] = pol_id
+    if pol_version is not None:
+        extra["pol_version"] = pol_version
+    if idempotency_key:
+        extra["idempotency_key"] = idempotency_key
     rec.setdefault("calls", []).append({"version": n, "call": what, "why": why, "by": by, "at": store.iso(now), "live": live, **extra})
     store.event(rec, "call", version=n, call=what, why=why, by=by, live=live, **extra)
+    if what == "bounce":
+        end_sleep(rec)
+        rec["status"] = "bounced"
+        rec["open_question"] = None
+        rec["card_dirty"] = True
+        store.event(rec, "bounced", version=n, by=by, why=why)
+        enqueue(
+            rec,
+            "bounced",
+            f'{head(rec)} Bounced back by {by} (deputy, never sent to {who(rec)}): "{why}" '
+            f'Fix the missing items and resubmit with `approvals revise {rec["id"]} <card.json>`.',
+        )
+        return "ok"
     if also is not None:
         person = team[also]
         after = send_after(now, person.get("quiet"), person.get("days", WEEKDAYS), person.get("zone"))
@@ -1092,11 +1139,46 @@ def call(rec, what, why, by, live, also=None, urgent=False):
             rec["calls"].pop()
             rec["events"].pop()
             return f"it could not be approved ({r})"
-        rec["decision"] = {"verdict": "approved", "version": n, "by": by, "where": "deputy", "why": why, "words": None,
-                           "at": store.iso()}
+        rec["decision"] = {
+            "verdict": "approved", "version": n, "by": by, "where": "deputy", "approved_by_role": "deputy",
+            "why": why, "words": None, "at": store.iso(),
+            **({"pol_id": pol_id} if pol_id is not None else {}),
+            **({"pol_version": pol_version} if pol_version is not None else {}),
+        }
         if choice is not None:
             rec["decision"]["choice"] = choice
         enqueue(rec, "decision", msg_auto(rec, by, why), react_ts=card_ts(rec))
+    return "ok"
+
+
+def undo_auto_approval(rec, by, reason):
+    """Synchronous 1-strike founder Undo on a deputy auto-approved card (RQ-1721 A4):
+    demotes the stamped POL-* to demoted_paused BEFORE mutating the card, then reverts status to pending
+    and notifies the maker to pause."""
+    d = rec.get("decision") or {}
+    if d.get("where") != "deputy" or d.get("verdict") != "approved":
+        return "this card does not have an active deputy auto-approval to undo"
+    reason = (reason or "").strip()
+    if not reason:
+        return "say why this auto-approval is being undone"
+    pol_id = d.get("pol_id")
+    pol_version = d.get("pol_version")
+    if pol_id:
+        store.demote_policy(pol_id, rec["id"], reason, pol_version=pol_version, by=by)
+    now = store.iso()
+    undone = {**d, "undone_at": now, "undone_by": by, "undo_reason": reason}
+    rec.setdefault("undone_decisions", []).append(undone)
+    rec["decision"] = None
+    rec["status"] = "pending"
+    rec["card_dirty"] = True
+    store.event(rec, "auto_approval_undone", version=d.get("version"), by=by, pol_id=pol_id,
+                pol_version=pol_version, reason=reason)
+    pol_note = f" Policy {pol_id} has been immediately demoted to demoted_paused." if pol_id else ""
+    enqueue(
+        rec,
+        "feedback",
+        f'{head(rec)} Auto-approval UNDONE by {by}: "{reason}".{pol_note} Pause and wait for {who(rec)}\'s explicit decision.',
+    )
     return "ok"
 
 
@@ -1420,6 +1502,27 @@ def successor(rec, records):
                     and c.get("session_id") and c["session_id"] not in known and c.get("machine")
                     and families.get(c["session_id"]) == families.get(old["session_id"])
                     and (c.get("updated") or "") > max(old.get("updated") or "", (best or {}).get("updated") or "")):
+                best = c
+    return best
+
+
+def pod_lead_fallback(rec, records):
+    """ST-12379: When a pod specialist/ephemeral seat's session is stopped and has no successor,
+    route open card answers to the newest live lead session of the same pod."""
+    old = rec.get("reach") or {}
+    seat = old.get("seat") or pods.of(old)
+    if not seat or not seat.get("pod") or seat.get("copy") == "lead":
+        return None
+    pod = seat["pod"]
+    best = None
+    for r in records:
+        seen = [r.get("reach") or {}] + [e["seen"] for e in r.get("events") or []
+                                         if e["kind"] == "used_by_other_session" and e.get("seen")]
+        for c in seen:
+            c_seat = c.get("seat") or pods.of(c)
+            if (c_seat and c_seat.get("pod") == pod and c_seat.get("copy") == "lead"
+                    and c.get("session_id") and c.get("machine")
+                    and (c.get("updated") or "") > ((best or {}).get("updated") or "")):
                 best = c
     return best
 

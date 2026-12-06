@@ -26,7 +26,7 @@ from urllib.parse import quote, urlsplit
 from . import config
 
 STATUSES = {"pending", "question", "revising", "approved", "declined", "expired", "done"}
-OPEN = {"pending", "question", "revising", "expired", "approved"}  # threads still watched for replies
+OPEN = {"pending", "pending_deputy", "bounced", "question", "revising", "expired", "approved"}  # threads still watched for replies
 IN_PROGRESS = {"pending", "question", "revising", "handed", "snoozed", "sleeping"}
 RECENT_CLOSURE = timedelta(days=14)
 RECORD_TARGET = re.compile(r"[A-Z]+-[0-9]+")
@@ -897,6 +897,53 @@ class Record:
             raise StoreError(f"the record refused POST /api/cards/alarm: {code} {body}")
         return body
 
+    def _policy_call(self, path, payload):
+        """POST to /api/agent/policies/* carrying X-Agent-Token (POD_DASHBOARD_AGENT_TOKEN) and X-Hub-Token."""
+        headers = {
+            "X-Hub-Token": self.token,
+            "X-Agent-Token": os.environ.get("POD_DASHBOARD_AGENT_TOKEN") or self.token,
+            "Content-Type": "application/json",
+            "User-Agent": "agent-approvals/1.0",
+        }
+        req = urllib.request.Request(f"{self.url}{path}", data=json.dumps(payload).encode(), headers=headers, method="POST")
+        try:
+            with urllib.request.urlopen(req, timeout=HUB_TIMEOUT) as r:
+                raw = r.read()
+                return r.status, json.loads(raw) if raw else {}
+        except urllib.error.HTTPError as e:
+            raw = e.read()
+            try:
+                body = json.loads(raw) if raw else {}
+            except ValueError:
+                body = {"error": raw.decode("utf-8", "replace")}
+            return e.code, body
+        except (urllib.error.URLError, OSError) as e:
+            raise StoreError(f"the record ({self.url}) didn't answer {path}: {e}")
+
+    def verify_policy(self, pol_id, pol_version=None, *, card_id=None, deputy_member=None):
+        """Verify live in the record via POST /api/agent/policies/verify-auto (RQ-1721 A3 + 10% audit probe)."""
+        payload = {"card_id": card_id, "pol_id": pol_id, "pol_version": pol_version, "deputy_member": deputy_member}
+        code, body = self._policy_call("/api/agent/policies/verify-auto", {k: v for k, v in payload.items() if v is not None})
+        if code in (403, 409):
+            raise Refused((body or {}).get("error") or (body or {}).get("reason") or f"Policy {pol_id} refused ({code}).")
+        if code != 200:
+            raise StoreError((body or {}).get("error") or f"Policy {pol_id} verification failed ({code}).")
+        if not (body or {}).get("allowed"):
+            raise Refused((body or {}).get("reason") or f"Policy {pol_id} not allowed for auto-approval (audit probe).")
+        return body
+
+    def demote_policy(self, pol_id, card_id, reason, *, pol_version=None, by=None, turning_edge=None):
+        """Synchronously demote pol_id to demoted_paused via POST /api/agent/policies/undo (RQ-1721 A4)."""
+        payload = {"card_id": card_id, "reason": reason}
+        if by:
+            payload["by_member"] = by
+        if turning_edge:
+            payload["turning_edge"] = turning_edge
+        code, body = self._policy_call("/api/agent/policies/undo", payload)
+        if code != 200:
+            raise StoreError((body or {}).get("error") or f"Synchronous demotion of {pol_id} failed ({code}).")
+        return body
+
     def put_file(self, name, data, length=None):
         """Keep one picture or video, named by its sha256 and extension; True when the record has it."""
         if length is None:
@@ -922,3 +969,19 @@ class _RecordAsHub:
 
     def put(self, rec, rev, media=None):
         return record().put(rec, rev, media) is not None
+
+
+def verify_policy(pol_id, pol_version=None, *, card_id=None, deputy_member=None):
+    """Module-level policy gate delegating to the live Record when configured."""
+    rec = record()
+    if rec is None:
+        return None
+    return rec.verify_policy(pol_id, pol_version, card_id=card_id, deputy_member=deputy_member)
+
+
+def demote_policy(pol_id, card_id, reason, *, pol_version=None, by=None, turning_edge=None):
+    """Module-level synchronous 1-strike Undo demotion delegating to the live Record."""
+    rec = record()
+    if rec is None:
+        return None
+    return rec.demote_policy(pol_id, card_id, reason, pol_version=pol_version, by=by, turning_edge=turning_edge)

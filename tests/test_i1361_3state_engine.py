@@ -1,0 +1,190 @@
+"""Tests for I-1361 / PL-1500 Step 1.2 (3-state approvals engine, POL-* gate,
+synchronous 1-strike Undo demotion, idempotency keys, pod-lead fallback, side-door gates,
+and confirm_typed delivered_at bookkeeping resilience).
+"""
+from __future__ import annotations
+
+import pytest
+
+from approvals import cards, core, listener, router, store
+
+
+def _make_rec(rid="AP-9001", status="pending", *, pod="system", copy="architect", session="sess-maker"):
+    return {
+        "id": rid,
+        "type": "plan",
+        "title": "Ship clean feature",
+        "agent": f"{pod} pod · {copy}",
+        "created": store.iso(),
+        "deadline": store.iso(),
+        "status": status,
+        "test": False,
+        "versions": [{"n": 1, "card": {"type": "plan", "title": "Ship clean feature"}, "posted_at": store.iso()}],
+        "thread_ts": "1700000000.000100",
+        "last_seen": None,
+        "open_question": None,
+        "decision": None,
+        "done": None,
+        "events": [],
+        "outbox": [],
+        "reach": {
+            "session_id": session,
+            "machine": "mini-4",
+            "runtime": "agy",
+            "agent": f"{pod} pod · {copy}",
+            "updated": "2026-12-06T12:00:00+00:00",
+            "seat": {"pod": pod, "copy": copy},
+        },
+        "moves": [],
+        "card_dirty": False,
+    }
+
+
+def test_bounce_to_maker_sets_bounced_and_enqueues_maker_outbox(monkeypatch):
+    monkeypatch.setattr(core, "who", lambda rec: "Founder")
+    monkeypatch.setattr(core, "tell_reviewer", lambda *a, **k: None)
+    monkeypatch.setattr(core, "tell_deputy", lambda *a, **k: None)
+
+    rec = _make_rec()
+    res = core.call(rec, "bounce", "Missing rollback plan and live metrics.", by="Deputy", live=True,
+                    idempotency_key="bounce-k1")
+    assert res == "ok"
+    assert rec["status"] == "bounced"
+    assert rec["decision"] is None
+    assert any(e["kind"] == "bounced" for e in rec["events"])
+    assert len(rec["outbox"]) == 1
+    assert rec["outbox"][0]["kind"] == "bounced"
+    assert rec["outbox"][0]["needs_ack"] is True
+    assert "never sent to Founder" in rec["outbox"][0]["text"]
+
+    # Idempotency key: duplicate bounce is a clean no-op with zero duplicate events/outbox.
+    res2 = core.call(rec, "bounce", "Missing rollback plan and live metrics.", by="Deputy", live=True,
+                     idempotency_key="bounce-k1")
+    assert res2 == "ok"
+    assert len(rec["outbox"]) == 1
+    assert sum(1 for c in rec["calls"] if c["call"] == "bounce") == 1
+
+
+def test_approve_verifies_pol_live_and_stamps_deputy_and_pol(monkeypatch):
+    monkeypatch.setattr(core, "who", lambda rec: "Founder")
+    monkeypatch.setattr(core, "tell_reviewer", lambda *a, **k: None)
+    monkeypatch.setattr(core, "tell_deputy", lambda *a, **k: None)
+
+    # 1. Non-active_auto policy is refused synchronously before mutating rec.
+    def _refuse(pol_id, pol_version=None, **_kw):
+        raise store.Refused(f"Policy {pol_id} is 'shadow_calibrating', not active_auto; auto-approval refused.")
+
+    monkeypatch.setattr(store, "verify_policy", _refuse)
+    rec = _make_rec()
+    res = core.call(rec, "approve", "Matches safe routine rule.", by="Deputy", live=True,
+                    pol_id="POL-12", pol_version=3)
+    assert "shadow_calibrating" in res
+    assert rec["status"] == "pending"
+    assert rec["decision"] is None
+
+    # 2. 10% calibration audit probe refuses auto-approval cleanly so card routes to founder.
+    def _probe(pol_id, pol_version=None, **_kw):
+        raise store.Refused("10% calibration audit probe — route to founder.")
+
+    monkeypatch.setattr(store, "verify_policy", _probe)
+    res_probe = core.call(rec, "approve", "Matches safe routine rule.", by="Deputy", live=True,
+                          pol_id="POL-12", pol_version=3)
+    assert "audit probe" in res_probe
+    assert rec["status"] == "pending"
+    assert rec["decision"] is None
+
+    # 3. Invalid POL-* format is refused.
+    assert "invalid policy id" in core.call(rec, "approve", "Bad id.", by="Deputy", live=True, pol_id="BAD-1")
+
+    # 4. Verified active_auto policy succeeds and stamps deputy + pol_id + pol_version (never founder).
+    verified = []
+    monkeypatch.setattr(
+        store,
+        "verify_policy",
+        lambda pid, ver=None, **kw: verified.append((pid, ver, kw.get("card_id"), kw.get("deputy_member")))
+        or {"allowed": True, "audit_probe": False, "pol_id": pid, "pol_version": ver},
+    )
+    res = core.call(rec, "approve", "Matches safe routine rule.", by="Deputy", live=True,
+                    pol_id="POL-12", pol_version=3, idempotency_key="appr-k1")
+    assert res == "ok"
+    assert verified == [("POL-12", 3, "AP-9001", "Deputy")]
+    assert rec["status"] == "approved"
+    assert rec["decision"]["where"] == "deputy"
+    assert rec["decision"]["approved_by_role"] == "deputy"
+    assert rec["decision"]["by"] == "Deputy"
+    assert rec["decision"]["pol_id"] == "POL-12"
+    assert rec["decision"]["pol_version"] == 3
+
+
+def test_undo_auto_approval_demotes_synchronously_before_mutation(monkeypatch):
+    monkeypatch.setattr(core, "who", lambda rec: "Founder")
+    monkeypatch.setattr(core, "tell_reviewer", lambda *a, **k: None)
+    monkeypatch.setattr(core, "tell_deputy", lambda *a, **k: None)
+    monkeypatch.setattr(store, "verify_policy", lambda pid, ver=None, **kw: {"allowed": True, "pol_id": pid, "pol_version": ver})
+
+    rec = _make_rec()
+    assert core.call(rec, "approve", "Safe routine rule.", by="Deputy", live=True, pol_id="POL-7", pol_version=2) == "ok"
+
+    # 1. If synchronous demotion fails, card state MUST NOT mutate (fail-loud).
+    monkeypatch.setattr(store, "demote_policy", lambda *a, **k: (_ for _ in ()).throw(store.StoreError("db down")))
+    with pytest.raises(store.StoreError, match="db down"):
+        core.undo_auto_approval(rec, by="Founder", reason="I wanted to weigh in")
+    assert rec["status"] == "approved"
+    assert rec["decision"]["pol_id"] == "POL-7"
+
+    # 2. When synchronous demotion succeeds, card reverts to pending and notifies maker.
+    demoted = []
+    monkeypatch.setattr(store, "demote_policy", lambda pid, cid, reason, **kw: demoted.append((pid, cid, reason, kw)))
+    res = core.undo_auto_approval(rec, by="Founder", reason="I wanted to weigh in")
+    assert res == "ok"
+    assert demoted == [("POL-7", "AP-9001", "I wanted to weigh in", {"pol_version": 2, "by": "Founder"})]
+    assert rec["status"] == "pending"
+    assert rec["decision"] is None
+    assert len(rec["undone_decisions"]) == 1
+    assert any("demoted_paused" in item["text"] for item in rec["outbox"])
+
+
+def test_pod_lead_fallback_routes_stopped_specialist_to_pod_lead():
+    specialist = _make_rec("AP-9010", pod="growth", copy="analyst", session="sess-dead")
+    lead_card = _make_rec("AP-9011", pod="growth", copy="lead", session="sess-lead-live")
+    other_pod_lead = _make_rec("AP-9012", pod="system", copy="lead", session="sess-other-lead")
+
+    fallback = core.pod_lead_fallback(specialist, [specialist, lead_card, other_pod_lead])
+    assert fallback is not None
+    assert fallback["session_id"] == "sess-lead-live"
+    # A lead card itself does not fall back to itself.
+    assert core.pod_lead_fallback(lead_card, [specialist, lead_card]) is None
+
+
+def test_record_answer_blocks_deputy_side_door():
+    rec = _make_rec()
+    res = core.record_answer(rec, "approved", "looks fine", "deputy")
+    assert "never `approvals record`" in res
+    assert rec["status"] == "pending"
+
+
+def test_confirm_typed_keeps_awaiting_when_record_raises_on_502(monkeypatch):
+    L = listener.Listener.__new__(listener.Listener)
+    L.awaiting = {("AP-5677", "cdb3e9"): ("agy", "sess-1", 0.0, 0)}
+
+    monkeypatch.setattr(listener.transcripts, "transcript", lambda runtime, sid: "path")
+    monkeypatch.setattr(listener.transcripts, "typed", lambda path, ref: True)
+
+    calls = []
+
+    def flaky_record(rid, ref, res, owner=None):
+        calls.append((rid, ref, res.status))
+        if len(calls) == 1:
+            raise store.StoreError("502 Bad Gateway")
+
+    monkeypatch.setattr(L, "record", flaky_record)
+
+    # First pass hits transient 502: key MUST remain in awaiting for retry!
+    with pytest.raises(store.StoreError, match="502"):
+        L.confirm_typed()
+    assert ("AP-5677", "cdb3e9") in L.awaiting
+
+    # Second pass succeeds: key is now cleanly popped!
+    L.confirm_typed()
+    assert ("AP-5677", "cdb3e9") not in L.awaiting
+    assert calls == [("AP-5677", "cdb3e9", "delivered"), ("AP-5677", "cdb3e9", "delivered")]

@@ -518,7 +518,8 @@ def _submit_one(card, a, set_pos, thread=None):
     seen = card.pop("corrections_seen", None)
     version = {"n": 1, "card": card, "posted_at": store.iso(), **({"actor": store.ACTOR.get()} if store.ACTOR.get() else {})}
     media = _media(card, 1, _prepare_media(card, version))
-    submit_key = hashlib.sha256(json.dumps(
+    explicit_key = (getattr(a, "idempotency_key", None) or "").strip()
+    submit_key = explicit_key or hashlib.sha256(json.dumps(
         {"agent": who["agent"], "type": card["type"], "title": card["title"],
          "about": card.get("about"), "why": card.get("why")},
         sort_keys=True, ensure_ascii=False,
@@ -950,6 +951,9 @@ def cmd_reopen(a):
 def cmd_record(a):
     if not (a.approved or a.declined or a.choice):
         _die("Say what they answered: --approved, --declined, or --choice <option>.")
+    where_l = (a.where or "").strip().lower()
+    if where_l == "deputy" or "auto-approv" in where_l:
+        _die("Deputy auto-approvals must go through `approvals call --approve --pol POL-...`, never `approvals record`.")
     rec, me = store.load(a.id), reach.capture()
     _check_owner(rec, me)
     if rec.get("reopened") and rec["status"] == "revising":
@@ -1211,22 +1215,40 @@ def cmd_call(a):
     if len(why) > WHY_MAX:
         _die(f"The why is {len(why)} characters; keep it under {WHY_MAX}, one or two sentences.")
     name, live = d["reach"]["agent"], bool(d.get("live"))
-    what = "approve" if a.approve else "his"
-    if store.keeps_answers():
+    what = "approve" if a.approve else ("bounce" if getattr(a, "bounce", False) else "his")
+    pol_id = getattr(a, "pol", None)
+    pol_version = getattr(a, "pol_version", None)
+    idem_key = (getattr(a, "idempotency_key", None) or "").strip() or None
+    if store.keeps_answers() and what != "bounce":
         # The record takes the call, and the hub carries it out as it does every answer.
-        detail = {**({"also": a.also} if a.also is not None else {}), **({"urgent": True} if a.urgent else {})}
+        detail = {
+            **({"also": a.also} if a.also is not None else {}),
+            **({"urgent": True} if a.urgent else {}),
+            **({"pol_id": pol_id} if pol_id else {}),
+            **({"pol_version": pol_version} if pol_version is not None else {}),
+        }
         try:
             store.give({"card": a.id, "version": len(store.load(a.id)["versions"]), "what": f"call:{what}",
-                        "via": "deputy", "key": f"call:{a.id}:{secrets.token_hex(8)}", "words": why,
+                        "via": "deputy", "key": idem_key or f"call:{a.id}:{secrets.token_hex(8)}", "words": why,
                         "session": me["session_id"], "detail": detail})
         except store.Refused as refused:
             _die(f"Not recorded: {refused}.")
     else:
-        r = store.update(a.id, lambda rec: core.call(rec, what, why, name, live, a.also, urgent=a.urgent))
+        r = store.update(
+            a.id,
+            lambda rec: core.call(
+                rec, what, why, name, live, a.also, urgent=a.urgent,
+                pol_id=pol_id, pol_version=pol_version, idempotency_key=idem_key,
+            ),
+        )
         if r != "ok":
             _die(f"Not recorded: {r}.")
-        core.refresh_and_clear(a.id)
+        if what != "bounce":
+            core.refresh_and_clear(a.id)
     who = config.settings()["approver_name"]
+    if what == "bounce":
+        print(f"{a.id}: bounced back to {store.load(a.id)['agent']} (never sent to {who}).")
+        return
     if a.also is not None:
         rec = store.load(a.id)
         send = rec["also"][-1]
@@ -1245,6 +1267,17 @@ def cmd_call(a):
     print(f"{a.id}: left for {who}; the card shows your why." if what == "his" else
           f"{a.id}: approved for {who}; its agent has his yes, and the card shows your why." if live else
           f"{a.id}: a dry run, so nothing was approved and its agent heard nothing; the card shows you would have approved it.")
+
+
+def cmd_undo(a):
+    """Synchronously undo a deputy auto-approval and demote its POL-* to demoted_paused (RQ-1721 A4)."""
+    me = reach.capture()
+    by = a.by or me.get("agent") or config.settings()["approver_name"]
+    r = store.update(a.id, lambda rec: core.undo_auto_approval(rec, by, a.why))
+    if r != "ok":
+        _die(f"Not undone: {r}.")
+    core.refresh_and_clear(a.id)
+    print(f"{a.id} auto-approval undone and policy demoted (if stamped).")
 
 
 def _stamp(iso):
@@ -1607,6 +1640,7 @@ def main(argv=None):
     s.add_argument("--thread", help="Slack message link to the conversation this request follows")
     s.add_argument("--agent", help="your agent name, as the approver knows it (e.g. Monetization)")
     s.add_argument("--allow-parallel", metavar="WHY", help="why a separate open card for the same thing needs its own decision")
+    s.add_argument("--idempotency-key", help="explicit idempotency key preventing duplicate cards across retries (TL-412)")
     s.add_argument("--test", action="store_true", help=argparse.SUPPRESS)
     s.add_argument("--deadline-minutes", type=int, help=argparse.SUPPRESS)
     s.set_defaults(fn=cmd_submit)
@@ -1731,15 +1765,25 @@ def main(argv=None):
     g.add_argument("--dry-run", action="store_true", help="pause auto-approval: calls are recorded and shown, nothing approved")
     s.set_defaults(fn=cmd_deputy)
 
-    s = sub.add_parser("call", help="the deputy's call on a card's newest version: approve it for the approver, or leave it for him")
+    s = sub.add_parser("call", help="the deputy's 3-state call: approve it, bounce it to the maker, or leave it for the approver")
     s.add_argument("id")
     g = s.add_mutually_exclusive_group(required=True)
     g.add_argument("--approve", action="store_true", help="approve it for him (only recorded and shown in a dry run)")
-    g.add_argument("--his", action="store_true", help="leave it for him")
+    g.add_argument("--bounce", action="store_true", help="BOUNCED_TO_MAKER: return unready card straight to maker without touching approver")
+    g.add_argument("--his", action="store_true", help="NEEDS_HUMAN: leave it for the human approver")
+    s.add_argument("--pol", help="with --approve, the active_auto POL-* policy id authorizing auto-approval")
+    s.add_argument("--pol-version", type=int, help="with --pol, the exact policy version verified")
+    s.add_argument("--idempotency-key", help="idempotency key so retried deputy calls are no-ops")
     s.add_argument("--also", help="with --his, also send the card to one name from the approver's team")
     s.add_argument("--urgent", action="store_true", help="with --also, send the direct message without waiting for working hours")
     s.add_argument("--why", required=True, help="one or two sentences for the approver, under 300 characters")
     s.set_defaults(fn=cmd_call)
+
+    s = sub.add_parser("undo", help="synchronously undo a deputy auto-approval and demote its POL-* to demoted_paused")
+    s.add_argument("id")
+    s.add_argument("--why", required=True, help="why the auto-approval is being undone")
+    s.add_argument("--by", help="approver name recording the undo")
+    s.set_defaults(fn=cmd_undo)
 
     s = sub.add_parser("history", help="cards newest first, each with what happened on it in order")
     s.add_argument("--agent", help="part of the asking agent's name")

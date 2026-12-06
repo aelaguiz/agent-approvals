@@ -1016,7 +1016,7 @@ class Listener:
         answer is typed in there on the next pass of the machine it is on. True when this card moved; False leaves
         the answer waiting for an agent that really is stopped."""
         records = store.all_records(shared=True)
-        new = core.successor(rec, records)
+        new = core.successor(rec, records) or core.pod_lead_fallback(rec, records)
         if not new:
             return False
         old = rec["reach"]["session_id"]
@@ -1044,9 +1044,9 @@ class Listener:
                 res = router.Result("retry", "sent, but not seen in the transcript yet")
             else:
                 continue
-            self.awaiting.pop(key, None)
             log.info("%s %s: %s (%s)", *key, res.status, res.reason)
             self.record(*key, res, *owner)
+            self.awaiting.pop(key, None)
 
     def record(self, rid, ref, res, owner=None):
         """Save what happened to one message, then 📨 it if it landed, or post the note a failure calls for."""
