@@ -201,7 +201,8 @@ def homes():
 
 def choose(request_id=None, cwd=None):
     """The folder of the workspace a command is for: the one whose numbers the request carries, else the one
-    whose folders hold the agent's working folder, else the main one."""
+    whose folders hold the agent's working folder, else session env signals, else fail closed on multi-tenant
+    ambiguous paths (or when every workspace configures folders), else the main one."""
     found = [(h, settings(h)) for h in homes()]
     if request_id:
         prefix = request_id.split("-")[0]
@@ -215,6 +216,26 @@ def choose(request_id=None, cwd=None):
             f = Path(os.path.realpath(os.path.expanduser(f)))
             if here == f or f in here.parents:
                 return h
+    if len(found) > 1:
+        root_real = Path(os.path.realpath(ROOT))
+        subs = [(h, s) for h, s in found if Path(os.path.realpath(h)) != root_real]
+        env_herdr = (os.environ.get("HERDR_SESSION") or "").strip().lower()
+        env_email_name = Path(os.path.expanduser(os.environ["AGENT_EMAIL_HOME"])).name.lower() if os.environ.get("AGENT_EMAIL_HOME") else ""
+        env_dash = (os.environ.get("POD_DASHBOARD_URL") or "").strip().lower()
+        for h, s in subs:
+            name = Path(os.path.realpath(h)).name.lower()
+            ws_herdr = (s.get("default_herdr_session") or "").strip().lower()
+            if env_herdr and ((ws_herdr and env_herdr == ws_herdr) or env_herdr == name or env_herdr.startswith(name + "-")):
+                return h
+            if env_email_name and env_email_name == name:
+                return h
+            if env_dash and (f".{name}." in env_dash or f"//{name}." in env_dash):
+                return h
+        user_home = Path(os.path.realpath(Path.home()))
+        outside_home = here != user_home and user_home not in here.parents
+        all_have_folders = all(bool(s.get("folders")) for _, s in found)
+        if all_have_folders or outside_home:
+            raise ConfigError(f"no Slack workspace covers {here}; set APPROVALS_HOME explicitly")
     return ROOT
 
 
