@@ -18,6 +18,7 @@ import os
 import socket
 import re
 import threading
+import time
 import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -52,6 +53,24 @@ class _BoundedReader:
         return chunk
 
 
+RETRY_DELAYS = (1.0, 2.0)
+
+
+def _retryable_hub_http(method, code, text):
+    if method == "GET" and code in (502, 503, 504):
+        return True
+    if code in (502, 503) and "Unable to reach the origin service" in text:
+        return True
+    return False
+
+
+def _retryable_hub_url_error(method, exc):
+    if method == "GET":
+        return True
+    reason = getattr(exc, "reason", exc)
+    return isinstance(reason, (socket.gaierror, ConnectionRefusedError))
+
+
 class Client:
     def __init__(self):
         self.url = config.hub_url()
@@ -62,20 +81,28 @@ class Client:
         answers; a write the record refused (422) raises Refused with the record's words; anything else that isn't
         200 is an error."""
         data = json.dumps(body, ensure_ascii=False).encode() if body is not None else None
-        req = urllib.request.Request(self.url + path, data=data, method=method,
-                                     headers={"Authorization": f"Bearer {self.token}", "User-Agent": "agent-approvals/1.0", "Content-Type": "application/json", "User-Agent": "agent-approvals/1.0"})
-        try:
-            with urllib.request.urlopen(req, timeout=timeout) as r:
-                return r.status, json.loads(r.read() or b"{}")
-        except urllib.error.HTTPError as e:
-            text = e.read().decode(errors="replace")
-            if e.code in (404, 409, *answers):
-                return e.code, json.loads(text or "{}")
-            if e.code == 422:
-                raise store.Refused(json.loads(text)["refused"])
-            raise store.StoreError(f"the approvals hub on {config.hub()} refused {method} {path}: {e.code} {text[:200]}")
-        except (urllib.error.URLError, OSError) as e:
-            raise store.StoreError(f"the approvals hub on {config.hub()} ({self.url}) isn't answering: {e}")
+        headers = {"Authorization": f"Bearer {self.token}", "User-Agent": "agent-approvals/1.0",
+                   "Content-Type": "application/json"}
+        for attempt in range(len(RETRY_DELAYS) + 1):
+            req = urllib.request.Request(self.url + path, data=data, method=method, headers=headers)
+            try:
+                with urllib.request.urlopen(req, timeout=timeout) as r:
+                    return r.status, json.loads(r.read() or b"{}")
+            except urllib.error.HTTPError as e:
+                text = e.read().decode(errors="replace")
+                if e.code in (404, 409, *answers):
+                    return e.code, json.loads(text or "{}")
+                if e.code == 422:
+                    raise store.Refused(json.loads(text)["refused"])
+                if attempt < len(RETRY_DELAYS) and _retryable_hub_http(method, e.code, text):
+                    time.sleep(RETRY_DELAYS[attempt])
+                    continue
+                raise store.StoreError(f"the approvals hub on {config.hub()} refused {method} {path}: {e.code} {text[:200]}")
+            except (urllib.error.URLError, OSError) as e:
+                if attempt < len(RETRY_DELAYS) and _retryable_hub_url_error(method, e):
+                    time.sleep(RETRY_DELAYS[attempt])
+                    continue
+                raise store.StoreError(f"the approvals hub on {config.hub()} ({self.url}) isn't answering: {e}")
 
     def create(self, rec, media=None):
         return self.call("POST", "/records", {"record": rec, **({"media": media} if media else {})})[1]["record"]
