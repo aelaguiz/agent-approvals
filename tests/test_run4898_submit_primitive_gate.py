@@ -126,6 +126,35 @@ def test_cmd_read_does_not_record_receipt_without_valid_primitive_check(tmp_path
     assert cli._has_local_prep("Feature pod · lead", cli._card_prep_keys(with_pc))
 
 
+def test_cmd_read_withholds_receipt_and_exits_nonzero_when_reader_flags_no(tmp_path, monkeypatch, capsys):
+    prep_file = tmp_path / "prep_runs.json"
+    monkeypatch.setenv("APPROVALS_PREP_FILE", str(prep_file))
+    monkeypatch.setattr(cli, "_prep_seat", lambda explicit=None: explicit or "feature-lead")
+    monkeypatch.setattr(cli, "_unnamed_corrections", lambda card, held: [])
+    monkeypatch.setattr(cli, "_found_citations", lambda card: [])
+    monkeypatch.setattr(cli, "_suggest_names", lambda *a, **kw: None)
+    monkeypatch.setattr(config, "settings", lambda: {"approver_name": "Amir", "id_prefix": "AP"})
+    monkeypatch.setattr(
+        reader,
+        "run",
+        lambda brief, which: subprocess.CompletedProcess(
+            ["reader"],
+            0,
+            stdout="HE WOULD STOP AT:\nnowhere\nSHOULD THIS CARD EXIST YET: no: upstream surface is being retired.\n",
+            stderr="",
+        ),
+    )
+
+    card_path = tmp_path / "r2_card.json"
+    card = _make_card(title="R2 retiring surface card", primitive_check=_valid_primitive_check())
+    card_path.write_text(json.dumps(card))
+    with pytest.raises(SystemExit) as exc:
+        cli.cmd_read(types.SimpleNamespace(card=[str(card_path)], reader="claude"))
+    assert exc.value.code == 1
+    assert not cli._has_local_prep("Feature pod · lead", cli._card_prep_keys(card))
+    assert "submit receipt withheld" in capsys.readouterr().err
+
+
 def test_reader_brief_audits_primitive_check_without_changing_card_face():
     card = _make_card(primitive_check=_valid_primitive_check())
     # Amir's card face (card_text) never renders primitive_check!

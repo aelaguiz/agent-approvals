@@ -359,16 +359,24 @@ def cmd_read(a):
                 result = future.result()
                 if result.returncode:
                     raise subprocess.CalledProcessError(result.returncode, result.args, result.stdout, result.stderr)
-                if card.get("type") and not reader.validate_primitive_check(card):
-                    seat = _prep_seat(card.get("agent"))
-                    for key in _card_prep_keys(card):
-                        _record_local_prep("read", seat, key)
+                reader_blocked = bool(re.search(r"(?im)^\s*SHOULD THIS CARD EXIST YET:\s*no\b", result.stdout or ""))
                 if len(briefs) > 1:
                     if needs_newline:
                         print()
                     print(f"{path}:")
                 print(result.stdout, end="")
                 needs_newline = bool(result.stdout) and not result.stdout.endswith("\n")
+                if reader_blocked:
+                    failed = True
+                    print(
+                        f"{path}: submit receipt withheld because the cold reader flagged "
+                        "'SHOULD THIS CARD EXIST YET: no' — address the finding before submitting.",
+                        file=sys.stderr,
+                    )
+                elif card.get("type") and not reader.validate_primitive_check(card):
+                    seat = _prep_seat(card.get("agent"))
+                    for key in _card_prep_keys(card):
+                        _record_local_prep("read", seat, key)
             except (OSError, subprocess.SubprocessError) as e:
                 failed = True
                 if isinstance(e, subprocess.TimeoutExpired):
