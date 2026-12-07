@@ -247,3 +247,33 @@ def test_listener_carries_deputy_call_bounce_without_slack_refresh(monkeypatch):
     assert rec["events"][-1]["kind"] == "bounced"
     assert any(e["kind"] == "call" and e.get("answer") == 99 for e in rec["events"])
     assert later_calls == []
+
+
+def test_record_policy_call_uses_defined_hub_timeout(monkeypatch):
+    """Regression for AP-5846 500: Record._policy_call must pass defined HUB_TIMEOUT."""
+    import io
+    import json
+    import urllib.request
+
+    seen = {}
+
+    class _FakeResp(io.BytesIO):
+        status = 200
+        def __enter__(self):
+            return self
+        def __exit__(self, *a):
+            return False
+
+    def fake_urlopen(req, timeout=None):
+        seen["url"] = req.full_url
+        seen["timeout"] = timeout
+        seen["hub_token"] = req.get_header("X-hub-token")
+        return _FakeResp(json.dumps({"allowed": True, "pol_id": "POL-2", "pol_version": 2}).encode())
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    rec = store.Record("https://pods.example.test", "hub-secret")
+    body = rec.verify_policy("POL-2", 2, card_id="AP-5846", deputy_member="executive-approver")
+    assert body["allowed"] is True
+    assert seen["url"] == "https://pods.example.test/api/agent/policies/verify-auto"
+    assert seen["timeout"] == store.HUB_TIMEOUT == 30
+    assert seen["hub_token"] == "hub-secret"

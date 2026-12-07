@@ -31,6 +31,7 @@ IN_PROGRESS = {"pending", "question", "revising", "handed", "snoozed", "sleeping
 RECENT_CLOSURE = timedelta(days=14)
 RECORD_TARGET = re.compile(r"[A-Z]+-[0-9]+")
 UPDATE_TRIES = 20
+HUB_TIMEOUT = 30
 FILE_TIMEOUT = 300   # a card's video can be 250 MB
 CHUNK_SIZE = 256 * 1024
 _records_cache = {}
