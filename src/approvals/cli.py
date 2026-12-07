@@ -1535,19 +1535,29 @@ def cmd_names(a):
 
 
 def cmd_pictures(a):
-    """Save the newest version's pictures, as the card uploaded them to Slack, so an agent session can look at them."""
+    """Save the newest version's pictures, as the card uploaded them to Slack or the record, so an agent session can look at them."""
     rec = store.load(a.id)
     v = rec["versions"][-1]
     files = ([("image", v["image_file_id"])] if v.get("image_file_id") else []) + [
         (key, ref) for key, ref in (v.get("files") or {}).items() if not key.endswith(":card")]   # skip the carousel's fitted copies
+    seen = {key for key, _ in files}
+    media_files = [
+        (key, name) for key, name in (v.get("media") or {}).items()
+        if key not in seen and key != "video" and not key.endswith(":video") and not key.endswith(":card")
+    ]
     videos = ([v["video_url"]] if v.get("video_url") else []) + list((v.get("videos") or {}).values())
-    if not files and not videos:
+    if not files and not media_files and not videos:
         print(f"{a.id} v{v['n']} has no pictures.")
         return
     folder = Path(a.dir).expanduser() if a.dir else Path(tempfile.mkdtemp(prefix=f"{a.id}-"))
     folder.mkdir(parents=True, exist_ok=True)
     for key, ref in files:
         print(slackapi.download(ref["id"] if isinstance(ref, dict) else ref, folder, key.replace(":", "-")))
+    for key, name in media_files:
+        ext = Path(name).suffix.lower() or ".png"
+        dest = folder / f"{key.replace(':', '-')}{ext}"
+        dest.write_bytes(store.get_media(name))
+        print(dest)
     for url in videos:
         print(f"video: {url}")
 

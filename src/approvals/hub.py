@@ -114,6 +114,18 @@ class Client:
         except (http.client.HTTPException, OSError) as e:
             raise store.StoreError(f"the approvals hub on {config.hub()} ({self.url}) isn't answering: {e}")
 
+    def get_file(self, name):
+        """Fetch one picture from the hub's record store."""
+        req = urllib.request.Request(
+            f"{self.url}/files/{name}",
+            headers={"Authorization": f"Bearer {self.token}", "User-Agent": "agent-approvals/1.0"},
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=store.FILE_TIMEOUT) as r:
+                return r.read()
+        except (urllib.error.URLError, OSError) as e:
+            raise store.StoreError(f"the approvals hub on {config.hub()} ({self.url}) didn't give {name}: {e}")
+
     def records(self, waiting=False):
         return self.call("GET", "/records" + ("?waiting=1" if waiting else ""))[1]["records"]
 
@@ -249,6 +261,20 @@ class Handler(BaseHTTPRequestHandler):
                     return self._send(404, {"error": "this hub keeps no answers in a record"})
                 code, body = rec_store.answer_status(int(parts[1]))
                 return self._send(code, {k: body[k] for k in ("carried_at", "refused")} if code == 200 else body)
+            if method == "GET" and len(parts) == 2 and parts[0] == "files":
+                name = parts[1]
+                if not FILE_NAME.fullmatch(name):
+                    return self._send(400, {"error": f"bad file name: {name}"})
+                rec_store = store.record()
+                if not rec_store:
+                    return self._send(502, {"error": f"the record didn't give {name}"})
+                data = rec_store.picture(name)
+                self.send_response(200)
+                self.send_header("Content-Type", "application/octet-stream")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+                return
             if method == "PUT" and len(parts) == 2 and parts[0] == "files":
                 name = parts[1]
                 if not FILE_NAME.fullmatch(name):

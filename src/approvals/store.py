@@ -239,6 +239,16 @@ def send_media(n, files):
     return media
 
 
+def get_media(name):
+    """Fetch one picture by its stored media name from the hub or record."""
+    h = hub_client()
+    if h:
+        return h.get_file(name)
+    if record():
+        return record().picture(name)
+    raise StoreError(f"no record or hub configured to fetch {name}")
+
+
 def delete(rid):
     h = hub_client()
     if h:
