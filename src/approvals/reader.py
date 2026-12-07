@@ -150,7 +150,7 @@ SHOULD THIS CARD EXIST YET: <yes, or "no: " and why, judged only from the sender
 
 A stop is: a name or phrase the writer made up, or that only makes sense inside the writer's work; an approval, decision, card number or earlier message he is expected to remember, with no statement of what it was; a sentence where he can't tell who does what, or what is true now; a button whose words don't say what tapping it makes happen, or a choice called by a key (A, B, 2) instead of what it does; a plain-word stand-in where the real engineering or poker term would tell him more; a card that omits plain-English background (what exists today and why this came up), omits why it matters to users, the product, or the team, or skips a genuine downside or consequential alternative on a non-trivial proposal (do not stop for a missing tradeoff on an obvious zero-downside repair, and never ask for a second option button on a plain Approve/No proposal). Stop if the card credits him for a cited approval his deputy or a teammate gave, leaves that approval unattributed, or credits the deputy or a teammate for a cited approval he gave. Small roughness he would read past is not a stop. Don't suggest rewrites."""
 
-PRIMITIVE_CHECK_TYPES = ("content", "experiment", "page", "player_message", "price")
+PRIMITIVE_CHECK_TYPES = ("content", "experiment", "feature", "page", "player_message", "price")
 
 PRIMITIVE_CHECK_FIELDS = (
     ("q1_base_today", "What live base or upstream approval exists today (and what you opened that proves it)"),

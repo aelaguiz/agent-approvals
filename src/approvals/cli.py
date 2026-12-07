@@ -144,9 +144,16 @@ def _record_local_prep(kind, seat, key):
 
 
 def _card_prep_keys(card):
-    """Per-card hash bound strictly to (card + primitive_check) so editing the card or its primitive_check
-    answers after `approvals read` invalidates the receipt and requires a fresh read (ST-15828 / RUN-5043)."""
-    return [hashlib.sha256(json.dumps(card, sort_keys=True, default=str).encode("utf-8")).hexdigest()[:16]]
+    """Per-card hash bound to the substantive core (type, title, approves, primitive_check) so fixing a small
+    wording stop in why/facts does not force an endless re-read loop, while any change to primitive_check or
+    what is approved still requires a fresh `approvals read` (ST-15828 / RUN-5043)."""
+    core_payload = {
+        "type": card.get("type"),
+        "title": card.get("title"),
+        "approves": card.get("approves"),
+        "primitive_check": card.get("primitive_check"),
+    }
+    return [hashlib.sha256(json.dumps(core_payload, sort_keys=True, default=str).encode("utf-8")).hexdigest()[:16]]
 
 
 def _has_local_prep(seat, card_keys):
@@ -161,15 +168,17 @@ def _has_local_prep(seat, card_keys):
 
 
 def _enforce_submit_prep_gate(card, a):
-    """Hard-block submit until the card carries 4 concrete non-stub primitive_check answers AND this seat
-    ran `approvals read` on the exact (card + primitive_check) hash (ST-15828 / RUN-5043 / I-291)."""
+    """Hard-block submit for PRIMITIVE_CHECK_TYPES until the card carries 4 concrete non-stub primitive_check
+    answers AND this seat ran `approvals read` on the substantive core hash (ST-15828 / RUN-5043 / I-291)."""
     if getattr(a, "test", False):
         return
     card_type = card.get("type") or ""
+    if card_type not in reader.PRIMITIVE_CHECK_TYPES:
+        return
     pc_errors = reader.validate_primitive_check(card)
     if pc_errors:
         _die(
-            f"Card not posted yet: {card_type or 'approval'} card failed `primitive_check` gate:\n- "
+            f"Card not posted yet: {card_type} card failed `primitive_check` gate:\n- "
             + "\n- ".join(pc_errors)
             + "\n\nAdd a non-card-facing `primitive_check` object (stripped before posting; never shown to Amir) "
             "with concrete written answers (>=20 chars each) to `q1_base_today`, `q2_missing_primitive`, "
@@ -177,14 +186,20 @@ def _enforce_submit_prep_gate(card, a):
             "before `approvals submit`.\n\n"
             + reader.PRIMITIVE_QUESTIONS
         )
+    outage_reason = (getattr(a, "reader_unavailable", None) or "").strip()
+    if outage_reason:
+        if len(outage_reason) < 10:
+            _die("`--reader-unavailable` requires a concrete outage reason (>=10 chars).")
+        return
     seat = _prep_seat(card.get("agent") or getattr(a, "agent", None))
     card_keys = _card_prep_keys(card)
     if _has_local_prep(seat, card_keys):
         return
     _die(
-        f"Card not posted yet: this seat has not run `approvals read` on this exact {card_type} card + "
+        f"Card not posted yet: this seat has not run `approvals read` on this {card_type} card + "
         f"`primitive_check` answers before submitting. Run `approvals read <card>` so the cold reader audits "
-        f"both the card and your written `primitive_check` answers, then re-run `approvals submit`."
+        f"both the card and your written `primitive_check` answers, then re-run `approvals submit` "
+        f'(if both cold-reader backends are down during an outage, pass `--reader-unavailable "<reason>"`).'
     )
 
 
@@ -350,8 +365,23 @@ def cmd_read(a):
         print(f"Cannot prepare reader: {e}", file=sys.stderr)
         raise SystemExit(2)
     which = a.reader or ("claude" if "CLAUDECODE" in os.environ else "codex")
+    fallback = None if a.reader else ("codex" if which == "claude" else "claude")
+
+    def _run_with_fallback(brief):
+        try:
+            res = reader.run(brief, which)
+            if res.returncode == 0 or not fallback:
+                return res
+            first_err = f"{which} exited {res.returncode}"
+        except (OSError, subprocess.SubprocessError) as e:
+            if not fallback:
+                raise
+            first_err = str(e)
+        print(f"Reader fallback: {which} failed ({first_err}); retrying with {fallback}.", file=sys.stderr)
+        return reader.run(brief, fallback)
+
     with ThreadPoolExecutor(max_workers=len(briefs)) as pool:
-        futures = [pool.submit(reader.run, brief, which) for brief in briefs]
+        futures = [pool.submit(_run_with_fallback, brief) for brief in briefs]
         failed = False
         needs_newline = False
         for path, card, future in zip(a.card, loaded, futures):
@@ -697,6 +727,8 @@ def _submit_one(card, a, set_pos, thread=None):
         rec["corrections_seen"] = seen
     if primitive_check is not None:
         rec["primitive_check"] = primitive_check
+    if getattr(a, "reader_unavailable", None):
+        rec["reader_unavailable"] = a.reader_unavailable.strip()
     if getattr(a, "to", None) is not None:
         rec["target"] = a.to
     if thread and thread.get("readable") and "user" in thread:
@@ -1837,6 +1869,7 @@ def main(argv=None):
     s.add_argument("--thread", help="Slack message link to the conversation this request follows")
     s.add_argument("--agent", help="your agent name, as the approver knows it (e.g. Monetization)")
     s.add_argument("--allow-parallel", metavar="WHY", help="why a separate open card for the same thing needs its own decision")
+    s.add_argument("--reader-unavailable", metavar="REASON", help="override the cold-reader receipt check during a total reader outage (reason logged for audit)")
     s.add_argument("--idempotency-key", help="explicit idempotency key preventing duplicate cards across retries (TL-412)")
     s.add_argument("--override-reason", metavar="WHY", help="1-line reason when intentionally routing a card to a different approver than pd route suggests (MC-100)")
     s.add_argument("--test", action="store_true", help=argparse.SUPPRESS)

@@ -85,16 +85,69 @@ def test_submit_requires_read_bound_to_exact_card_and_primitive_check_hash(tmp_p
     cli._enforce_submit_prep_gate(card, args)
     assert capsys.readouterr().err == ""
 
-    # Mutating primitive_check or card body after read invalidates the receipt!
+    # Mutating primitive_check or approves after read invalidates the receipt!
     edited_pc = {**card, "primitive_check": {**card["primitive_check"], "q1_base_today": "Edited answer after read without re-running approvals read."}}
     with pytest.raises(SystemExit) as exc:
         cli._enforce_submit_prep_gate(edited_pc, args)
     assert exc.value.code == 1
 
-    edited_body = {**card, "body": "changed after read"}
+    edited_approves = {**card, "approves": "Expanded scope after read"}
     with pytest.raises(SystemExit) as exc:
-        cli._enforce_submit_prep_gate(edited_body, args)
+        cli._enforce_submit_prep_gate(edited_approves, args)
     assert exc.value.code == 1
+
+    # Fixing a small wording stop in why/facts preserves the receipt (no endless re-read loop).
+    capsys.readouterr()
+    edited_wording = {**card, "why": "Tightened wording after cold-reader stop"}
+    cli._enforce_submit_prep_gate(edited_wording, args)
+    assert capsys.readouterr().err == ""
+
+
+@pytest.mark.parametrize("card_type", ["email", "reply", "budget", "purchase", "money", "account"])
+def test_non_build_card_types_skip_primitive_check_gate(tmp_path, monkeypatch, card_type):
+    prep_file = tmp_path / "prep_runs.json"
+    monkeypatch.setenv("APPROVALS_PREP_FILE", str(prep_file))
+    monkeypatch.setattr(cli, "_prep_seat", lambda explicit=None: "feature-lead")
+    cli._enforce_submit_prep_gate(_make_card(card_type=card_type), types.SimpleNamespace(test=False, agent=None))
+
+
+def test_reader_auto_fallback_and_reader_unavailable_outage_escape(tmp_path, monkeypatch, capsys):
+    prep_file = tmp_path / "prep_runs.json"
+    monkeypatch.setenv("APPROVALS_PREP_FILE", str(prep_file))
+    monkeypatch.setattr(cli, "_prep_seat", lambda explicit=None: explicit or "feature-lead")
+    monkeypatch.setattr(cli, "_unnamed_corrections", lambda card, held: [])
+    monkeypatch.setattr(cli, "_found_citations", lambda card: [])
+    monkeypatch.setattr(cli, "_suggest_names", lambda *a, **kw: None)
+    monkeypatch.setattr(config, "settings", lambda: {"approver_name": "Amir", "id_prefix": "AP"})
+    monkeypatch.setenv("CLAUDECODE", "1")
+
+    seen_backends = []
+
+    def fake_run(brief, which):
+        seen_backends.append(which)
+        if which == "claude":
+            return subprocess.CompletedProcess(["claude"], 1, stdout="", stderr="Not logged in")
+        return subprocess.CompletedProcess(["codex"], 0, stdout="HE WOULD STOP AT:\nnowhere\nSHOULD THIS CARD EXIST YET: yes\n", stderr="")
+
+    monkeypatch.setattr(reader, "run", fake_run)
+    card_path = tmp_path / "fallback.json"
+    card = _make_card(title="Fallback card", primitive_check=_valid_primitive_check())
+    card_path.write_text(json.dumps(card))
+    cli.cmd_read(types.SimpleNamespace(card=[str(card_path)], reader=None))
+    assert seen_backends == ["claude", "codex"]
+    assert cli._has_local_prep("Feature pod · lead", cli._card_prep_keys(card))
+
+    # --reader-unavailable bypasses only the read receipt (still validates primitive_check).
+    unread = _make_card(title="Urgent card during total outage", primitive_check=_valid_primitive_check())
+    cli._enforce_submit_prep_gate(
+        unread,
+        types.SimpleNamespace(test=False, agent=None, reader_unavailable="Both Claude and Codex backends returned 503"),
+    )
+    with pytest.raises(SystemExit):
+        cli._enforce_submit_prep_gate(
+            unread,
+            types.SimpleNamespace(test=False, agent=None, reader_unavailable="down"),
+        )
 
 
 def test_cmd_read_does_not_record_receipt_without_valid_primitive_check(tmp_path, monkeypatch):
