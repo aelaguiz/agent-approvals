@@ -905,3 +905,46 @@ def test_deliver_one_skips_already_acked_or_seen_item(tmp_home, monkeypatch):
     assert typed == []
     # ...and records it delivered, so the hub stops offering it and the asker's next answer isn't held behind it.
     assert store.load(rec["id"])["outbox"][0]["delivered_at"]
+
+
+QUEUED_AGY = ('  ▸ [Approvals] AP-0001 v1 "Start the thing": part 1 of 2 "Start the thing and set its goal": Amir approved '
+              'this pa... (alt+m to send immediately)\n')
+ANSWER = ('[Approvals] AP-0001 v1 "Start the thing": part 1 of 2 "Start the thing and set its goal": Amir approved '
+          'this part (button on the pod dashboard). (ref abc)')
+
+
+def test_an_answer_queued_behind_a_running_antigravity_turn_is_not_typed_again(reach, world, monkeypatch):
+    """AP-5919, Dec 7, 2026: typed at 11:58 while the agent worked, held in its input, typed again at 12:05."""
+    agy = dict(reach, runtime="agy")
+    monkeypatch.setattr(router, "live_askers", lambda *a, **kw: [("sid-1", "brain", "w1:p1")])
+    fake = FakeHerdr(panes={"w1:p1": {"focused": False}}, text="⣷  2/5 steps · Running command...\n" + QUEUED_AGY)
+    world.fake = fake
+    res = router.deliver(agy, ANSWER, "abc", request_id="AP-0001", run=fake, resume=False, confirm=False)
+    assert res.status == "sent" and "already waiting" in res.reason
+    assert not fake.sent_to("w1:p1")
+    # A different answer on the same card, whose start isn't the queued one, is still typed.
+    other = ANSWER.replace("part 1 of 2", "part 2 of 2").replace("(ref abc)", "(ref def)")
+    assert router.deliver(agy, other, "def", request_id="AP-0001", run=fake, resume=False, confirm=False).reason == "typed in"
+    assert fake.sent_to("w1:p1")
+
+
+def test_a_queued_line_never_stops_a_claude_answer(reach, world, monkeypatch):
+    monkeypatch.setattr(router, "live_askers", lambda *a, **kw: [("sid-1", "brain", "w1:p1")])
+    fake = FakeHerdr(panes={"w1:p1": {"focused": False}}, text=QUEUED_AGY)
+    world.fake = fake
+    router.deliver(reach, ANSWER, "abc", request_id="AP-0001", run=fake, resume=False, confirm=False)
+    assert fake.sent_to("w1:p1")
+
+
+def test_an_answer_taken_in_after_its_check_gave_up_is_recorded_not_retyped(tmp_home, monkeypatch):
+    rec = make_rec(dict(SAMPLES["money"]))
+    ref = core.enqueue(rec, "decision", "Approved")
+    rec["outbox"][0]["sent_at"] = store.iso()
+    store.save(rec)
+    typed = []
+    monkeypatch.setattr(router, "deliver", lambda *a, **kw: typed.append(a))
+    monkeypatch.setattr(transcripts, "transcript", lambda runtime, sid: "/t/x.jsonl")
+    monkeypatch.setattr(transcripts, "contains", lambda path, needle: needle == f"(ref {ref})")
+    listener.Listener().deliver_one(rec["id"], ref)
+    assert typed == []
+    assert store.load(rec["id"])["outbox"][0]["delivered_at"]

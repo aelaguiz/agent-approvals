@@ -1038,6 +1038,11 @@ class Listener:
         reach = ((role or {}).get("reach") if to else rec.get("reach")) or {}
         if owner and (not reach.get("session_id") or core.machine_of(rec) != self.me and config.settings().get("hub")):
             return
+        if item.get("sent_at") and transcripts.typed(transcripts.transcript(reach.get("runtime"), reach.get("session_id")), ref):
+            # Typed on an earlier pass and taken in after that pass's check had given up: Antigravity takes a message
+            # typed during a turn in only when the turn ends. Typing it again would hand the agent a second copy.
+            self.record(rid, ref, router.Result("delivered", "seen in the transcript"), owner)
+            return
         start = time.monotonic()
         if not store.update(rid, lambda r: self._sending(r, ref, owner)):
             return

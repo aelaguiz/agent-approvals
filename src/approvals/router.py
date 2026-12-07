@@ -274,6 +274,24 @@ def usage_menu_showing(h, pane):
     return transcripts.USAGE_MENU in h.read(pane, 15)
 
 
+AGY_QUEUED = "(alt+m to send immediately)"
+
+
+def queued_in_agy(h, pane, text):
+    """Antigravity holds a message typed while it works as a queued line under its prompt, "▸ <the message's start>...
+    (alt+m to send immediately)", and only writes it to the transcript when its turn ends. So the transcript check
+    misses it, and typing it again queues a second copy: on AP-5919 (Dec 7, 2026) Amir's 11:56 am answer was typed at
+    11:58, held behind the agent's running turn, typed again at 12:05 and taken in twice. When two queued messages
+    show the same start, this can read the other one as this; that only waits a pass longer, it never loses one."""
+    for line in h.read(pane, 40).splitlines():
+        line = line.strip()
+        if line.startswith("▸ ") and line.endswith(AGY_QUEUED):
+            shown = line[2:-len(AGY_QUEUED)].rstrip().removesuffix("...").rstrip()
+            if len(shown) >= 20 and text.startswith(shown):
+                return True
+    return False
+
+
 STOPPED = "the agent's session is stopped at its usage limit, and no session continuing its work can take this yet; trying again later"
 
 
@@ -296,7 +314,7 @@ def deliver(reach, text, ref, request_id=None, run=subprocess.run, sleep=time.sl
         return Result("delivered", "already in the transcript")
 
     moves = []
-    updates = {}
+    updates, queued = {}, False
     seat = pods.of(reach)
     if seat:
         try:
@@ -328,7 +346,9 @@ def deliver(reach, text, ref, request_id=None, run=subprocess.run, sleep=time.sl
         h = Herdr(hs, run=run)
         if usage_menu_showing(h, pane):
             return Result("retry", STOPPED, moves=moves)
-        h.send(pane, text)
+        queued = runtime == "agy" and queued_in_agy(h, pane, text)
+        if not queued:
+            h.send(pane, text)
         if pane != reach.get("herdr_pane") or hs != reach.get("herdr_session"):
             updates.update(herdr_session=hs, herdr_pane=pane, herdr_workspace=pane.split(":")[0], herdr_tab=None)
     else:
@@ -453,7 +473,8 @@ def deliver(reach, text, ref, request_id=None, run=subprocess.run, sleep=time.sl
 
     updates["session_id"] = sid
     if not confirm:
-        return Result("sent", "typed in", reach=updates, moves=moves)
+        return Result("sent", "already waiting in Antigravity's input, behind its running turn" if queued else "typed in",
+                      reach=updates, moves=moves)
     start = clock()
     while clock() - start < CONFIRM_SECONDS:
         if _seen(transcripts.transcript(runtime, sid), ref, needle):
