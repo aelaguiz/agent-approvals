@@ -1,4 +1,4 @@
-"""Regression tests for B-1679: approvals ask refuses already-closed (core.CLOSED) cards."""
+"""Regression tests for B-1679: settled cards need a new version to return to Waiting."""
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -7,7 +7,7 @@ import pytest
 from approvals import cli, core, slackapi, store
 
 
-@pytest.mark.parametrize("status", sorted(core.CLOSED))
+@pytest.mark.parametrize("status", sorted(core.FINAL))
 def test_cmd_ask_refuses_closed_cards_without_posting_to_slack(status, capsys):
     rec = {
         "id": "AP-5617",
@@ -27,4 +27,5 @@ def test_cmd_ask_refuses_closed_cards_without_posting_to_slack(status, capsys):
     err = capsys.readouterr().err
     assert "Refused (B-1679)" in err
     assert status in err
-    assert 'continues="AP-5617"' in err
+    assert 'approvals reopen AP-5617 --reason "..."' in err
+    assert "approvals revise AP-5617 <card.json>" in err and "pd say" in err

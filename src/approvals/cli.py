@@ -650,6 +650,7 @@ def cmd_submit(a):
     loaded = [_load_card(p) for p in a.card]
     threads = []
     for i, card in enumerate(loaded, 1):
+        store.check_submit_card(card)
         errs = cards.validate(card)
         link = getattr(a, "thread", None) or card.get("thread")
         thread = None
@@ -674,6 +675,8 @@ def cmd_submit(a):
     held = {}
     unnamed = [_unnamed_corrections(card, held) for card in loaded]
     posted = []
+    if len(loaded) > 1:
+        a.set_id = uuid4().hex
     for i, card in enumerate(loaded, 1):
         posted.append(_submit_one(card, a, {"n": i, "of": len(loaded)} if len(loaded) > 1 else None, threads[i - 1]))
         if unnamed[i - 1]:
@@ -711,7 +714,8 @@ def _submit_one(card, a, set_pos, thread=None):
     explicit_key = (getattr(a, "idempotency_key", None) or "").strip()
     submit_key = explicit_key or hashlib.sha256(json.dumps(
         {"agent": who["agent"], "type": card["type"], "title": card["title"],
-         "about": card.get("about"), "why": card.get("why")},
+         "about": card.get("about"), "why": card.get("why"),
+         **({"allow_parallel": a.allow_parallel} if getattr(a, "allow_parallel", None) else {})},
         sort_keys=True, ensure_ascii=False,
     ).encode()).hexdigest()[:16]
     rec = {
@@ -724,8 +728,6 @@ def _submit_one(card, a, set_pos, thread=None):
     }
     if getattr(a, "allow_parallel", None):
         rec["allow_parallel"] = a.allow_parallel
-    if prior := card.get("continues"):
-        core.add_continuity_line(rec, prior)
     if seen is not None:
         rec["corrections_seen"] = seen
     if primitive_check is not None:
@@ -742,6 +744,7 @@ def _submit_one(card, a, set_pos, thread=None):
         rec["thread"] = thread
     if set_pos:
         rec["set"] = set_pos
+        rec["set_id"] = a.set_id
     try:
         rec = store.create(rec, media)
     except store.Refused:
@@ -808,35 +811,53 @@ def _refresh_owner(rec, me):
     reach.refresh(rec, me)
 
 
-def _new_milestone(rec):
-    rid = rec["id"]
-    return (f'{rid} is {rec["status"]}. Submit a new card only for a new milestone: '
-            f'`approvals submit <card.json>`. The new card can link back with "continues": "{rid}".')
+def _check_revision(rec, previous=None):
+    if previous is not None and rec["versions"][-1]["n"] != previous:
+        raise store.Refused(f"{rec['id']} already has a newer version. Read it before revising.")
+    return rec["status"] in core.FINAL or bool(rec.get("reopened"))
 
 
-def _check_revision(rec):
-    if rec["status"] == "withdrawn":
-        rid = rec["id"]
-        raise store.Refused(f"{rid} is withdrawn. Use `approvals reopen {rid}`, then `approvals revise {rid} <card.json>`.")
-    if rec["status"] in ("done", "declined"):
-        raise store.Refused(_new_milestone(rec))
+def _archive_settlement(rec, state):
+    v = rec["versions"][-1]
+    v.setdefault("settled_status", state)
+    for key in ("decision", "answers", "withdrawn", "done", "taken_back", "offer_answer", "headline"):
+        if (value := rec.pop(key, None)) is not None:
+            v.setdefault(key, value)
+    return v
+
+
+def _round_kind(state):
+    return "milestone" if state in ("approved", "done") else "revision"
+
+
+def _reopen_round(rec, kind, reason, round_label):
+    state = rec["status"]
+    v = _archive_settlement(rec, state)
+    kind = kind or _round_kind(state)
+    rec["status"] = "revising"
+    rec["open_question"] = None
+    core.end_sleep(rec)
+    rec["reopened"] = {"version": v["n"], "from_status": state, "kind": kind, "reason": reason, "at": store.iso(),
+                       **({"round_label": round_label} if round_label else {})}
+    rec["card_dirty"] = True
+    store.event(rec, "reopened", version=v["n"], from_status=state, reopen_kind=kind, text=reason)
 
 
 def cmd_ask(a):
-    rec = store.load(a.id)
-    if rec["status"] in core.CLOSED:
-        approver = config.card_target(rec)["approver_name"]
-        _die(
-            f"Refused (B-1679): {a.id} is already {rec['status']}, so a thread question will never appear in "
-            f"{approver}'s Waiting queue or morning list. Open a new approval card (with continues=\"{a.id}\") "
-            f"if you need {approver}'s decision or answer, or use `pd say` for an unblocked FYI."
-        )
+    def check(rec):
+        if rec["status"] in core.FINAL:
+            approver = config.card_target(rec)["approver_name"]
+            _die(f"Refused (B-1679): {a.id} is already {rec['status']}. A new version will put it in {approver}'s Waiting "
+                 f"queue and morning list. {store.continue_ask(a.id)} For an unblocked FYI, use `pd say`.")
+
+    check(store.load(a.id))
 
     def fn(rec):
+        check(rec)
         send = core.conversation_send(rec)
         _refresh_owner(rec, reach.capture())
         rec["open_question"] = {"text": a.question, "at": store.iso()}
-        if rec["status"] not in core.CLOSED and not rec.get("reopened"):
+        if not rec.get("reopened"):
             rec["status"] = "question"
         if (cards.also_on(rec, len(rec["versions"])) or {}).get("sent_at"):
             rec["card_dirty"] = True
@@ -873,16 +894,7 @@ def _revise_as_reply(rid, n, prev, answer):
     blocks = cards.reply_version_blocks(rec, n, answer, store.now())
     changes = rec["versions"][n - 1]["card"]["changes"]
     text = f"{rec['agent']}: {answer}" if answer else f"{rec['agent']} updated the card ({cards.version_label(n)}): {changes}"
-    ts = slackapi.post(blocks, text, thread_ts=rec["thread_ts"], **config.channel_args(rec))
-
-    def fn(r):
-        send = core.conversation_send(r)
-        core.acknowledge(r, answer or text, ts)
-        if answer:
-            store.event(r, "answered", text=answer, ts=ts, back=False)
-        return send
-    send = store.update(rid, fn)
-    core.post_to_teammate(rid, send, text, blocks)
+    _post_revision_reply(rec, answer, text, blocks)
     _share_pictures(rid, n)
     core.refresh_and_clear(rid)
     _video_in_thread(rid, n)
@@ -893,6 +905,19 @@ def _revise_as_reply(rid, n, prev, answer):
             print(f"(couldn't take down v{prev['n']}'s line in the channel: {e})", file=sys.stderr)
     said = "your answer and one line saying the card changed are" if answer else "one line saying the card changed is"
     print(f"{rid} v{n}: {said} in the thread under the reply; the first post now shows v{n}.")
+
+
+def _post_revision_reply(rec, answer, text, blocks):
+    ts = slackapi.post(blocks, text, thread_ts=rec["thread_ts"], **config.channel_args(rec))
+
+    def fn(r):
+        send = core.conversation_send(r)
+        core.acknowledge(r, answer or text, ts)
+        if answer:
+            store.event(r, "answered", text=answer, ts=ts, back=False)
+        return send
+    send = store.update(rec["id"], fn)
+    core.post_to_teammate(rec["id"], send, text, blocks)
 
 
 _REVISE_ANSWERS_REQUIRED = """Not posted yet. A new version of a card he is reading says what it answers, in an `answers` field: either his reply that asked for this change, quoted, or "correction:" and the fact on the card that was wrong. Add it, then run this again.
@@ -906,16 +931,17 @@ def cmd_revise(a):
     rec = store.load(a.id)
     me = reach.capture()
     _check_owner(rec, me)
-    _check_revision(rec)
+    new_round = _check_revision(rec)
     answers = card.get("answers")
-    if not isinstance(answers, str) or not answers.strip() or len(answers) > 400:
+    if (not new_round or "answers" in card) and not cards._text(answers, 400):
         _die(_REVISE_ANSWERS_REQUIRED)
     prev = rec["versions"][-1]
     if "continues" not in card and (prior := cards.continues(prev)):
         card["continues"] = prior
     if "recipients" not in card and "recipients" in prev["card"]:
         card["recipients"] = prev["card"]["recipients"]   # a new version keeps whom it goes to
-    errs = cards.validate(dict(card, stands=cards.stands_for(rec, card)), revision=True, previous=prev["card"], card_id=a.id)
+    errs = cards.validate(dict(card, stands=cards.stands_for(rec, card)), revision=True, previous=prev["card"],
+                          card_id=a.id, new_round=new_round)
     if errs:
         _die("Card refused:\n- " + "\n- ".join(errs))
     _check_cited_attribution(card, skip_id=a.id)
@@ -925,23 +951,33 @@ def cmd_revise(a):
     reply = bool(a.answer) or _answers_a_reply(rec)
 
     def add(r):
-        _check_revision(r)
+        if _check_revision(r, prev["n"]) != new_round:
+            raise store.Refused(f"{a.id} changed state while this version was being prepared. Run the revision again.")
         _refresh_owner(r, me)
         core.mark_acked(r)
-        if card.get("continues") and card["continues"] != cards.continues(r["versions"][-1]):
+        previous = r["versions"][-1]
+        if card.get("continues") and card["continues"] != cards.continues(previous):
             core.add_continuity_line(r, card["continues"])
-        r["versions"].append(version)
+        next_version = dict(version)
+        if r["status"] in core.FINAL:
+            _reopen_round(r, card.get("reopen_kind"), cards.revision_summary(card), card.get("round_label"))
+        if reopened := r.pop("reopened", None):
+            if not previous.get("settled_status"):
+                _archive_settlement(r, reopened["from_status"])
+            next_version["reopen_kind"] = reopened.get("kind") or card.get("reopen_kind") or _round_kind(reopened["from_status"])
+            if label := reopened.get("round_label") or card.get("round_label"):
+                next_version["round_label"] = label
+            next_version["timeline_start"] = len(r.get("timeline") or [])
+        r["versions"].append(next_version)
         r["status"] = "pending"
         r["open_question"] = None
-        r.pop("reopened", None)
         if r.get("decision"):
             # The answer was to the earlier version; this one gets its own.
-            r["versions"][prev["n"] - 1]["decision"] = r["decision"]
-            r["decision"] = None
-            r["card_dirty"] = True
+            previous["decision"] = r["decision"]
+        r["decision"] = None
         if r.get("answers"):
             # A row left exactly as it was keeps its answer; a changed row, or one that closed unanswered, is asked again.
-            r["versions"][prev["n"] - 1]["answers"] = r["answers"]
+            previous["answers"] = r["answers"]
             before = {cards.part_id(p, j): p for j, p in enumerate(prev["card"].get("parts") or [], 1)}
             r["answers"] = {pid: a for j, p in enumerate(card.get("parts") or [], 1)
                             if (pid := cards.part_id(p, j)) in r["answers"] and before.get(pid) == p
@@ -952,7 +988,7 @@ def cmd_revise(a):
         r["title"] = card["title"]
         store.event(r, "revised", version=n)
         send = cards.also_on(r, n - 1)
-        if send and send.get("handed") and not (send.get("returned_at") or send.get("handed_back_at")):
+        if not new_round and send and send.get("handed") and not (send.get("returned_at") or send.get("handed_back_at")):
             person = next(p for p in config.settings()["team"].values() if p["user"] == send["user"])
             handed = send["handed"]
             directive = {k: handed[k] for k in ("actor", "directive", "reason") if k in handed}
@@ -964,9 +1000,12 @@ def cmd_revise(a):
         return r
     rec = store.update(a.id, add, media)
     _publish_journey(rec, n)
-    if reply and rec.get("thread_ts"):
-        _revise_as_reply(a.id, n, prev, a.answer)
-        return
+    if rec.get("thread_ts"):
+        if reply and not any(v.get("settled_status") for v in rec["versions"][:-1]):
+            _revise_as_reply(a.id, n, prev, a.answer)
+            return
+        if a.answer:
+            _post_revision_reply(rec, a.answer, f"{rec['agent']}: {a.answer}", cards.answer_blocks(rec, a.answer, store.now()))
     # A version posted on its own goes at the bottom of the thread, where he reads; an earlier copy there shrinks to a line.
     rec = store.load(a.id)
     if not rec.get("thread_ts"):
@@ -995,12 +1034,12 @@ def cmd_revise(a):
     _video_in_thread(a.id, n)
     ts_line = slackapi.post(cards.new_version_blocks(rec, n), f"{rec['agent']} posted v{n}: {card['title']}", thread_ts=rec["thread_ts"], broadcast=True, **config.channel_args(rec))
     store.update(a.id, lambda r: r["versions"][n - 1].__setitem__("line_ts", ts_line))
-    if prev.get("line_ts"):   # only the newest version is announced, in the channel and the thread
+    if prev.get("line_ts") and not new_round:
         try:
             slackapi.delete(prev["line_ts"], **config.channel_args(rec))
         except Exception as e:
             print(f"(couldn't take down v{prev['n']}'s line in the channel: {e})", file=sys.stderr)
-    print(f"{a.id} v{n} posted in the thread, with a line in the channel; the first post now shows v{n}.")
+    print(f"{a.id} v{n} posted in the original thread, with a line in the channel.")
 
 
 def cmd_ack(a):
@@ -1139,10 +1178,8 @@ def cmd_reopen(a):
 
     def reopen(rec):
         state = rec["status"]
-        if state in ("approved", "done", "declined"):
-            raise store.Refused(_new_milestone(rec))
-        if state not in ("expired", "withdrawn"):
-            raise store.Refused(f"{a.id} is {state}, not expired or withdrawn. Use `approvals revise {a.id} <card.json>`.")
+        if state not in core.FINAL:
+            raise store.Refused(f"{a.id} is {state}. Use `approvals revise {a.id} <card.json>` to post the next version.")
         line = None
         if not _owns_card(rec, me) and me.get("session_id") and me.get("seat") and not rec.get("transferred_from"):
             line = _assign(rec, me, a.reason)
@@ -1150,17 +1187,7 @@ def cmd_reopen(a):
             _refresh_owner(rec, me)
         else:
             raise store.Refused(f"{a.id} belongs to {rec['agent']}. Reopen it from the owner's seat.")
-        v = rec["versions"][-1]
-        if decision := rec.pop("decision", None):
-            v["decision"] = decision
-        if withdrawn := rec.pop("withdrawn", None):
-            v["withdrawn"] = withdrawn
-        rec["status"] = "revising"
-        rec["open_question"] = None
-        core.end_sleep(rec)
-        rec["reopened"] = {"version": v["n"], "from_status": state, "reason": a.reason}
-        rec["card_dirty"] = True
-        store.event(rec, "reopened", version=v["n"], from_status=state, text=a.reason)
+        _reopen_round(rec, a.kind, a.reason, a.round_label)
         return rec, line
 
     rec, line = store.update(a.id, reopen)
@@ -1872,7 +1899,7 @@ def main(argv=None):
     s.add_argument("--to", help="named approver from the workspace config")
     s.add_argument("--thread", help="Slack message link to the conversation this request follows")
     s.add_argument("--agent", help="your agent name, as the approver knows it (e.g. Monetization)")
-    s.add_argument("--allow-parallel", metavar="WHY", help="why a separate open card for the same thing needs its own decision")
+    s.add_argument("--allow-parallel", metavar="WHY", help="why this is an independent decision that needs a separate card")
     s.add_argument("--reader-unavailable", metavar="REASON", help="override the cold-reader receipt check during a total reader outage (reason logged for audit)")
     s.add_argument("--idempotency-key", help="explicit idempotency key preventing duplicate cards across retries (TL-412)")
     s.add_argument("--override-reason", metavar="WHY", help="1-line reason when intentionally routing a card to a different approver than pd route suggests (MC-100)")
@@ -1919,9 +1946,11 @@ def main(argv=None):
     s.add_argument("--reason", metavar="WHY")
     s.set_defaults(fn=cmd_transfer)
 
-    s = sub.add_parser("reopen", help="bring an expired or withdrawn card back for a revision in the same thread")
+    s = sub.add_parser("reopen", help="bring a settled card back for another decision in the same thread")
     s.add_argument("id")
     s.add_argument("--reason", metavar="WHY")
+    s.add_argument("--kind", choices=cards.REOPEN_KINDS, help="a revision to the last ask or a new milestone")
+    s.add_argument("--round-label", help="short label for the next decision")
     s.set_defaults(fn=cmd_reopen)
 
     s = sub.add_parser("record", help="record an answer the approver gave somewhere else")
@@ -2068,6 +2097,8 @@ def main(argv=None):
             p.error("--allow-parallel needs the reason these are separate decisions")
     if a.cmd in ("transfer", "reopen") and a.reason is not None:
         a.reason = core.one_line(a.reason)
+    if a.cmd == "reopen" and a.round_label is not None and len(a.round_label) > cards.ROUND_LABEL_MAX:
+        p.error(f"--round-label must be at most {cards.ROUND_LABEL_MAX} characters")
     if a.cmd == "transfer":
         a.to_agent = a.to_agent.strip()
         if not a.to_agent:

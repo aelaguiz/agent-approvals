@@ -29,7 +29,7 @@ from . import config
 STATUSES = {"pending", "question", "revising", "approved", "declined", "expired", "done"}
 OPEN = {"pending", "pending_deputy", "bounced", "question", "revising", "expired", "approved"}  # threads still watched for replies
 IN_PROGRESS = {"pending", "question", "revising", "handed", "snoozed", "sleeping"}
-RECENT_CLOSURE = timedelta(days=14)
+SETTLED = {"approved", "done", "declined", "withdrawn", "expired"}
 RECORD_TARGET = re.compile(r"[A-Z]+-[0-9]+")
 UPDATE_TRIES = 20
 HUB_TIMEOUT = 30
@@ -403,25 +403,38 @@ def _decision_target(rec):
     return about if isinstance(about, str) and RECORD_TARGET.fullmatch(about) else None
 
 
-def _last_closed(rec):
-    for e in reversed(rec.get("events") or []):
-        if e["kind"] == rec["status"]:
-            return parse(e["at"])
-    detail = rec.get("withdrawn" if rec["status"] == "withdrawn" else "decision") or {}
-    return parse(detail.get("at") or rec["created"])
+def continue_ask(rid):
+    return (f'Use `approvals reopen {rid} --reason "..."`, then `approvals revise {rid} <card.json>`, '
+            f'or run `approvals revise {rid} <card.json>` directly.')
+
+
+_INDEPENDENT_ASK = " For a genuinely independent decision, use `approvals submit <card.json> --allow-parallel WHY`."
+
+
+def check_submit_card(card):
+    if "continues" in card:
+        from . import cards
+        prior = card["continues"]
+        rid = prior if cards.valid_continues(prior) else "<id>"
+        raise Refused('`continues` is only for historical cards. ' + continue_ask(rid)
+                      + " Remove `continues` for a separate submit." + _INDEPENDENT_ASK)
 
 
 def _check_new_ask(new, target, records):
     from . import cards, pods
+    if versions := new.get("versions"):
+        check_submit_card(versions[-1].get("card") or {})
+    if not target or str(new.get("allow_parallel") or "").strip():
+        return
     prior = []
     ask = new.get("reach") or {}
     for rec in records:
         if bool(rec.get("test")) != bool(new.get("test")) or _decision_target(rec) != target:
             continue
+        if new.get("set_id") and new["set_id"] == rec.get("set_id"):
+            continue
         state, rid = rec["status"], rec["id"]
         if state in IN_PROGRESS:
-            if new.get("allow_parallel"):
-                return
             owner = rec.get("reach") or {}
             seat = pods.name(owner.get("seat"))
             name = seat or rec["agent"]
@@ -435,22 +448,23 @@ def _check_new_ask(new, target, records):
             revise = f"approvals revise {rid} <card.json>"
             raise Refused(f"{target} already has {rid} ({state}, owned by {name}). "
                           + (f"Use `{revise}`." if same else f"Use `{transfer}`, then `{revise}`.")
-                          + " For an independent track, use `approvals submit <card.json> --allow-parallel WHY`.")
-        if state in ("withdrawn", "expired") and (closed := _last_closed(rec)) >= now() - RECENT_CLOSURE:
-            prior.append((closed, rid, state))
-    if prior and cards.continues(new["versions"][-1]) not in {rid for _, rid, _ in prior}:
-        _, rid, state = max(prior)
-        raise Refused(f'{target} had {rid} ({state}) in the last 14 days. Continue that card with '
-                      f'`approvals reopen {rid}`, then `approvals revise {rid} <card.json>`. '
-                      f'If this is a new milestone, put "continues": "{rid}" in its JSON.')
+                          + _INDEPENDENT_ASK)
+        if state in SETTLED:
+            prior.append(rec)
+    if prior:
+        rec = max(prior, key=lambda r: ((r.get("events") or [{}])[-1].get("at") or r.get("created") or "", r["id"]))
+        raise Refused(f"{target} already has {rec['id']} ({rec['status']}). "
+                      + continue_ask(rec["id"]) + _INDEPENDENT_ASK)
 
 
 def local_create(rec_without_id, media=None):
     """Check continuity wherever the hub creates a card, before it can get a number or a Slack post."""
-    target = None if rec_without_id.get("set") else _decision_target(rec_without_id)
+    target = _decision_target(rec_without_id)
     held = record()
-    if held and not target:
-        return held.create(rec_without_id, media)
+    if not target:
+        _check_new_ask(rec_without_id, None, ())
+        if held:
+            return held.create(rec_without_id, media)
     with locked():
         if target:
             _check_new_ask(rec_without_id, target, held.all(shared=True) if held else local_all(shared=True))

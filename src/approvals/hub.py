@@ -361,6 +361,8 @@ class Handler(BaseHTTPRequestHandler):
                                     if body.get("media"):
                                         store.local_put(existing, None, body.get("media"))
                                     return self._send(200, {"record": existing})
+                                if target := store._decision_target(rec):
+                                    store._check_new_ask(rec, target, [existing])
                                 raise store.Refused(
                                     f"This exact card was already created as {existing['id']} a moment ago "
                                     f"(a prior submit likely timed out after succeeding). "

@@ -104,13 +104,14 @@ def test_a_replaced_version_shrinks_to_a_line_that_opens_it_and_the_new_one_link
     assert not any(b.get("accessory") for b in cards.card_blocks(rec, 2, "view"))
 
 
-def test_a_declined_card_cannot_be_revised(tmp_path, slack, capsys):
+def test_a_declined_card_can_be_revised_with_answers_as_its_change_summary(tmp_path, slack):
     rec = saved()
     core.decide(rec, 1, "declined", "UAPPROVER")
     store.save(rec)
-    with pytest.raises(SystemExit):
-        cli.main(["revise", "AP-0001", card_file(tmp_path, **MONEY_REVISION)])
-    assert "AP-0001 is declined" in capsys.readouterr().err and not slack
+    cli.main(["revise", "AP-0001", card_file(tmp_path, answers="The smaller amount fits the budget.")])
+    rec = store.load("AP-0001")
+    assert rec["status"] == "pending" and rec["versions"][0]["decision"]["verdict"] == "declined"
+    assert "The smaller amount fits the budget." in json.dumps(cards.card_blocks(rec, 2))
 
 
 def test_withdrawing_takes_the_buttons_away_and_presses_say_why(slack):

@@ -2,16 +2,18 @@
 import json
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from approvals import cards, cli, config, core, listener, pods, reach, reader, router, slackapi, store
+from approvals import cards, cli, config, core, digest, listener, pods, reach, reader, router, slackapi, store
 from samples import MONEY_REVISION, SAMPLES
 from test_hub import hubbox  # noqa: F401 (fixture)
 
 
 RID = "AP-0001"
+SETTLED = [("approved", "milestone"), ("done", "milestone"), ("declined", "revision"),
+           ("withdrawn", "revision"), ("expired", "revision")]
 
 
 def where(copy, machine="testbox", agent=None):
@@ -25,6 +27,7 @@ def where(copy, machine="testbox", agent=None):
 def slack(monkeypatch):
     session = where("writer", agent="Research pod · Writer")
     posts, updates, notes = [], [], []
+    monkeypatch.setattr(cli, "_has_local_prep", lambda seat, keys: True)
     monkeypatch.setattr(reach, "capture", lambda agent=None: deepcopy(session))
     monkeypatch.setattr(pods, "here", lambda: session.get("seat"))
     monkeypatch.setattr(pods, "listed", lambda *args: {})
@@ -58,30 +61,28 @@ def refuse(args, capsys):
     return capsys.readouterr().err
 
 
-@pytest.mark.parametrize("bad", [None, ["AP-1"], "ap-1", "AP-1\n", "AP-12 extra", "F-123"])
-def test_submit_rejects_an_invalid_continues(slack, tmp_path, capsys, bad):
-    err = refuse(["submit", payload(tmp_path / "bad.json", continues=bad)], capsys)
-    assert "continues must be an approval ID" in err
+@pytest.mark.parametrize("prior", [None, ["AP-1"], "ap-1", "AP-1\n", "AP-12 extra", "F-123", "AP-0173"])
+def test_submit_rejects_any_continues_field_even_without_a_target(slack, tmp_path, capsys, prior):
+    err = refuse(["submit", payload(tmp_path / "bad.json", continues=prior)], capsys)
+    assert "`continues` is only for historical cards" in err and "approvals revise" in err
     assert not slack[1] and not store.all_records()
+
+
+def legacy_continue(rec, prior):
+    rec["versions"][0]["card"]["continues"] = prior
+    core.add_continuity_line(rec, prior)
 
 
 def test_continues_is_visible_at_the_top_and_reader_includes_it(slack, tmp_path):
     settings = json.loads(config.CONFIG.read_text())
     config.CONFIG.write_text(json.dumps(dict(settings, public_record_url="https://pod.test/")))
-    submit(tmp_path, about="PL-72", continues="AP-0173")
+    submit(tmp_path, about="PL-72")
+    store.update(RID, lambda r: legacy_continue(r, "AP-0173"))
     rec = store.load(RID)
     card = rec["versions"][0]["card"]
     assert "CONTINUES: AP-0173" in reader.card_text(card)
-    assert "Continues <https://pod.test/#/thing/AP-0173|AP-0173>" in json.dumps(slack[1][0][0][2])
+    assert "Continues <https://pod.test/#/thing/AP-0173|AP-0173>" in json.dumps(cards.card_blocks(rec, 1))
     assert "Continues <https://pod.test/#/thing/AP-0173|AP-0173>" == rec["timeline"][0]["text"]
-
-
-def test_a_continuation_link_is_not_a_claim_about_who_approved_it(slack, tmp_path, capsys):
-    submit(tmp_path, about="PL-72")
-    store.update(RID, lambda r: core.decide(r, 1, "approved", "Reviewer", where="deputy"))
-    capsys.readouterr()
-    submit(tmp_path, about="PL-72", continues=RID)
-    assert store.load("AP-0002")["versions"][0]["card"]["continues"] == RID
 
 
 @pytest.mark.parametrize("state", ["pending", "revising"])
@@ -159,31 +160,44 @@ def test_free_form_about_and_explicit_sets_do_not_collide_but_a_single_card_does
     assert "already has AP-0003" in refuse(["submit", a], capsys)
 
 
-@pytest.mark.parametrize("state", ["withdrawn", "expired"])
-def test_a_recent_closure_dates_from_closing_and_only_its_link_permits_a_new_milestone(slack, tmp_path, capsys, state):
-    submit(tmp_path, about="PL-72")
-    store.update(RID, lambda r: r.update(created=store.iso(store.now() - timedelta(days=35))))
+def settle(state):
     if state == "withdrawn":
         cli.main(["withdraw", RID, "The proposal needs more work."])
-    else:
+    elif state == "expired":
         store.update(RID, core.expire)
-    draft = str(tmp_path / "card.json")
-    err = refuse(["submit", draft, "--allow-parallel", "New scope"], capsys)
-    assert f"{RID} ({state}) in the last 14 days" in err
-    assert f"`approvals reopen {RID}`, then `approvals revise {RID} <card.json>`" in err
-    assert f'"continues": "{RID}"' in err
-    assert "in the last 14 days" in refuse(["submit", payload(tmp_path / "wrong.json", about="PL-72", continues="AP-0123")], capsys)
-    submit(tmp_path, about="PL-72", continues=RID)
-    assert store.load(RID)["status"] == state and store.load("AP-0002")["versions"][0]["card"]["continues"] == RID
+    else:
+        store.update(RID, lambda r: core.decide(r, len(r["versions"]), "declined" if state == "declined" else "approved",
+                                               "UAPPROVER"))
+        if state == "done":
+            cli.main(["done", RID, "Finished the first milestone."])
 
 
-def test_an_old_closed_card_no_longer_blocks_a_new_ask(slack, tmp_path, monkeypatch):
-    submit(tmp_path, about="B-72")
-    cli.main(["withdraw", RID, "Not going ahead."])
-    later = store.now() + timedelta(days=15)
+@pytest.mark.parametrize("state,_", SETTLED)
+def test_a_settled_card_blocks_a_new_submit_regardless_of_age(slack, tmp_path, capsys, monkeypatch, state, _):
+    submit(tmp_path, about="PL-72")
+    settle(state)
+    later = store.now() + timedelta(days=35)
     monkeypatch.setattr(store, "now", lambda: later)
-    submit(tmp_path, about="B-72")
-    assert len(store.all_records()) == 2
+    draft = str(tmp_path / "card.json")
+    err = refuse(["submit", draft], capsys)
+    assert f"{RID} ({state})" in err and "--allow-parallel WHY" in err
+    assert f'`approvals reopen {RID} --reason "..."`, then `approvals revise {RID} <card.json>`' in err
+    fork = payload(tmp_path / "fork.json", about="PL-72", continues=RID)
+    assert f"approvals revise {RID}" in refuse(["submit", fork, "--allow-parallel", "Independent work"], capsys)
+    with pytest.raises(store.Refused, match="historical"):
+        store.create({"status": "pending", "versions": [{"card": {"about": "PL-72", "continues": RID}}],
+                      "allow_parallel": "Independent work"})
+    assert len(store.all_records()) == len(slack[1]) == 1
+    cli.main(["submit", draft, "--allow-parallel", "Independent rollout on an unrelated surface"])
+    assert store.load("AP-0002")["status"] == "pending"
+
+
+def test_a_set_cannot_fork_an_existing_settled_card(slack, tmp_path, capsys):
+    submit(tmp_path, about="PL-72")
+    settle("approved")
+    another = payload(tmp_path / "another.json", about="PL-72")
+    assert f"{RID} (approved)" in refuse(["submit", str(tmp_path / "card.json"), another], capsys)
+    assert len(store.all_records()) == len(slack[1]) == 1
 
 
 def test_transfer_keeps_thread_history_and_routes_to_the_new_owners_seat(slack, tmp_path, capsys):
@@ -247,22 +261,27 @@ def test_transfer_clears_the_old_route_when_the_new_seats_session_is_unknown(sla
     assert store.load(RID)["status"] == "withdrawn"
 
 
-@pytest.mark.parametrize("state", ["withdrawn", "expired"])
-def test_reopen_keeps_the_old_proposal_and_discussion_and_only_the_next_version_can_be_approved(slack, tmp_path, state):
+@pytest.mark.parametrize("state,kind", SETTLED)
+def test_reopen_archives_the_settled_version_and_requires_a_new_one(slack, tmp_path, monkeypatch, state, kind):
     submit(tmp_path, about="F-72")
     store.update(RID, lambda r: core.take_replies(r, [("12.1", "Check the full set.")]))
-    if state == "withdrawn":
-        cli.main(["withdraw", RID, "The premise wasn't ready."])
-    else:
-        store.update(RID, core.expire)
+    settle(state)
+    store.update(RID, lambda r: r.update(answers={"first": {"verdict": "approved", "words": "That row stands"}}))
     before = store.load(RID)
+    when = store.now()
+    monkeypatch.setattr(store, "now", lambda: when)
     cli.main(["reopen", RID, "--reason", "We checked the missing case."])
     rec = store.load(RID)
     assert rec["status"] == "revising" and rec["thread_ts"] == before["thread_ts"]
     assert len(rec["versions"]) == len(before["versions"]) == 1
     assert rec["versions"][0]["card"] == before["versions"][0]["card"]
-    assert rec["events"][:-1] == before["events"] and rec["events"][-1]["from_status"] == state
-    assert rec["events"][-1]["text"] == "We checked the missing case."
+    for key in ("decision", "answers", "withdrawn", "done"):
+        assert rec["versions"][0].get(key) == before.get(key) and key not in rec
+    assert rec["reopened"] == {"version": 1, "from_status": state, "kind": kind, "reason": "We checked the missing case.",
+                               "at": rec["events"][-1]["at"]}
+    assert rec["events"][:-1] == before["events"]
+    assert rec["events"][-1]["kind"] == "reopened" and rec["events"][-1]["text"] == "We checked the missing case."
+    assert rec["events"][-1]["from_status"] == state and rec["events"][-1]["reopen_kind"] == kind
     assert core.decide(rec, 1, "approved", "UAPPROVER") == "reopened"
     rendered = json.dumps(slack[2][-1][1])
     assert "Reopened, waiting for a new version" in rendered and "|approve" not in rendered
@@ -270,6 +289,9 @@ def test_reopen_keeps_the_old_proposal_and_discussion_and_only_the_next_version_
     updated = store.load(RID)
     assert updated["status"] == "pending" and updated["thread_ts"] == before["thread_ts"]
     assert len(updated["versions"]) == 2 and not updated.get("reopened")
+    assert updated["versions"][1]["reopen_kind"] == kind
+    assert updated["versions"][0] == rec["versions"][0] and not updated.get("answers")
+    assert core.decide(updated, 1, "approved", "UAPPROVER") == "stale"
 
 
 def test_a_real_new_seat_can_reopen_and_revive_a_withdrawn_card(slack, tmp_path):
@@ -283,24 +305,122 @@ def test_a_real_new_seat_can_reopen_and_revive_a_withdrawn_card(slack, tmp_path)
     assert rec["versions"][0]["withdrawn"]["text"] == "The proposal wasn't ready."
 
 
-@pytest.mark.parametrize("state", ["approved", "done", "declined"])
-def test_decided_cards_are_not_reopened_and_allow_new_milestones(slack, tmp_path, capsys, state):
+@pytest.mark.parametrize("state,default_kind", SETTLED)
+def test_revise_settled_card_posts_a_new_round_under_the_original_receipt(slack, tmp_path, state, default_kind):
     submit(tmp_path, about="CR-72")
-    store.update(RID, lambda r: core.decide(r, 1, "declined" if state == "declined" else "approved", "UAPPROVER"))
-    if state == "done":
-        cli.main(["done", RID, "Checked the first milestone."])
-    err = refuse(["reopen", RID], capsys)
-    assert f"{RID} is {state}" in err and f'"continues": "{RID}"' in err and "new milestone" in err
-    assert "Only an open card" in refuse(["transfer", RID, "--to-agent", "research-editor"], capsys)
-    assert "Only pending or revising" in refuse(["status", RID, "--continues", "AP-0213"], capsys)
-    submit(tmp_path, about="CR-72")
-    assert store.load(RID)["status"] == state and store.load("AP-0002")["status"] == "pending"
+    settle(state)
+    before = store.load(RID)
+    thread = before["thread_ts"]
+    # A reply on the settled card must still result in a full card in its thread.
+    if state != "expired":
+        store.update(RID, lambda r: core.take_replies(r, [("12.1", "Can we limit this to the first cohort?")]))
+    changes = ["Limited to the first cohort", "Added a cap of $200"]
+    kind = "revision" if default_kind == "milestone" else "milestone"
+    draft = dict(SAMPLES["money"], about="CR-72", round_label="First cohort", reopen_kind=kind, addressed_changes=changes)
+    cli.main(["revise", RID, payload(tmp_path / "revision.json", **draft)])
+    rec = store.load(RID)
+    previous, current = rec["versions"]
+    assert rec["status"] == "pending" and rec["thread_ts"] == thread
+    assert (current["reopen_kind"], current["round_label"], current["card"]["addressed_changes"]) == (kind, "First cohort", changes)
+    assert previous["card"] == before["versions"][0]["card"]
+    for key in ("decision", "answers", "withdrawn", "done"):
+        assert previous.get(key) == before.get(key) and not rec.get(key)
+    reopened, revised = rec["events"][-2:]
+    assert (reopened["kind"], reopened["version"], reopened["from_status"], reopened["text"]) == (
+        "reopened", 1, state, " ".join(changes))
+    assert reopened["reopen_kind"] == kind
+    assert (revised["kind"], revised["version"]) == ("revised", 2)
+    posts = slack[1]
+    blocks, _, options = next(post for i, post in enumerate(posts, 1) if f"{i}.1" == current["copy_ts"])
+    assert options["thread_ts"] == thread
+    rendered = json.dumps(blocks, ensure_ascii=False)
+    assert "First cohort" in rendered and "What Changed Since Your Last Note" in rendered
+    assert all(f"• {line}" in rendered for line in changes)
+    assert "Prior decisions" in rendered and "*v1*" in rendered
+    assert {el["value"] for b in blocks if b["type"] == "actions" for el in b["elements"] if "value" in el} >= {
+        f"{RID}|2|approve", f"{RID}|2|change", f"{RID}|2|decline"}
+    receipt = [blocks for ts, blocks in slack[2] if ts == thread][-1]
+    assert len(receipt) == 1 and receipt[0]["accessory"]["value"] == f"{RID}|1|see"
+    assert receipt[0]["text"]["text"] in rendered
+    assert digest.waiting(rec)
+    assert core.decide(rec, 2, "approved", "UAPPROVER") == "ok"
+
+
+def test_two_step_reopen_carries_the_round_label_and_kind(slack, tmp_path):
+    submit(tmp_path)
+    settle("declined")
+    cli.main(["reopen", RID, "--kind", "milestone", "--round-label", "First cohort"])
+    assert store.load(RID)["reopened"]["round_label"] == "First cohort"
+    revise(tmp_path)
+    rec = store.load(RID)
+    v = rec["versions"][-1]
+    assert v["reopen_kind"] == "milestone" and v["round_label"] == "First cohort"
+    assert "First cohort" in json.dumps(cards.card_blocks(rec, 2))
+
+
+@pytest.mark.parametrize("field,value", [
+    ("reopen_kind", "followup"), ("reopen_kind", None), ("round_label", 42), ("round_label", "x" * 61),
+    ("addressed_changes", "A change"), ("addressed_changes", []), ("addressed_changes", ["change"] * 11),
+    ("addressed_changes", [" "]), ("addressed_changes", [42]), ("addressed_changes", ["x" * 241]),
+])
+def test_round_metadata_is_validated(field, value):
+    assert any(error.startswith(field) for error in cards.validate(dict(MONEY_REVISION, **{field: value}), revision=True))
+
+
+def test_a_new_round_returns_to_the_current_and_next_morning_list(slack, tmp_path, monkeypatch):
+    morning = datetime(2026, 12, 7, 8, 0, tzinfo=timezone.utc)
+    now = morning - timedelta(hours=2)
+    monkeypatch.setattr(store, "now", lambda: now)
+    monkeypatch.setattr(slackapi, "message_url", lambda ts, **kw: f"https://slack.test/p{ts}")
+    submit(tmp_path)
+    settle("done")
+    store.update(RID, lambda r: core.add_status(r, "The first cohort needs its report.", "waiting"))
+    now = morning
+    digest.tick()
+    assert not digest.load_state()["listed"]
+    now += timedelta(hours=1)
+    cli.main(["reopen", RID, "--reason", "The next cohort is ready."])
+    digest.tick()
+    assert not digest.load_state()["listed"]
+    revise(tmp_path)
+    rec = store.load(RID)
+    digest.tick()
+    assert digest.load_state()["listed"] == [RID]
+    digest_ts = digest.load_state()["ts"]
+    updated = json.dumps([blocks for ts, blocks in slack[2] if ts == digest_ts][-1])
+    assert f"https://slack.test/p{rec['versions'][-1]['copy_ts']}|{RID}" in updated
+    assert f"{RID}|2|approve" in updated
+    digest.tick(morning + timedelta(days=1))
+    assert digest.load_state()["listed"] == [RID]
+
+
+def test_a_second_round_keeps_both_receipts_in_the_thread(slack, tmp_path, monkeypatch):
+    submit(tmp_path)
+    settle("approved")
+    revise(tmp_path, round_label="First cohort")
+    first = store.load(RID)
+    settle("declined")
+    deleted = []
+    monkeypatch.setattr(slackapi, "delete", lambda ts, **kw: deleted.append(ts))
+    revise(tmp_path, round_label="Second cohort")
+    rec = store.load(RID)
+    previous, current = rec["versions"][1:]
+    assert rec["thread_ts"] == first["thread_ts"] and current["copy_ts"]
+    assert previous["copy_ts"] == first["versions"][1]["copy_ts"] and not deleted
+    receipt = [blocks for ts, blocks in slack[2] if ts == previous["copy_ts"]][-1]
+    assert len(receipt) == 1 and "*v2* · First cohort · Declined" in receipt[0]["text"]["text"]
+    root = [blocks for ts, blocks in slack[2] if ts == rec["thread_ts"]][-1]
+    assert len(root) == 1 and "*v1* · Approved" in root[0]["text"]["text"]
 
 
 def test_remote_submit_is_refused_at_the_file_hub(hubbox, slack, tmp_path, capsys):
     submit(tmp_path, about="B-72")
-    assert "already has AP-0001" in refuse(["submit", str(tmp_path / "card.json")], capsys)
+    settle("approved")
+    draft = str(tmp_path / "card.json")
+    assert f"approvals revise {RID}" in refuse(["submit", draft], capsys)
     assert config.COUNTER.read_text() == "2" and len(slack[1]) == 1
+    cli.main(["submit", draft, "--allow-parallel", "Independent rollout on an unrelated surface"])
+    assert store.load("AP-0002")["status"] == "pending"
 
 
 def test_simultaneous_submits_cannot_both_create_the_same_open_card(slack):
@@ -318,7 +438,8 @@ def test_simultaneous_submits_cannot_both_create_the_same_open_card(slack):
 
 
 def test_backfill_survives_a_record_that_protects_the_proposal_json(slack, tmp_path, monkeypatch):
-    submit(tmp_path, about="PL-72", continues="AP-1570")
+    submit(tmp_path, about="PL-72")
+    store.update(RID, lambda r: legacy_continue(r, "AP-1570"))
     saved = store.load(RID)
     immutable = deepcopy(saved["versions"][0]["card"])
     record = store.Record("http://unused.test", "made-up")

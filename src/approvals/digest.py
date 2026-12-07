@@ -2,10 +2,9 @@
 approver, kept current all day as they answer. The approver gets a fresh one any time by posting in the channel,
 and answers a card from it in one tap: Approve, Deny, or Remove it from the list.
 
-Cards pile up in the channel and the approver loses track of which still wait on them; one card closed
-unanswered is one the agent drops. The list is what's left, so a line that stops waiting on them is struck
-through with what happened rather than removed. Cards that arrive after the list is posted are in the channel
-as usual and in the next list. Only the newest list is kept current; the one it replaces shrinks to a link to it.
+Cards pile up in the channel and the approver loses track of which still wait on them. A line that stops
+waiting is struck through with what happened. New cards join the next list, and a settled card with a new
+version returns to the current list. Only the newest list is kept current.
 """
 import hashlib
 import json
@@ -49,7 +48,8 @@ def _save_state(st, target=None):
 
 def waiting(rec):
     """Waiting on the approver: a card or question he hasn't answered, or a yes with a condition only he can clear."""
-    return not cards.handed(rec) and ((rec["status"] in WAITING and not cards.waiting_on(rec)) or bool(cards.on_you(rec)))
+    return (not rec.get("reopened") and not cards.handed(rec)
+            and ((rec["status"] in WAITING and not cards.waiting_on(rec)) or bool(cards.on_you(rec))))
 
 
 def _ours(rec):
@@ -103,6 +103,8 @@ def _outcome(rec, day):
     if s == "declined":
         return f"❌ {who} declined it, {_at(datetime.fromisoformat(d['at']), day)}"
     if s == "revising":
+        if rec.get("reopened"):
+            return "🔄 Reopened, waiting for a new version"
         reply = cards.last_reply(rec)
         member = cards.teammate(rec, reply)
         who = cards.esc(member) if member else "You"
@@ -161,7 +163,8 @@ def _line(rec, day, detail=None, team=False):
     """The card, linked, then one gray line; a card waiting on the approver's answer gets its buttons under them. A
     card no longer waiting is struck through."""
     emoji = cards.kind_mark(rec["versions"][-1]["card"])
-    link = f"<{slackapi.message_url(rec['thread_ts'], **config.channel_args(rec))}|{rec['id']}>"
+    ts = core.card_ts(rec) if any(v.get("reopen_kind") for v in rec["versions"]) else rec["thread_ts"]
+    link = f"<{slackapi.message_url(ts, **config.channel_args(rec))}|{rec['id']}>"
     if team and cards.handed(rec):
         send = cards.also_on(rec, len(rec["versions"]))
         name = cards.esc(send["name"])
@@ -289,6 +292,11 @@ def _tick(now, asked, target=None):
         return
     if not st:
         return
+    added = [r["id"] for r in records if r["id"] not in st["listed"] and r["id"] not in st.get("team", [])
+             and waiting(r) and any(v.get("reopen_kind") for v in r["versions"])]
+    if added:
+        st["listed"] += added
+        st["closed"] = [rid for rid in st["closed"] if rid not in added]
     _, _, content = render(st, records)
     if content == st.get("content"):
         return

@@ -125,6 +125,8 @@ def _places_help():
 GALLERY_MAX, PARTS_MAX, OPTIONS_MAX, ITEMS_MAX, LINKS_MAX, SET_MAX = 10, 10, 10, 100, 5, 10
 LABEL_MAX, NOTE_MAX, BUTTON_MAX, EDIT_MAX, BLOCKS_MAX, WHY_MAX = 150, 200, 75, 3000, 50, 400
 ACTIONS_MAX = 25
+REOPEN_KINDS = ("revision", "milestone")
+ROUND_LABEL_MAX = 60
 SHAPES = ("parts", "options", "items")
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".gif", ".webp"}
 VIDEO_EXTS = {".mp4", ".mov"}
@@ -406,7 +408,7 @@ def _validate_meta_table(table):
     return errs
 
 
-def validate(card, revision=False, previous=None, card_id=None):
+def validate(card, revision=False, previous=None, card_id=None, new_round=False):
     errs = _validate_meta_audit(card) if _requires_meta_audit(card) or (previous and _requires_meta_audit(previous)) else []
     t = card.get("type")
     if not isinstance(t, str) or t not in TYPES:
@@ -427,6 +429,14 @@ def validate(card, revision=False, previous=None, card_id=None):
         errs.append('continues must be an approval ID, for example "AP-1234"')
     elif card_id is not None and card.get("continues") == card_id:
         errs.append(f"{card_id} cannot continue itself. Name the earlier approval.")
+    if "reopen_kind" in card and card["reopen_kind"] not in REOPEN_KINDS:
+        errs.append('reopen_kind must be "revision" or "milestone"')
+    if "round_label" in card and not (isinstance(card["round_label"], str) and len(card["round_label"]) <= ROUND_LABEL_MAX):
+        errs.append(f"round_label must be text, up to {ROUND_LABEL_MAX} characters")
+    if "addressed_changes" in card:
+        addressed = card["addressed_changes"]
+        if not (isinstance(addressed, list) and 1 <= len(addressed) <= 10 and all(_text(line, 240) for line in addressed)):
+            errs.append("addressed_changes must be a list of 1 to 10 non-empty strings, up to 240 characters each")
     if not revision:
         stands = card.get("stands")
         if not _valid_stands(stands):
@@ -466,15 +476,25 @@ def validate(card, revision=False, previous=None, card_id=None):
         errs.append('stop and action go together, when the card comes out of a Process V2: the stop\'s address and the '
                     'action\'s number as pd prints them under the ask ("stop": "PV-29:9", "action": 2); a card from no '
                     'process names neither')
-    if revision and not str(card.get("changes", "")).strip():
+    if new_round:
+        if not (_text(card.get("changes")) or card.get("addressed_changes") or _text(card.get("answers"), 400)):
+            errs.append("Say what changed from the last decision in addressed_changes, changes, or answers.")
+    elif revision and not str(card.get("changes", "")).strip():
         errs.append("changes is required on a new version: say what changed from the last one")
     errs += _validate_recipients(card)
     errs += _validate_shapes(card)
     limit = _block_limit(card)
-    if not errs and (n := len(card_blocks(_stub(card), 1, "open"))) > limit:
-        bound = f"this card can use {limit}" if limit < BLOCKS_MAX else f"a message holds {BLOCKS_MAX}"
-        errs.append(f"too much for one card: it needs {n} Slack blocks and {bound}; "
-                    "move detail to evidence, or send it as a set of cards, one decision each")
+    if not errs:
+        stub = _stub(card)
+        if new_round:
+            version = stub["versions"][0]
+            stub["versions"].insert(0, {"n": 1, "card": previous or card, "settled_status": "approved"})
+            version["n"] = 2
+            version["reopen_kind"] = card.get("reopen_kind") or "revision"
+        if (n := len(card_blocks(stub, len(stub["versions"]), "open"))) > limit:
+            bound = f"this card can use {limit}" if limit < BLOCKS_MAX else f"a message holds {BLOCKS_MAX}"
+            errs.append(f"too much for one card: it needs {n} Slack blocks and {bound}; "
+                        "move detail to evidence, or send it as a set of cards, one decision each")
     return errs
 
 
@@ -927,6 +947,10 @@ def version_label(n):
     return f"v{n}"
 
 
+def revision_summary(card):
+    return card.get("changes") or card.get("answers") or " ".join(card.get("addressed_changes") or [])
+
+
 # ---------- what happened after the card went up ----------
 
 def answer_line(a, deadline=None, member=None):
@@ -958,7 +982,8 @@ def pending_lines(rec, part=None):
     It waits on one party at a time, so a 'waiting' line replaces an earlier 'waiting on you' and the other way round.
     And a 'waiting on you' line stops standing once the approver answers after it: his answer is what it waited for.
     Without both, an approved card stayed on his list as waiting on him for a line its agent posted before his yes."""
-    lines = _scope(rec, part)
+    version = next((v for v in reversed(rec.get("versions") or []) if "timeline_start" in v), {})
+    lines = [e for e in (rec.get("timeline") or [])[version.get("timeline_start", 0):] if e.get("part") == part]
     done_at = rec["done"]["at"] if part is None and rec.get("done") else ""
     answer = ((rec.get("answers") or {}).get(part) if part else rec.get("decision")) or {}
     last_done = max([i for i, e in enumerate(lines) if e["kind"] == "done"] or [-1])
@@ -1212,7 +1237,8 @@ def _card_blocks(rec, n, mode, compact=False, origin=True, deputy=True):
         mode = "open"
     if origin:
         blocks += origin_blocks(rec, include_quote=mode != "final" and origin != "link")
-    if n > 1 and card.get("changes"):
+    if n > 1 and (card.get("changes") or card.get("addressed_changes") or card.get("round_label")
+                  or rec["versions"][n - 1].get("reopen_kind")):
         blocks += _version_note(rec, n, card, mode)
     blocks += _proposal(rec, n, mode)
     proposal_end = len(blocks)
@@ -1517,13 +1543,51 @@ def _replaced_blocks(rec, n):
     new is plain to see. The version as it was opens from its button."""
     blocks = [test_tag()] if rec.get("test") else []
     where = "below" if rec["versions"][-1].get("copy_ts") else "at the top"
-    line = md(f"{version_label(n)}, replaced by {version_label(len(rec['versions']))} {where}.")
+    v = rec["versions"][n - 1]
+    text = (_settled_receipt(v) if v.get("settled_status") else
+            f"{version_label(n)}, replaced by {version_label(len(rec['versions']))} {where}.")
+    line = md(text)
     line["accessory"] = button(f"See {version_label(n)}", f"{rec['id']}|{n}|see")
     return blocks + [line]
 
 
+def _settled_receipt(version):
+    state = version["settled_status"]
+    decision = version.get("decision") or {}
+    detail = version.get("done") if state == "done" else version.get("withdrawn") if state == "withdrawn" else decision
+    at = f" · {when(datetime.fromisoformat(detail['at']))}" if detail and detail.get("at") else ""
+    label = version.get("round_label") or version["card"].get("round_label")
+    name = f" · {esc(label)}" if label else ""
+    outcome = {"approved": "Approved", "done": "Approved and done", "declined": "Declined",
+               "withdrawn": "Withdrawn", "expired": "Expired without an answer"}[state]
+    pick = f" ({esc(decision['choice'])})" if decision.get("choice") else ""
+    return f"*{version_label(version['n'])}*{name} · {outcome}{pick}{at}"
+
+
 def _version_note(rec, n, card, mode):
     """What changed, the approver's words that led to it, and a button to the version before."""
+    v = rec["versions"][n - 1]
+    label = v.get("round_label") or card.get("round_label")
+    addressed = card.get("addressed_changes")
+    if v.get("reopen_kind") or label or addressed:
+        head = f"🔄 *Version {n}*" + (f" · {esc(label)}" if label else "")
+        note = md(head)
+        if mode != "view":
+            note["accessory"] = button(f"See {version_label(n - 1)}", f"{rec['id']}|{n - 1}|see")
+        lines = [f"• {esc(line.strip())}" for line in addressed] if addressed else [bullets(esc(revision_summary(card)))]
+        out = [note]
+        section = "*What Changed Since Your Last Note*"
+        for line in lines:
+            if len(section) + 1 + len(line) > 2990:
+                out.append(md(section))
+                section = line
+            elif line:
+                section += "\n" + line
+        out.append(md(section))
+        prior = [version for version in rec["versions"][:n - 1] if version.get("settled_status")]
+        if prior:
+            out.append(md("*Prior decisions*\n" + "\n".join(_settled_receipt(version) for version in prior[-3:])))
+        return out
     prev_at = rec["versions"][n - 2].get("posted_at") or ""
     said = [e for e in rec.get("events") or [] if e["kind"] in ("feedback", "answer") and e["at"] >= prev_at and e.get("text")]
     note = md(f"🔄 *Version {n}* · {esc(card['changes'])}")
@@ -1570,7 +1634,9 @@ def _proposal(rec, n, mode):
         elif mode != "open" or any(o.get("title") for o in opts):
             blocks.append(option_lines(opts, card.get("pick")))
     if card.get("items"):
-        blocks += _items(card, rec.get("decision") if mode == "final" else None)
+        decision = rec["versions"][n - 1].get("decision") if mode == "view" else (
+            rec.get("decision") if mode == "final" else None)
+        blocks += _items(card, decision)
     if card.get("parts"):
         blocks += _rows(rec, n, mode)
     return blocks
@@ -1755,7 +1821,10 @@ def _rows(rec, n, mode):
     card, files, videos = v["card"], v.get("files") or {}, v.get("videos") or {}
     prev = rec["versions"][n - 2]["card"].get("parts") or [] if n > 1 else []
     prev_by_id = {part_id(p, j): p for j, p in enumerate(prev, 1)}
-    answers = rec.get("answers") or {} if mode in ("open", "final", "view") else {}
+    current = n == len(rec["versions"]) and not rec.get("reopened")
+    answers = (rec.get("answers") if current else v.get("answers")) or {}
+    if mode not in ("open", "final", "view"):
+        answers = {}
     deadline = datetime.fromisoformat(rec["deadline"])
     out = [{"type": "divider"}]
     for j, p in enumerate(card["parts"], 1):
@@ -1773,7 +1842,9 @@ def _rows(rec, n, mode):
         out += [quote_block(q) for q in p.get("quotes") or []]   # the row's own words, right above its buttons
         if p.get("options") and (mode == "view" or any(o.get("title") for o in p["options"])):
             out.append(option_lines(p["options"], p.get("pick")))
-        under = ([answer_line(a, deadline, teammate(rec, a))] if a else []) + status_lines(rec, pid)
+        under = ([answer_line(a, deadline if current else None, teammate(rec, a))] if a else [])
+        if current:
+            under += status_lines(rec, pid)
         if under:
             out.append(ctx("\n".join(under)))
         if not a and mode == "open":
@@ -1785,18 +1856,23 @@ def _rows(rec, n, mode):
 
 
 def _row_buttons(rec, n, j, p):
-    card = rec["versions"][n - 1]["card"]
+    v = rec["versions"][n - 1]
+    card = v["card"]
+    change = card.get("change_label") or ("Request Changes" if v.get("reopen_kind") else None)
+    no = p.get("no_label") or ("Decline" if v.get("reopen_kind") else None)
     base = f"{rec['id']}|{n}|p{j}"
     if p.get("options"):
         row = [button(option_button(o), f"{base}:pick:{i}", "primary" if o["name"] == p.get("pick") else None)
                for i, o in enumerate(p["options"])]
-        if p.get("no_label"):
-            row.append(button(p["no_label"], f"{base}:decline", "danger"))
+        if change and v.get("reopen_kind"):
+            row.append(button(change, f"{base}:change"))
+        if no:
+            row.append(button(no, f"{base}:decline", "danger"))
         return row
     row = [button(p.get("yes_label") or card.get("yes_label") or "Approve", f"{base}:approve", "primary")]
-    if card.get("change_label"):
-        row.append(button(card["change_label"], f"{base}:change"))
-    row.append(button(p.get("no_label") or card.get("no_label") or "No", f"{base}:decline", "danger"))
+    if change:
+        row.append(button(change, f"{base}:change"))
+    row.append(button(p.get("no_label") or card.get("no_label") or no or "No", f"{base}:decline", "danger"))
     if (rec["versions"][n - 1].get("files") or {}).get(f"part:{j}"):
         row.append(full_size("See it", rec, n, f"part:{j}"))
     return row
@@ -1816,7 +1892,8 @@ def approve_all_rows(rec):
 
 def _buttons(rec, n):
     """The card's own buttons: a yes and a no, a pick, or a batch; for a set, Approve all."""
-    card = rec["versions"][n - 1]["card"]
+    v = rec["versions"][n - 1]
+    card = v["card"]
     t = TYPES[card["type"]]
     base = f"{rec['id']}|{n}"
     reads = [button(q["button"], f"{base}|read:{i}") for i, q in enumerate(card.get("quotes") or []) if q.get("button")]
@@ -1833,12 +1910,13 @@ def _buttons(rec, n):
         row.append(button(card.get("yes_label") or t["yes"], f"{base}|approve", yes_style))
         if card.get("items"):
             row.append(button("Pick which", f"{base}|items"))
-    if card.get("change_label"):
-        row.append(button(card["change_label"], f"{base}|change"))
+    change = card.get("change_label") or ("Request Changes" if v.get("reopen_kind") else None)
+    if change:
+        row.append(button(change, f"{base}|change"))
     if editable_quote(card) is not None:
         row.append(button("Edit the words", f"{base}|edit"))
     row += reads
-    no = card.get("no_label") or (None if card.get("options") else t["no"])
+    no = card.get("no_label") or ("Decline" if v.get("reopen_kind") else None if card.get("options") else t["no"])
     if no:
         row.append(button(no, f"{base}|decline", "danger" if t.get("yes_style") != "danger" else None))
     return row
@@ -1899,6 +1977,8 @@ def _final_blocks(rec, n):
     if yes := yes_line(rec, card):
         blocks.append(yes)
     blocks += origin_blocks(rec, include_quote=False)
+    if rec.get("reopened") and rec["versions"][n - 1].get("settled_status"):
+        blocks.append(md(_settled_receipt(rec["versions"][n - 1])))
     blocks += _timeline_blocks(rec, card)
     if card.get("offer") and _verdict(rec) == "approved":
         blocks += _offer_blocks(rec, n, card)

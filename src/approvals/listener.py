@@ -604,7 +604,7 @@ class Listener:
         for rec in self.watched():
             recs[config.card_target(rec)["channel"], rec["thread_ts"]] = (rec, None)
             send = cards.also_on(rec, len(rec["versions"]))
-            if send and send.get("sent_at") and not send.get("handed_back_at") and rec["status"] not in core.FINAL:
+            if send and send.get("sent_at") and not send.get("handed_back_at") and not rec.get("reopened") and rec["status"] not in core.FINAL:
                 recs[send["channel"], send["ts"]] = (rec, send)
         if not recs:
             return
@@ -644,7 +644,7 @@ class Listener:
         def apply(r):
             if send:
                 seen = cards.also_on(r, len(r["versions"]))
-                if not seen or seen.get("ts") != thread or seen.get("handed_back_at") or r["status"] in core.FINAL:
+                if not seen or seen.get("ts") != thread or seen.get("handed_back_at") or r.get("reopened") or r["status"] in core.FINAL:
                     return []
             else:
                 seen = r
@@ -726,7 +726,7 @@ class Listener:
                     log.info("%s expired", rec["id"])
                 rec = store.load(rec["id"])
             send = cards.also_on(rec, len(rec["versions"]))
-            if (send and not any(send.get(k) for k in ("sent_at", "handed_back_at", "skipped"))
+            if (send and not rec.get("reopened") and not any(send.get(k) for k in ("sent_at", "handed_back_at", "skipped"))
                     and (not send.get("send_after") or store.parse(send["send_after"]) <= store.now())):
                 self.send_also(rec, send)
                 rec = store.load(rec["id"])

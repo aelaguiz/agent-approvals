@@ -117,7 +117,7 @@ def cited_cards(draft, skip_id=None):
     return cited
 
 
-FINAL = {"approved", "declined", "expired", "done", "withdrawn"}
+FINAL = store.SETTLED
 CLOSED = {"approved", "declined", "done", "withdrawn"}   # a reply now is about a settled request
 REPLIES = {"feedback", "answer", "comment"}
 SKIP_ON_DONE = {"decision", "again", "handed", "expired"}  # never suppresses new human REPLIES
@@ -1393,7 +1393,7 @@ def expire(rec):
 def conversation_send(rec):
     """The current direct message that should also show the card's conversation."""
     send = cards.also_on(rec, len(rec["versions"]))
-    if (send and send.get("sent_at") and not send.get("handed_back_at") and rec["status"] not in FINAL
+    if (send and send.get("sent_at") and not send.get("handed_back_at") and not rec.get("reopened") and rec["status"] not in FINAL
             and (send.get("handed") or cards.responded(rec, send))):
         return send
 
@@ -1419,7 +1419,14 @@ def refresh_cards(rec):
     latest = len(rec["versions"])
     mode = mode_for(rec)
     if rec.get("thread_ts"):   # a card made without a Slack post has no message to redraw (AP-1942, November 21, 2026)
-        slackapi.update(rec["thread_ts"], cards.card_blocks(rec, latest, mode), cards.card_text(rec, latest), **config.channel_args(rec))
+        root, root_mode = latest, mode
+        if rec["versions"][-1].get("copy_ts") and any(v.get("settled_status") for v in rec["versions"][:-1]):
+            # Keep the receipt on the root if the settled version was shown there without its own thread post.
+            root = next((v["n"] for v in reversed(rec["versions"][:-1])
+                         if v.get("settled_status") and not v.get("copy_ts")), 1)
+            root_mode = "replaced"
+        slackapi.update(rec["thread_ts"], cards.card_blocks(rec, root, root_mode), cards.card_text(rec, root),
+                        **config.channel_args(rec))
     source = rec.get("thread") or {}
     if source.get("small_ts"):
         try:
@@ -1446,7 +1453,8 @@ def refresh_and_clear(rid):
 
     def clear(r):
         # A newer answer may have redrawn the DM while this refresh was still writing to Slack.
-        r["card_dirty"] = r.get("group") != rec.get("group") or bool(r.get("also") and r != rec)
+        r["card_dirty"] = (any(r.get(key) != rec.get(key) for key in ("group", "status", "versions"))
+                           or bool(r.get("also") and r != rec))
     store.update(rid, clear)
 
 
