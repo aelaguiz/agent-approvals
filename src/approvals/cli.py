@@ -144,12 +144,9 @@ def _record_local_prep(kind, seat, key):
 
 
 def _card_prep_keys(card):
-    """Per-card keys so a seat's read/prompt on Card A never silently waives Q1-Q4 on a different Card B."""
-    keys = [hashlib.sha256(json.dumps(card, sort_keys=True, default=str).encode("utf-8")).hexdigest()[:16]]
-    title = " ".join(str(card.get("title") or "").strip().lower().split())
-    if title:
-        keys.append("t:" + hashlib.sha256(title.encode("utf-8")).hexdigest()[:16])
-    return keys
+    """Per-card hash bound strictly to (card + primitive_check) so editing the card or its primitive_check
+    answers after `approvals read` invalidates the receipt and requires a fresh read (ST-15828 / RUN-5043)."""
+    return [hashlib.sha256(json.dumps(card, sort_keys=True, default=str).encode("utf-8")).hexdigest()[:16]]
 
 
 def _has_local_prep(seat, card_keys):
@@ -157,32 +154,37 @@ def _has_local_prep(seat, card_keys):
     data = _read_local_prep()
     s = seat or ""
     for key in card_keys:
-        for kind in ("read", "submit_prompted"):
-            ts = data.get(f"{kind}:{s}:{key}")
-            if isinstance(ts, (int, float)) and now - ts <= _PREP_TTL_SECONDS:
-                return True
+        ts = data.get(f"read:{s}:{key}")
+        if isinstance(ts, (int, float)) and now - ts <= _PREP_TTL_SECONDS:
+            return True
     return False
 
 
 def _enforce_submit_prep_gate(card, a):
-    """Surface Q1-Q4 once per card at submit if this seat has not run approvals read on this card (RUN-4898 / I-291).
-    Scoped per card (hash + normalized title) rather than per card_type so a seat's earlier guide/read on a
-    different card of the same type cannot silently waive Q1-Q4 on a teammate's pre-built card.json."""
+    """Hard-block submit until the card carries 4 concrete non-stub primitive_check answers AND this seat
+    ran `approvals read` on the exact (card + primitive_check) hash (ST-15828 / RUN-5043 / I-291)."""
     if getattr(a, "test", False):
         return
     card_type = card.get("type") or ""
+    pc_errors = reader.validate_primitive_check(card)
+    if pc_errors:
+        _die(
+            f"Card not posted yet: {card_type or 'approval'} card failed `primitive_check` gate:\n- "
+            + "\n- ".join(pc_errors)
+            + "\n\nAdd a non-card-facing `primitive_check` object (stripped before posting; never shown to Amir) "
+            "with concrete written answers (>=20 chars each) to `q1_base_today`, `q2_missing_primitive`, "
+            "`q3_retiring_or_replaced`, and `q4_first_step_without_this_card`, then run `approvals read <card>` "
+            "before `approvals submit`.\n\n"
+            + reader.PRIMITIVE_QUESTIONS
+        )
     seat = _prep_seat(card.get("agent") or getattr(a, "agent", None))
     card_keys = _card_prep_keys(card)
     if _has_local_prep(seat, card_keys):
         return
-    for key in card_keys:
-        _record_local_prep("submit_prompted", seat, key)
     _die(
-        f"Card not posted yet: this seat has not run `approvals read` on this {card_type} card before submitting.\n\n"
-        f"{reader.PRIMITIVE_QUESTIONS}\n\n"
-        f"If any answer changes the card or shows an unapproved/unshipped upstream base, hold this card and move the "
-        f"missing base first. Otherwise run `approvals read <card>` or re-run `approvals submit` once you have answered "
-        f"Q1-Q4 in writing."
+        f"Card not posted yet: this seat has not run `approvals read` on this exact {card_type} card + "
+        f"`primitive_check` answers before submitting. Run `approvals read <card>` so the cold reader audits "
+        f"both the card and your written `primitive_check` answers, then re-run `approvals submit`."
     )
 
 
@@ -330,8 +332,6 @@ def cmd_read(a):
     for card in loaded:
         if card.get("type"):
             seat = _prep_seat(card.get("agent"))
-            for key in _card_prep_keys(card):
-                _record_local_prep("read", seat, key)
             try:
                 store.record_prep_run("read", card["type"], seat,
                                       card_id=card.get("id") or card.get("continues"))
@@ -354,11 +354,15 @@ def cmd_read(a):
         futures = [pool.submit(reader.run, brief, which) for brief in briefs]
         failed = False
         needs_newline = False
-        for path, future in zip(a.card, futures):
+        for path, card, future in zip(a.card, loaded, futures):
             try:
                 result = future.result()
                 if result.returncode:
                     raise subprocess.CalledProcessError(result.returncode, result.args, result.stdout, result.stderr)
+                if card.get("type") and not reader.validate_primitive_check(card):
+                    seat = _prep_seat(card.get("agent"))
+                    for key in _card_prep_keys(card):
+                        _record_local_prep("read", seat, key)
                 if len(briefs) > 1:
                     if needs_newline:
                         print()
@@ -660,6 +664,7 @@ def _submit_one(card, a, set_pos, thread=None):
     # agent the version names.
     card = dict(card)
     seen = card.pop("corrections_seen", None)
+    primitive_check = card.pop("primitive_check", None)
     version = {"n": 1, "card": card, "posted_at": store.iso(), **({"actor": store.ACTOR.get()} if store.ACTOR.get() else {})}
     media = _media(card, 1, _prepare_media(card, version))
     explicit_key = (getattr(a, "idempotency_key", None) or "").strip()
@@ -682,6 +687,8 @@ def _submit_one(card, a, set_pos, thread=None):
         core.add_continuity_line(rec, prior)
     if seen is not None:
         rec["corrections_seen"] = seen
+    if primitive_check is not None:
+        rec["primitive_check"] = primitive_check
     if getattr(a, "to", None) is not None:
         rec["target"] = a.to
     if thread and thread.get("readable") and "user" in thread:

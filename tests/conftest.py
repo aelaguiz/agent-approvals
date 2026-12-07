@@ -40,4 +40,8 @@ def tmp_home(tmp_path, monkeypatch):
     def no_real_herdr(cmd, **kw):
         raise AssertionError(f"a test tried to start a real Herdr server: {cmd}")
     monkeypatch.setattr(router, "_start", no_real_herdr)
+    # Default-bypass the local primitive_check + read gate for unrelated CLI submit fixtures;
+    # test_run4898_submit_primitive_gate.py tests _enforce_submit_prep_gate directly.
+    from approvals import cli
+    monkeypatch.setattr(cli, "_enforce_submit_prep_gate", lambda card, a: None)
     return tmp_path

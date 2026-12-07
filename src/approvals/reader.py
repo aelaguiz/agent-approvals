@@ -152,6 +152,57 @@ A stop is: a name or phrase the writer made up, or that only makes sense inside 
 
 PRIMITIVE_CHECK_TYPES = ("content", "experiment", "page", "player_message", "price")
 
+PRIMITIVE_CHECK_FIELDS = (
+    ("q1_base_today", "What live base or upstream approval exists today (and what you opened that proves it)"),
+    ("q2_missing_primitive", "Any unshipped/unapproved Step-1 primitive, upstream design, or foundation this depends on"),
+    ("q3_retiring_or_replaced", "Any existing surface, flow, or asset this retires, replaces, or overlaps"),
+    ("q4_first_step_without_this_card", "What the first concrete step is if this card waits (or why nothing upstream can move first)"),
+)
+PRIMITIVE_CHECK_MIN_LEN = 20
+_PRIMITIVE_STUB_RE = re.compile(
+    r"^(?:n/?a|none|nothing|nil|null|nope|no|yes|ok|okay|fine|good|done|pass|passed|checked|verified|"
+    r"tbd|todo|same|see\s+(?:above|card|below|attached)|already\s+(?:done|live|checked)|no\s+issues?|"
+    r"not\s+applicable|[-._—–\s]+)$",
+    re.IGNORECASE,
+)
+
+
+def validate_primitive_check(card):
+    """Validate the non-card-facing primitive_check object (ST-15828 / I-291 / RUN-5043).
+    Returns a list of error strings (empty when all 4 answers are concrete and non-stub)."""
+    pc = card.get("primitive_check")
+    if not isinstance(pc, dict):
+        return [
+            "missing `primitive_check` object with 4 written answers: "
+            + ", ".join(k for k, _ in PRIMITIVE_CHECK_FIELDS)
+        ]
+    errors = []
+    for key, _ in PRIMITIVE_CHECK_FIELDS:
+        raw = pc.get(key)
+        if not isinstance(raw, str):
+            errors.append(f"primitive_check.{key}: missing string answer")
+            continue
+        val = " ".join(raw.strip().split())
+        if not val:
+            errors.append(f"primitive_check.{key}: empty answer")
+        elif _PRIMITIVE_STUB_RE.match(val):
+            errors.append(f"primitive_check.{key}: placeholder/stub answer ({val!r}) is not allowed")
+        elif len(val) < PRIMITIVE_CHECK_MIN_LEN:
+            errors.append(
+                f"primitive_check.{key}: too short ({len(val)} chars; write at least {PRIMITIVE_CHECK_MIN_LEN} chars with concrete specifics)"
+            )
+    return errors
+
+
+_PRIMITIVE_AUDIT_PROMPT = (
+    "\n\nINTERNAL MAKER PRIMITIVE CHECK AUDIT (not shown on the approver's card): "
+    "Below the card is the maker's written `<maker_primitive_check>` answering Q1–Q4. "
+    "Audit those 4 answers alongside the card. If any answer dodges or hand-waves an unshipped/unapproved Step-1 "
+    "upstream primitive or feature, a retiring/replaced surface, or a missing/open upstream design or art approval "
+    "(without proof the upstream base is already approved and live), flag it in `SHOULD THIS CARD EXIST YET: no: ...` "
+    "naming the specific upstream base or retiring surface that must move first."
+)
+
 _PRIMITIVE_QUESTIONS_BODY = """1. Name every new thing this would give users or change for them — and any internal or founder-built foundation, upstream feature, or upstream design/art/policy approval it builds on — as nouns, counting what it makes along the way.
 2. For each one: for something users meet (including any feature a message, push, or follow-on card promotes), do the users it is for have it live today, working, where they meet it? For an upstream design, art, or policy gate — or an internal or founder-built engine, model, or tool — has the founder's own yes on that upstream piece already landed (with no open redraw or rework order on it) and does it already exist and work today? Say what you opened that shows it, or say that you have not looked.
 3. Of the ones not live for those users yet, still waiting on the founder's yes or an open redraw/rework order, or internal foundations not working yet: is there one the others act on, sit inside, belong to, promote, or build on? Count it missing only once you have checked it where it lives (including open upstream cards and threads — never taking a planning card's concept yes or a teammate's pre-built card as proof that the upstream art or feature is approved or live); if you can't check from here, say where you would check, and make the check the first step. If it is missing, hold the downstream card or piece and move the missing base first: built plainly as itself even with little happening in it at first (and the rest after it, each as its own piece); handed to its owner when it isn't yours to build, as the piece your work waits on, and kept moving for as long as your result stands on it (putting your hands on independent work while it is in flight); or waiting on the founder's yes or build when it is theirs — never sending a preemptive push/message card for an unshipped feature or a downstream build card ahead of unapproved upstream art or an open redraw order unless the founder explicitly asked to see it early; a shortcut, temporary stand-in, or parallel copy built so a proof needn't wait for the real thing (including work the founder is building himself) is not that piece. When the one building it is the founder himself, leave him to build it: the piece waits on his work, comes back once it works, and its plan can still be drawn with him. If every upstream approval and base this stands on is already approved and live for those users — and any internal foundation it builds on is working — say so, and it goes up with no stall.
@@ -203,7 +254,14 @@ def brief(card, settings, cited=None):
     if cited:
         cited_lines = "\n".join(f"- {c['id']} ({c['status']} · {c['decision']['text']}): {c['title']}" for c in cited)
         text += f"<cited_cards>\n{cited_lines}\n</cited_cards>\n\n"
-    return text + f"<card>\n{card_text(card)}\n</card>\n\n" + ASK_TEXT
+    out = text + f"<card>\n{card_text(card)}\n</card>\n\n"
+    pc = card.get("primitive_check")
+    if isinstance(pc, dict):
+        pc_lines = [f"{k}: {pc.get(k, '')}" for k, _ in PRIMITIVE_CHECK_FIELDS if k in pc]
+        if pc_lines:
+            out += "<maker_primitive_check>\n" + "\n".join(pc_lines) + "\n</maker_primitive_check>\n\n"
+            return out + ASK_TEXT + _PRIMITIVE_AUDIT_PROMPT
+    return out + ASK_TEXT
 
 
 def run(brief_text, reader):
