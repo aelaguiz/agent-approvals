@@ -335,11 +335,14 @@ def _check_cited_attribution(card, skip_id=None):
 
 def cmd_read(a):
     loaded = []
+    override_type = getattr(a, "card_type", None)
     for path in a.card:
         try:
             card = json.loads(Path(path).read_text())
             if not isinstance(card, dict):
                 raise ValueError("expected a JSON object")
+            if override_type:
+                card["type"] = override_type
             loaded.append(card)
         except (OSError, UnicodeError, ValueError) as e:
             print(f"{path}: {e}", file=sys.stderr)
@@ -1861,6 +1864,7 @@ def main(argv=None):
     s = sub.add_parser("read", help="have a fresh reader check cards before they are posted")
     s.add_argument("card", nargs="+", help="card JSON files")
     s.add_argument("--with", dest="reader", choices=("claude", "codex"), help="choose the reader")
+    s.add_argument("--type", dest="card_type", choices=tuple(cards.TYPES), help="override card type for pre-flight checks (e.g. --type feature)")
     s.set_defaults(fn=cmd_read)
 
     s = sub.add_parser("submit", help="post a new request, or several as a set; prints each number")

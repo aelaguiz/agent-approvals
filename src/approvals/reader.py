@@ -203,6 +203,47 @@ _PRIMITIVE_AUDIT_PROMPT = (
     "naming the specific upstream base or retiring surface that must move first."
 )
 
+FEATURE_PREFLIGHT_PROMPT = (
+    "\n\nFEATURE CARD 6-INTUITION PRE-FLIGHT & GATE 6 AUDIT (PL-1569 / I-1397): "
+    "This is a `feature` card (feature deck, design direction, or build go-ahead). "
+    "Check all six intuitions against the card, its attached rendered images/video, its Slide-2 journey strip "
+    "(when multi-step), and any linked `PL-…`/`RQ-…` records (never treat `card.json` prose alone as proof): "
+    "(1) real player/user problem grounded in evidence, not invented mechanics; "
+    "(2) plainest whole design that fits the existing product grain without adding clutter or parallel copies; "
+    "(3) today shown beside proposed on real rendered screens/video with exact wording; "
+    "(4) end-to-end journey coherence (Slide-2 flow, edge/empty/error states, and no orphaned step); "
+    "(5) honest stakes, downsides, and what a yes covers vs does not cover; "
+    "(6) build readiness — if a yes triggers software or host changes, linked `PL-…` and `RQ-…` match what the mocks show. "
+    "Do NOT block clean v1 work: settled premises already decided by the approver, pure design-direction picks "
+    "without premature build plans, or focused single-screen tweaks with no multi-step journey."
+)
+
+
+def _feature_artifacts_block(card):
+    """Collect attached visual paths and linked PL-/RQ- references on a feature card for Gate 6 pre-flight."""
+    lines_out = []
+    media = []
+    if card.get("image"):
+        media.append(f"image: {card['image']}")
+    if card.get("video"):
+        media.append(f"video: {card['video']}")
+    for p in cards.pictures(card):
+        media.append(f"picture: {p}")
+    for v in cards.embedded_videos(card):
+        media.append(f"embedded_video: {v}")
+    for entry in journey.entries(card):
+        label = entry.get("label") or entry.get("caption") or ""
+        path = entry.get("image") or entry.get("video") or ""
+        media.append(f"journey: {label} ({path})".strip())
+    if media:
+        lines_out.append("RENDERED MEDIA:\n" + "\n".join(f"  - {m}" for m in media))
+    else:
+        lines_out.append("RENDERED MEDIA: none attached on card.json")
+    blob = card_text(card) + " " + str(card.get("evidence") or "") + " " + str(card.get("about") or "")
+    linked_ids = sorted(set(re.findall(r"\b(?:PL|RQ)-\d+\b", blob)))
+    lines_out.append("LINKED PLAN/REQUIREMENTS: " + (", ".join(linked_ids) if linked_ids else "none named on card"))
+    return "<feature_artifacts>\n" + "\n".join(lines_out) + "\n</feature_artifacts>\n\n"
+
 _PRIMITIVE_QUESTIONS_BODY = """1. Name every new thing this would give users or change for them — and any internal or founder-built foundation, upstream feature, or upstream design/art/policy approval it builds on — as nouns, counting what it makes along the way.
 2. For each one: for something users meet (including any feature a message, push, or follow-on card promotes), do the users it is for have it live today, working, where they meet it? For an upstream design, art, or policy gate — or an internal or founder-built engine, model, or tool — has the founder's own yes on that upstream piece already landed (with no open redraw or rework order on it) and does it already exist and work today? Say what you opened that shows it, or say that you have not looked.
 3. Of the ones not live for those users yet, still waiting on the founder's yes or an open redraw/rework order, or internal foundations not working yet: is there one the others act on, sit inside, belong to, promote, or build on? Count it missing only once you have checked it where it lives (including open upstream cards and threads — never taking a planning card's concept yes or a teammate's pre-built card as proof that the upstream art or feature is approved or live); if you can't check from here, say where you would check, and make the check the first step. If it is missing, hold the downstream card or piece and move the missing base first: built plainly as itself even with little happening in it at first (and the rest after it, each as its own piece); handed to its owner when it isn't yours to build, as the piece your work waits on, and kept moving for as long as your result stands on it (putting your hands on independent work while it is in flight); or waiting on the founder's yes or build when it is theirs — never sending a preemptive push/message card for an unshipped feature or a downstream build card ahead of unapproved upstream art or an open redraw order unless the founder explicitly asked to see it early; a shortcut, temporary stand-in, or parallel copy built so a proof needn't wait for the real thing (including work the founder is building himself) is not that piece. When the one building it is the founder himself, leave him to build it: the piece waits on his work, comes back once it works, and its plan can still be drawn with him. If every upstream approval and base this stands on is already approved and live for those users — and any internal foundation it builds on is working — say so, and it goes up with no stall.
@@ -255,13 +296,17 @@ def brief(card, settings, cited=None):
         cited_lines = "\n".join(f"- {c['id']} ({c['status']} · {c['decision']['text']}): {c['title']}" for c in cited)
         text += f"<cited_cards>\n{cited_lines}\n</cited_cards>\n\n"
     out = text + f"<card>\n{card_text(card)}\n</card>\n\n"
+    suffix = ASK_TEXT
     pc = card.get("primitive_check")
     if isinstance(pc, dict):
         pc_lines = [f"{k}: {pc.get(k, '')}" for k, _ in PRIMITIVE_CHECK_FIELDS if k in pc]
         if pc_lines:
             out += "<maker_primitive_check>\n" + "\n".join(pc_lines) + "\n</maker_primitive_check>\n\n"
-            return out + ASK_TEXT + _PRIMITIVE_AUDIT_PROMPT
-    return out + ASK_TEXT
+            suffix += _PRIMITIVE_AUDIT_PROMPT
+    if card.get("type") == "feature":
+        out += _feature_artifacts_block(card)
+        suffix += FEATURE_PREFLIGHT_PROMPT
+    return out + suffix
 
 
 def run(brief_text, reader):

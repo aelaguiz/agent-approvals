@@ -23,6 +23,7 @@ TYPES = {
     "player_message": {"emoji": "📣", "yes": "Approve",       "no": "No",         "hours": 48, "needs": ["quotes1"]},
     "price":          {"emoji": "🏷️", "yes": "Set it live",   "no": "No",         "hours": 48, "needs": ["table"]},
     "experiment":     {"emoji": "🧪", "yes": "Approve",       "no": "No",         "hours": 48, "needs": []},
+    "feature":        {"emoji": "✨", "yes": "Approve",       "no": "No",         "hours": 48, "needs": []},
     "page":           {"emoji": "🏪", "yes": "Approve",       "no": "No",         "hours": 48, "needs": ["table"]},
     "content":        {"emoji": "🃏", "yes": "Put it live",   "no": "No",         "hours": 48, "needs": []},
     "email":          {"emoji": "✉️", "yes": "Send it",       "no": "Don't send", "hours": 48, "needs": ["quotes1"]},

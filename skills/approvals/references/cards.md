@@ -563,6 +563,24 @@ Where your repository has its own layout or experiment-worthiness gate for exper
  "approves": "adding 2.5 to the test at 50%.", "does_not_approve": "releasing 2.5 to the stores."}
 ```
 
+## feature
+
+A feature deck, design direction pick, or build go-ahead for a user-facing feature or surface. The approver judges what players or customers will see and do, today beside proposed, and whether the design and build plan are worth shipping.
+
+Run `approvals guide feature` first so open feature-design corrections load into `corrections_seen`, and run `approvals read <card.json>` (or `approvals read --type feature <card.json>`) so the cold reader runs the 6-intuition pre-flight check against the rendered visuals, Slide-2 journey strip, and linked `PL-…`/`RQ-…` records before `approvals submit`.
+
+- **Must include:** rendered mocks or screenshots (today beside proposed), exact player-facing wording, and — whenever a yes triggers software or host changes — the linked `PL-…` plan and `RQ-…` requirements list (pure design-direction picks without premature build plans and focused single-screen tweaks need no multi-step journey or build plan yet).
+- **Good facts:** what user evidence or problem drove this, what a yes covers vs does not cover, and any real downside or tradeoff.
+
+```json
+{"type": "feature", "title": "Add quick rematch button on post-game summary",
+ "why": "38% of players who finish a Sit & Go start another within 60 seconds; a direct rematch button cuts three taps without changing the summary layout.",
+ "part_of": "Faster session loop after finished games",
+ "stands": {"whole": "Post-game quick rematch", "his_latest": "No prior cards or threads on this surface; checked today with Product.", "state": "new-to-him"},
+ "facts": [["Plan & requirements", "PL-900 and RQ-900"], ["Design", "https://share.fun.country/quick-rematch/index.html"]],
+ "approves": "building and shipping the quick rematch button per PL-900 and RQ-900.", "does_not_approve": "changing tournament lobby navigation."}
+```
+
 ## page
 
 A store listing, website page, directory listing or public profile. The approver judges each field next to what's there today.
