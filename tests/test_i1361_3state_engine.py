@@ -277,3 +277,31 @@ def test_record_policy_call_uses_defined_hub_timeout(monkeypatch):
     assert seen["url"] == "https://pods.example.test/api/agent/policies/verify-auto"
     assert seen["timeout"] == store.HUB_TIMEOUT == 30
     assert seen["hub_token"] == "hub-secret"
+
+
+def test_listener_refuses_stale_deputy_call_when_newer_version_exists(monkeypatch):
+    """Regression for AP-5847: a drained v1 deputy call must NOT apply to v2."""
+    rec = _make_rec("AP-5847")
+    rec["versions"].append({"n": 2, "card": {"type": "plan", "title": "Fixed v2"}, "posted_at": store.iso()})
+    refused = []
+
+    L = listener.Listener.__new__(listener.Listener)
+    L.later = lambda fn: None
+    monkeypatch.setattr(store, "deputy", lambda: {"live": True, "reach": {"agent": "executive-approver"}})
+    monkeypatch.setattr(store, "update", lambda rid, fn: fn(rec))
+    monkeypatch.setattr(store, "record", lambda: type("R", (), {"refuse": staticmethod(lambda aid, msg: refused.append((aid, msg)))})())
+
+    ans = {
+        "id": 105,
+        "card": "AP-5847",
+        "version": 1,
+        "what": "call:bounce",
+        "via": "deputy",
+        "words": "v1 was missing proof.",
+        "detail": {"live": True},
+    }
+    err = L.carry(ans)
+    assert err is not None
+    assert rec["status"] == "pending"
+    assert rec.get("calls") in (None, [])
+    assert len(refused) == 1 and refused[0][0] == 105

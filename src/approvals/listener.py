@@ -1209,12 +1209,16 @@ class Listener:
                     r = "gone"
                 elif d := store.deputy():
                     detail = a["detail"]
-                    r = store.update(rid, lambda r: core.call(
-                        r, what.split(":")[1], words, d["reach"]["agent"],
-                        bool(detail["live"]), detail.get("also"),
-                        urgent=bool(detail.get("urgent")),
-                        pol_id=detail.get("pol_id"), pol_version=detail.get("pol_version"),
-                    ))
+                    def _carry_deputy_call(rec):
+                        if len(rec["versions"]) != n:
+                            return "stale"
+                        return core.call(
+                            rec, what.split(":")[1], words, d["reach"]["agent"],
+                            bool(detail["live"]), detail.get("also"),
+                            urgent=bool(detail.get("urgent")),
+                            pol_id=detail.get("pol_id"), pol_version=detail.get("pol_version"),
+                        )
+                    r = store.update(rid, _carry_deputy_call)
                     if what == "call:bounce":
                         follow_up = None
                 else:
