@@ -773,6 +773,15 @@ def _check_revision(rec):
 
 
 def cmd_ask(a):
+    rec = store.load(a.id)
+    if rec["status"] in core.CLOSED:
+        approver = config.card_target(rec)["approver_name"]
+        _die(
+            f"Refused (B-1679): {a.id} is already {rec['status']}, so a thread question will never appear in "
+            f"{approver}'s Waiting queue or morning list. Open a new approval card (with continues=\"{a.id}\") "
+            f"if you need {approver}'s decision or answer, or use `pd say` for an unblocked FYI."
+        )
+
     def fn(rec):
         send = core.conversation_send(rec)
         _refresh_owner(rec, reach.capture())
