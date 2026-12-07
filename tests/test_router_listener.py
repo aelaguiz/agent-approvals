@@ -903,3 +903,5 @@ def test_deliver_one_skips_already_acked_or_seen_item(tmp_home, monkeypatch):
     monkeypatch.setattr(router, "deliver", lambda *a, **kw: typed.append(a))
     listener.Listener().deliver_one(rec["id"], ref)
     assert typed == []
+    # ...and records it delivered, so the hub stops offering it and the asker's next answer isn't held behind it.
+    assert store.load(rec["id"])["outbox"][0]["delivered_at"]

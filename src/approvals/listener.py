@@ -1021,6 +1021,12 @@ class Listener:
     def deliver_one(self, rid, ref):
         rec = store.load(rid)
         item = next(i for i in rec["outbox"] if i["ref"] == ref)
+        if not item.get("delivered_at") and (item.get("acked_at") or item.get("seen_by_agent")):
+            # The agent answered it or read it from its inbox, so it reached the agent even if the transcript check
+            # missed it. Left undelivered, the hub kept offering it, this skipped it, and the asker's next answer
+            # waited behind it: on AP-5872 (Dec 7, 2026) Amir's 7:15 am answer sat 12 minutes, alarm and all.
+            self.record(rid, ref, router.Result("delivered", "the agent acknowledged it"))
+            return
         if (item.get("delivered_at") or item.get("acked_at") or item.get("seen_by_agent")
                 or core.just_typed(item)
                 or (not item.get("to") and item["kind"] in core.SKIP_ON_DONE
