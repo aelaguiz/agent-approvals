@@ -13,6 +13,7 @@ import json
 import marshal
 import os
 import re
+import socket
 import sys
 import tempfile
 import threading
@@ -33,6 +34,13 @@ RECORD_TARGET = re.compile(r"[A-Z]+-[0-9]+")
 UPDATE_TRIES = 20
 HUB_TIMEOUT = 30
 FILE_TIMEOUT = 300   # a card's video can be 250 MB
+RECORD_CONNECT_DELAYS = (0.5, 1.0, 2.0, 4.0)  # pre-connect retry during brief record restarts
+
+
+def _is_preconnect_error(err):
+    """True only when no TCP connection was established (DNS miss or connection refused), so retry cannot duplicate writes."""
+    reason = err.reason if isinstance(err, urllib.error.URLError) else err
+    return isinstance(reason, (socket.gaierror, ConnectionRefusedError))
 CHUNK_SIZE = 256 * 1024
 _records_cache = {}
 _records_cache_lock = threading.Lock()
@@ -704,21 +712,26 @@ class Record:
         req = urllib.request.Request(self.url + path, data=data, method=method,
                                      headers={"X-Hub-Token": self.token, "Content-Type": "application/json",
                                               "User-Agent": "agent-approvals/1.0"})
-        try:
-            with urllib.request.urlopen(req, timeout=timeout) as r:
-                return r.status, json.loads(r.read() or b"{}")
-        except urllib.error.HTTPError as e:
-            text = e.read().decode(errors="replace")
-            if e.code in (404, 409):
-                try:
-                    return e.code, json.loads(text or "{}")
-                except json.JSONDecodeError:
-                    return e.code, {"error": text}
-            if e.code == 422:
-                raise Refused(json.loads(text)["error"])
-            raise StoreError(f"the record refused {method} {path}: {e.code} {text[:300]}")
-        except (urllib.error.URLError, OSError) as e:
-            raise StoreError(f"the record ({self.url}) isn't answering: {e}")
+        delays = RECORD_CONNECT_DELAYS if timeout > 2 else ()
+        for attempt in range(len(delays) + 1):
+            try:
+                with urllib.request.urlopen(req, timeout=timeout) as r:
+                    return r.status, json.loads(r.read() or b"{}")
+            except urllib.error.HTTPError as e:
+                text = e.read().decode(errors="replace")
+                if e.code in (404, 409):
+                    try:
+                        return e.code, json.loads(text or "{}")
+                    except json.JSONDecodeError:
+                        return e.code, {"error": text}
+                if e.code == 422:
+                    raise Refused(json.loads(text)["error"])
+                raise StoreError(f"the record refused {method} {path}: {e.code} {text[:300]}")
+            except (urllib.error.URLError, OSError) as e:
+                if attempt < len(delays) and _is_preconnect_error(e):
+                    time.sleep(delays[attempt])
+                    continue
+                raise StoreError(f"the record ({self.url}) isn't answering: {e}")
 
     def record_prep_run(self, command, card_type, seat, card_id=None):
         payload = {"command": command, "card_type": card_type, "seat": seat,
