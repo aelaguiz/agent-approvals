@@ -122,7 +122,7 @@ class Client:
         )
         try:
             with urllib.request.urlopen(req, timeout=store.FILE_TIMEOUT) as r:
-                return r.read()
+                return store._assert_not_html(r.read(), r.headers.get("Content-Type"), f"hub GET /files/{name}")
         except (urllib.error.URLError, OSError) as e:
             raise store.StoreError(f"the approvals hub on {config.hub()} ({self.url}) didn't give {name}: {e}")
 

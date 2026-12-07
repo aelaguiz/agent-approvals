@@ -667,6 +667,14 @@ def record():
     return _record[key]
 
 
+def _assert_not_html(data, content_type, source):
+    ct = (content_type or "").lower()
+    head = data[:256].lstrip().lower()
+    if ct.startswith("text/html") or head.startswith((b"<!doctype html", b"<html")):
+        raise StoreError(f"{source} returned HTML instead of an image (likely blocked by Cloudflare Access)")
+    return data
+
+
 class Record:
     """The record's card routes. A card is the same document the files held; the record keeps it at a revision, and
     refuses a write on an older one (409) or one that breaks its rules (422, with the record's reason).
@@ -893,11 +901,12 @@ class Record:
         self.call("DELETE", f"/api/cards/{rid}")
 
     def picture(self, name):
-        """One picture in the record's picture store, by its name there (a comment's, from the pod dashboard)."""
-        req = urllib.request.Request(f"{self.url}/pictures/{name}", headers={"X-Hub-Token": self.token, "User-Agent": "agent-approvals/1.0"})
+        """One picture in the record's picture store, via the X-Hub-Token authenticated /api/cards/files/<name> route."""
+        url = f"{self.url}/api/cards/files/{name}"
+        req = urllib.request.Request(url, headers={"X-Hub-Token": self.token, "User-Agent": "agent-approvals/1.0"})
         try:
             with urllib.request.urlopen(req, timeout=FILE_TIMEOUT) as r:
-                return r.read()
+                return _assert_not_html(r.read(), r.headers.get("Content-Type"), f"GET {url}")
         except (urllib.error.URLError, OSError) as e:
             raise StoreError(f"the record ({self.url}) didn't give picture {name}: {e}")
 
