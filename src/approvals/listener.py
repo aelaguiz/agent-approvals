@@ -1205,13 +1205,18 @@ class Listener:
                 else:
                     r, follow_up = self.press(rec, n, what, user, words=words, until=a.get("until_at"))
             elif via == "deputy":
-                if what not in ("call:approve", "call:his"):
+                if what not in ("call:approve", "call:his", "call:bounce"):
                     r = "gone"
                 elif d := store.deputy():
                     detail = a["detail"]
-                    r = store.update(rid, lambda r: core.call(r, what.split(":")[1], words, d["reach"]["agent"],
-                                                              bool(detail["live"]), detail.get("also"),
-                                                              urgent=bool(detail.get("urgent"))))
+                    r = store.update(rid, lambda r: core.call(
+                        r, what.split(":")[1], words, d["reach"]["agent"],
+                        bool(detail["live"]), detail.get("also"),
+                        urgent=bool(detail.get("urgent")),
+                        pol_id=detail.get("pol_id"), pol_version=detail.get("pol_version"),
+                    ))
+                    if what == "call:bounce":
+                        follow_up = None
                 else:
                     r = "Only the deputy's own session can make a call; nobody is the deputy now."
             elif via == "timer":

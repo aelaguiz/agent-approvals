@@ -1372,7 +1372,7 @@ def cmd_call(a):
     pol_id = getattr(a, "pol", None)
     pol_version = getattr(a, "pol_version", None)
     idem_key = (getattr(a, "idempotency_key", None) or "").strip() or None
-    if store.keeps_answers() and what != "bounce":
+    if store.keeps_answers():
         # The record takes the call, and the hub carries it out as it does every answer.
         detail = {
             **({"also": a.also} if a.also is not None else {}),

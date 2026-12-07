@@ -188,3 +188,62 @@ def test_confirm_typed_keeps_awaiting_when_record_raises_on_502(monkeypatch):
     L.confirm_typed()
     assert ("AP-5677", "cdb3e9") not in L.awaiting
     assert calls == [("AP-5677", "cdb3e9", "delivered"), ("AP-5677", "cdb3e9", "delivered")]
+
+
+def test_cmd_call_bounce_goes_through_take_answer_when_record_keeps_answers(monkeypatch, capsys):
+    from types import SimpleNamespace
+    from approvals import cli, config, reach
+
+    given = []
+    rec = _make_rec("AP-5823")
+    monkeypatch.setattr(store, "deputy", lambda: {"live": True, "reach": {"agent": "executive-approver", "session_id": "sess-dep"}})
+    monkeypatch.setattr(reach, "capture", lambda: {"session_id": "sess-dep"})
+    monkeypatch.setattr(cli, "_holds", lambda d, me, fn: True)
+    monkeypatch.setattr(store, "keeps_answers", lambda: True)
+    monkeypatch.setattr(store, "load", lambda rid: rec)
+    monkeypatch.setattr(store, "give", lambda payload: given.append(payload) or {"answer": 42, "taken": True})
+    monkeypatch.setattr(store, "update", lambda *a, **k: (_ for _ in ()).throw(AssertionError("must not bypass take_answer")))
+    monkeypatch.setattr(config, "settings", lambda: {"approver_name": "Amir"})
+
+    args = SimpleNamespace(
+        id="AP-5823", approve=False, bounce=True, his=False,
+        why="Missing before/after mock and rollout checklist.",
+        also=None, urgent=False, pol=None, pol_version=None, idempotency_key="bounce-ap5823",
+    )
+    cli.cmd_call(args)
+    assert len(given) == 1
+    assert given[0]["card"] == "AP-5823"
+    assert given[0]["what"] == "call:bounce"
+    assert given[0]["via"] == "deputy"
+    assert given[0]["words"] == "Missing before/after mock and rollout checklist."
+    assert "bounced back" in capsys.readouterr().out
+
+
+def test_listener_carries_deputy_call_bounce_without_slack_refresh(monkeypatch):
+    rec = _make_rec("AP-5823")
+    later_calls = []
+
+    L = listener.Listener.__new__(listener.Listener)
+    L.later = lambda fn: later_calls.append(fn)
+
+    monkeypatch.setattr(core, "who", lambda r: "Founder")
+    monkeypatch.setattr(core, "tell_reviewer", lambda *a, **k: None)
+    monkeypatch.setattr(core, "tell_deputy", lambda *a, **k: None)
+    monkeypatch.setattr(store, "deputy", lambda: {"live": True, "reach": {"agent": "executive-approver"}})
+    monkeypatch.setattr(store, "update", lambda rid, fn: fn(rec))
+
+    ans = {
+        "id": 99,
+        "card": "AP-5823",
+        "version": 1,
+        "what": "call:bounce",
+        "via": "deputy",
+        "words": "Missing live metrics and rollback plan.",
+        "detail": {"live": True},
+    }
+    err = L.carry(ans)
+    assert err is None
+    assert rec["status"] == "bounced"
+    assert rec["events"][-1]["kind"] == "bounced"
+    assert any(e["kind"] == "call" and e.get("answer") == 99 for e in rec["events"])
+    assert later_calls == []
