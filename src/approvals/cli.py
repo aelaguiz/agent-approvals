@@ -914,10 +914,29 @@ def cmd_revise(a):
         return r
     rec = store.update(a.id, add, media)
     _publish_journey(rec, n)
-    if reply:
+    if reply and rec.get("thread_ts"):
         _revise_as_reply(a.id, n, prev, a.answer)
         return
     # A version posted on its own goes at the bottom of the thread, where he reads; an earlier copy there shrinks to a line.
+    rec = store.load(a.id)
+    if not rec.get("thread_ts"):
+        # Card was orphaned before its initial Slack post: post v{n} as the root message and heal thread_ts + events.
+        ts_root = slackapi.post(cards.card_blocks(rec, n, "open"), cards.card_text(rec, n), **config.channel_args(rec))
+        link = slackapi.permalink(ts_root, **config.channel_args(rec))
+
+        def _heal(r):
+            r["thread_ts"] = ts_root
+            r["last_seen"] = ts_root
+            r["link"] = link
+            r["versions"][n - 1]["ts"] = ts_root
+            core.ensure_submitted(r)
+
+        store.update(a.id, _heal)
+        _share_pictures(a.id, n)
+        core.refresh_and_clear(a.id)
+        _video_in_thread(a.id, n)
+        print(f"{a.id} v{n} posted to Slack (card had no prior Slack thread): {link}")
+        return
     _share_pictures(a.id, n)
     rec = store.load(a.id)
     ts_new = slackapi.post(cards.card_blocks(rec, n, core.mode_for(rec)), cards.card_text(rec, n), thread_ts=rec["thread_ts"], **config.channel_args(rec))

@@ -355,6 +355,12 @@ class Handler(BaseHTTPRequestHandler):
                                     and existing.get("status") not in ("done", "declined", "withdrawn")
                                     and existing.get("created")
                                     and store.parse(existing["created"]) >= cutoff):
+                                if not existing.get("thread_ts"):
+                                    # Prior submit created the record on the hub but timed out before posting to Slack:
+                                    # resume the same unposted record instead of stranding it or refusing retries.
+                                    if body.get("media"):
+                                        store.local_put(existing, None, body.get("media"))
+                                    return self._send(200, {"record": existing})
                                 raise store.Refused(
                                     f"This exact card was already created as {existing['id']} a moment ago "
                                     f"(a prior submit likely timed out after succeeding). "
