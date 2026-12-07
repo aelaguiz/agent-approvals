@@ -78,6 +78,14 @@ After, on the card:
 
 And the paragraph moves to `evidence`, with the link to its source. The approver still sees why, and can open the research when they want it.
 
+Here is a whole-card repair from `AP-5603` (shallow heads-up flop grading):
+
+- **Not like that (645 words — 8 narrative essay paragraphs under *Today*, *With this plan*, *When the player sees it*, *Ask Max*, *Getting more onto the live line*, *What it costs*, *Left out*, *Checked*, opening with *Why* before *What*):** buries 18 numbers inside dense prose walls where the approver cannot scan cost, timing, or scope on a phone.
+- **Like this (roughly half the words — WHAT before WHY + structured `facts` bullets + native card `table`, every number & caveat intact):**
+  - `title`: `"Switch shallow heads-up flops (SPR < 10) to exact seated-bot grading ($2,127/wk)"`
+  - `why` (leading with what is changing, then why, never repeating the same fact): `"Grade every shallow heads-up Sit & Go flop (SPR < 10) exactly against the seated bot on 3 on-demand machines ($2,127/wk) + AI speed-up, never showing Max's general grade or Not assessed. Today Max marks 35 of 205 sampled flops a mistake (Nov 28–Dec 4, ~7,300 mistake marks/wk), 33 of those 35 are good plays against that bot, and he passes 7 of 170 flops the exact grade calls a small mistake."` (Keep any record ID strictly as a clickable link in `links`/`evidence`, never bare in prose.)
+  - `facts`: short labeled entries (`Single grade everywhere`, `Cost & serving`, `Out of scope`, `Checked`) using `- ` bullets, plus a native card `table` for timing (`54%` live → `~67%` after 1.5–2.5x speed-up; `66%` by next deal; `34%` later hand/finish; Ask Max `37%` instant · `~50%` ≤10s · `86%` ≤60s at the busiest hour) — never raw Markdown pipe tables inside `facts`.
+
 ## Kinds: how he judges it and answers it
 
 Before the fields, shape the card around how he will judge it. Picture the approver deciding: what does he have to see, and what does he have to be able to say back? Most replies pushing back on a card come from its shape, not its content: hiding before-and-after screens, forcing one-by-one taps on a uniform batch, sending plain text where users will see a designed render, or bundling separate store releases into a single yes. So:
