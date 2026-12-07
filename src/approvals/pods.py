@@ -177,6 +177,39 @@ def _pod_command_for_home(base, pod, member, member_dir, folder, company=None):
     for repo, cmd in roots:
         if (repo / "pods" / pod).is_dir():
             return cmd
+    # Pass 4: [outside] seats declared in <repo>/pod.toml (e.g. ~/pod-homes/outside/machine-steward).
+    if pod == "outside":
+        for repo, cmd in roots:
+            if _resolve_outside_seat(cmd, member) is not None:
+                return cmd
+    return None
+
+
+def _resolve_outside_seat(cmd, name):
+    """Resolve an [outside].<name> entry in pod.toml beside `cmd` to (pod, copy), else None."""
+    try:
+        repo = Path(cmd).resolve().parent
+        pod_toml = repo / "pod.toml"
+        if not pod_toml.is_file():
+            return None
+        outside = tomllib.loads(pod_toml.read_text(encoding="utf-8")).get("outside") or {}
+    except (OSError, tomllib.TOMLDecodeError, AttributeError):
+        return None
+    spec = outside.get(name)
+    seat = spec.get("seat").strip() if isinstance(spec, dict) and isinstance(spec.get("seat"), str) else ""
+    if not seat:
+        return None
+    pods_dir = repo / "pods"
+    if not pods_dir.is_dir():
+        return None
+    try:
+        pod_names = sorted((p.name for p in pods_dir.iterdir() if p.is_dir()), key=len, reverse=True)
+    except OSError:
+        return None
+    for pod_name in pod_names:
+        prefix = pod_name + "-"
+        if seat.startswith(prefix) and len(seat) > len(prefix):
+            return pod_name, seat[len(prefix):]
     return None
 
 
@@ -228,7 +261,12 @@ def command(folder):
             comp = root.name if (homes_root is not None and root == homes_root and root.name in companies) else None
             cmd = _pod_command_for_home(root.parent, d.parent.name, d.name, d, resolved, company=comp)
             if cmd:
-                return cmd, d.parent.name, str(d)
+                pod_name = d.parent.name
+                if pod_name == "outside":
+                    mapped = _resolve_outside_seat(cmd, d.name)
+                    if mapped:
+                        pod_name = mapped[0]
+                return cmd, pod_name, str(d)
     return None
 
 
@@ -277,13 +315,22 @@ def here():
                                                   if s == sid.lower()), None))
     if not found:
         return None
-    cmd, pod, _ = found
+    cmd, pod, member_dir = found
     try:
         rows = listed(cmd, env.get("HERDR_SESSION"))
     except Unreadable:
-        return None
-    return next(({"pod_command": cmd, "herdr_session": env.get("HERDR_SESSION"), "pod": p, "copy": copy}
-                 for (p, copy), (s, pn) in rows.items() if p == pod and pn == pane and s in (sid.lower(), None)), None)
+        rows = None
+    if rows is not None:
+        hit = next(({"pod_command": cmd, "herdr_session": env.get("HERDR_SESSION"), "pod": p, "copy": copy}
+                    for (p, copy), (s, pn) in rows.items() if p == pod and pn == pane and s in (sid.lower(), None)), None)
+        if hit:
+            return hit
+    member_path = Path(member_dir)
+    if member_path.parent.name == "outside":
+        mapped = _resolve_outside_seat(cmd, member_path.name)
+        if mapped:
+            return {"pod_command": cmd, "herdr_session": env.get("HERDR_SESSION"), "pod": mapped[0], "copy": mapped[1]}
+    return None
 
 
 def of(reach):
@@ -309,6 +356,11 @@ def of(reach):
     copies = [copy for (p, copy) in rows if p == found[1] and (copy == member or numbered.match(copy))]
     if copies == [member]:
         return {"pod_command": found[0], "herdr_session": reach.get("herdr_session"), "pod": found[1], "copy": member}
+    member_path = Path(found[2])
+    if member_path.parent.name == "outside":
+        mapped = _resolve_outside_seat(found[0], member_path.name)
+        if mapped:
+            return {"pod_command": found[0], "herdr_session": reach.get("herdr_session"), "pod": mapped[0], "copy": mapped[1]}
     return None
 
 
