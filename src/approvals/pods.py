@@ -372,7 +372,31 @@ def now(seat):
     hit = listed(seat["pod_command"], hs).get(key)
     if hit is None and hs:
         hit = listed(seat["pod_command"], None).get(key)
+    if hit is None:
+        hit = _outside_now(seat)
     return hit
+
+
+def _outside_now(seat):
+    """(session id, pane) of an [outside] seat (pod.toml) running here, else None. An outside seat runs in its own tab
+    on its own Mac, outside every pod's roster, so `./pod list` never shows it; the session whose folder is the seat's
+    home (~/pod-homes/outside/<name>) is it. Without this, every answer to the machine steward waited as "nothing is
+    running in its tab" and then went to the system pod's lead instead (AP-5985, Dec 8, 2026)."""
+    from . import router   # router imports this module
+    try:
+        repo = Path(seat["pod_command"]).resolve().parent
+        outside = tomllib.loads((repo / "pod.toml").read_text(encoding="utf-8")).get("outside") or {}
+    except (OSError, tomllib.TOMLDecodeError, KeyError):
+        return None
+    names = [n for n in outside if _resolve_outside_seat(seat["pod_command"], n) == (seat["pod"], seat["copy"])]
+    homes = {os.path.realpath(Path.home() / "pod-homes" / "outside" / n) for n in names}
+    if not homes:
+        return None
+    for runtime in ("claude", "codex", "agy"):
+        for pid, sid, cwd in transcripts.live_sessions(runtime):
+            if cwd and os.path.realpath(cwd) in homes and (loc := router.find_pane_for_pid(pid, seat.get("herdr_session"))):
+                return sid, loc[1]
+    return None
 
 
 def in_folder(folder):

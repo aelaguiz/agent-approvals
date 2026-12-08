@@ -69,3 +69,24 @@ def test_command_and_here_resolve_outside_seat_from_pod_toml(monkeypatch, tmp_pa
         assert me["seat"] == seat
     finally:
         pods.here.cache_clear()
+
+
+def test_now_finds_outside_seat_session_that_pod_list_never_shows(monkeypatch, tmp_path):
+    """AP-5985, Dec 8, 2026: `./pod list` never lists an [outside] seat, so its answers waited as "nothing is running
+    in its tab" and then went to the pod's lead. The live session in the seat's home folder is the seat."""
+    _, pod_cmd = _make_repo(tmp_path)
+    steward_dir = tmp_path / "pod-homes" / "outside" / "machine-steward"
+    steward_dir.mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(pods, "listed", lambda _cmd, _hs=None: {})
+    live = {"claude": [(111, "sess-other", str(tmp_path)), (222, "sess-steward", str(steward_dir))]}
+    monkeypatch.setattr(pods.transcripts, "live_sessions", lambda runtime: live.get(runtime, []))
+    from approvals import router
+    monkeypatch.setattr(router, "find_pane_for_pid", lambda pid, first=None, run=None: ("pods", f"wE:p{pid}"))
+    seat = {"pod_command": str(pod_cmd.resolve()), "herdr_session": "pods", "pod": "system", "copy": "machine-steward"}
+    assert pods.now(seat) == ("sess-steward", "wE:p222")
+    # A pod seat that isn't an outside seat still reads as nothing running when ./pod list doesn't show it.
+    assert pods.now(dict(seat, copy="lead")) is None
+    # Nothing running in the outside seat's folder: nothing found.
+    live["claude"] = [(111, "sess-other", str(tmp_path))]
+    assert pods.now(seat) is None
