@@ -34,7 +34,7 @@ RECORD_TARGET = re.compile(r"[A-Z]+-[0-9]+")
 UPDATE_TRIES = 20
 HUB_TIMEOUT = 30
 FILE_TIMEOUT = 300   # a card's video can be 250 MB
-RECORD_CONNECT_DELAYS = (0.5, 1.0, 2.0, 4.0)  # pre-connect retry during brief record restarts
+RECORD_CONNECT_DELAYS = (0.5, 1.0, 2.0, 4.0, 5.0, 7.5)  # 20s pre-connect retry across single-machine record restarts
 
 
 def _is_preconnect_error(err):

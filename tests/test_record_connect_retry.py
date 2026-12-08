@@ -86,3 +86,4 @@ def test_record_call_raises_after_exhausting_preconnect_retries(monkeypatch):
     with pytest.raises(store.StoreError, match="isn't answering"):
         rec.call("GET", "/api/cards")
     assert slept == list(store.RECORD_CONNECT_DELAYS)
+    assert sum(store.RECORD_CONNECT_DELAYS) >= 20.0
