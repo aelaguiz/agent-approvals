@@ -1598,9 +1598,17 @@ def overdue(records, now):
     # on November 27, 2026 Amir pressed about 40 answers for one agent across three cards in seconds, each was typed
     # within three minutes, and the ones waiting their turn raised 11 alarms that said nothing had typed them.
     moving = set()
+    # One listener types into a machine's sessions one answer at a time, and one answer can take minutes to type
+    # into a busy machine: on December 8, 2026 AP-6070 waited behind AP-6026's 90 seconds of typing into another
+    # session on mini-2 and raised an alarm at 60 s, then took 167 s itself. A machine whose listener is typing is
+    # being delivered to, whichever session it is on.
+    typing_on = set()
     for rec in records:
         sid = (rec.get("reach") or {}).get("session_id")
         for i in rec.get("outbox", []):
+            named = (rec.get("reach") or {}).get("machine")   # only a named machine says which listener types it
+            if named and i.get("sent_at") and now - store.parse(i["sent_at"]) < timedelta(seconds=PACE_SECONDS + ALARM_SECONDS):
+                typing_on.add(named)
             # one being typed in right now counts too: AP-6059's second row raised an alarm at 61 s while its first,
             # sent 47 s before, was still being typed (68 s of typing, December 8, 2026)
             at = i.get("delivered_at") or i.get("sent_at")
@@ -1627,8 +1635,8 @@ def overdue(records, now):
             elif item.get("inbox_only"):
                 reason = error or "the answer can only be picked up from the agent's inbox"
             elif not item.get("sent_at") and not item.get("typed_at") and not error:
-                if (rec.get("reach") or {}).get("session_id") in moving:
-                    continue   # waiting its turn behind answers that are reaching the agent
+                if (rec.get("reach") or {}).get("session_id") in moving or (rec.get("reach") or {}).get("machine") in typing_on:
+                    continue   # waiting its turn behind answers that are reaching the agent, or its machine's others
                 reason = "nothing has typed the answer into the agent's session"
             else:
                 continue

@@ -645,6 +645,18 @@ def test_overdue_answers_and_exclusions(monkeypatch):
     busy["outbox"][0].update(delivered_at=None, sent_at=store.iso(now - timedelta(seconds=47)))   # still being typed (AP-6059, Dec 8)
     assert core.overdue([busy, queued], now) == []
 
+    # An answer for another session on the same machine waits while the listener types the first (AP-6070, Dec 8).
+    typing = make_rec(SAMPLES["money"], id="AP-0006", reach={"session_id": "one", "machine": "mini-2"})
+    behind = make_rec(SAMPLES["money"], id="AP-0007", reach={"session_id": "two", "machine": "mini-2"})
+    elsewhere = make_rec(SAMPLES["money"], id="AP-0008", reach={"session_id": "three", "machine": "mini-1"})
+    for r in (typing, behind, elsewhere):
+        core.enqueue(r, "decision", "yes")
+        r["outbox"][0]["created"] = store.iso(now - timedelta(seconds=90))
+    typing["outbox"][0]["sent_at"] = store.iso(now - timedelta(seconds=80))
+    assert [rec["id"] for rec, _, _ in core.overdue([typing, behind, elsewhere], now)] == ["AP-0008"]
+    typing["outbox"][0]["sent_at"] = store.iso(now - timedelta(seconds=400))   # nothing typed on mini-2 for minutes
+    assert sorted(rec["id"] for rec, _, _ in core.overdue([typing, behind, elsewhere], now)) == ["AP-0007", "AP-0008"]
+
 
 def test_alarm_posts_and_wakes_once_and_skips_test_cards(monkeypatch):
     from datetime import timedelta
