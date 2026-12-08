@@ -244,6 +244,168 @@ def _feature_artifacts_block(card):
     lines_out.append("LINKED PLAN/REQUIREMENTS: " + (", ".join(linked_ids) if linked_ids else "none named on card"))
     return "<feature_artifacts>\n" + "\n".join(lines_out) + "\n</feature_artifacts>\n\n"
 
+
+GOOGLE_SHEET_URL_RE = re.compile(r"https://docs\.google\.com/spreadsheets/d/[A-Za-z0-9_-]{10,}")
+_EXPERIMENT_STOP_RE = re.compile(
+    r"\b(?:stop|end|ending|kill|conclude|wind\s+down|shut\s+down|turn\s+off|pause|roll\s+out\s+(?:the\s+)?winner|"
+    r"ship\s+(?:the\s+)?winner|ship\s+to\s+(?:100%|everyone)|graduate|readout\s+call|close\s+(?:the\s+)?(?:test|experiment|split))\b",
+    re.IGNORECASE,
+)
+_EXPERIMENT_START_RE = re.compile(
+    r"\b(?:start|launch|open\s+(?:a\s+)?(?:new\s+)?(?:test|experiment|split)|run\s+(?:a\s+)?(?:new\s+)?(?:test|experiment|split)|"
+    r"build\s+and\s+test|new\s+(?:test|experiment|split)|50/50\s+(?:test|split|experiment))\b",
+    re.IGNORECASE,
+)
+_MATH_AUDIT_SIGNAL_RE = re.compile(
+    r"\b(?:independent\s+math\s+audit|math\s+audit(?:ed|or|\s+stamp|\s+pass|\s*:)?|"
+    r"independently\s+audited|audited\s+by\s+[a-z0-9_.-]+|audit\s+stamp|audit\s+pass)\b",
+    re.IGNORECASE,
+)
+EXPERIMENT_NO_MODEL_MIN_LEN = 15
+
+EXPERIMENT_MODEL_AUDIT_PROMPT = (
+    "\n\nEXPERIMENT BOTTOMS-UP MODEL & INDEPENDENT MATH AUDIT CHECK (I-1432 / PROC-191 Step 2): "
+    "This is an `experiment` card. Inspect `<experiment_model_check>` alongside the card: "
+    "for any new experiment-start, build-and-test, or funnel/monetization/product split proposal, verify BOTH "
+    "(1) an attached live Google Sheet URL (`https://docs.google.com/spreadsheets/d/...`) with canonical inputs and "
+    "formula-driven target + top-line company metrics + break-even sensitivity, AND "
+    "(2) an independent math auditor PASS stamp from a non-proposing analyst/quant. "
+    "If either is missing or the expected lift is top-lined in prose without the audited sheet, flag "
+    "`SHOULD THIS CARD EXIST YET: no: ...` naming the missing sheet or math audit. "
+    "HOLD EDGE: do NOT block experiment stops, endings, rollouts of a finished read, direct-ship fixes, "
+    "or pure backend/infra/crash-guard splits making no funnel-lift claim."
+)
+
+
+def _flatten_strings(obj):
+    if isinstance(obj, str):
+        return [obj]
+    if isinstance(obj, dict):
+        out = []
+        for v in obj.values():
+            out.extend(_flatten_strings(v))
+        return out
+    if isinstance(obj, (list, tuple)):
+        out = []
+        for v in obj:
+            out.extend(_flatten_strings(v))
+        return out
+    return []
+
+
+def is_experiment_stop_or_ending(card):
+    """True when an experiment card clearly stops, ends, pauses, or ships the winner of an existing test."""
+    if not isinstance(card, dict):
+        return False
+    headline = f"{card.get('title') or ''} {card.get('approves') or ''}".strip()
+    if not headline:
+        return False
+    if _EXPERIMENT_STOP_RE.search(headline) and not _EXPERIMENT_START_RE.search(headline):
+        return True
+    return False
+
+
+def _norm_seat_token(value):
+    return re.sub(r"[^a-z0-9]+", "-", (value or "").strip().lower()).strip("-")
+
+
+def extract_experiment_model_evidence(card):
+    """Extract live Google Sheet URLs, independent math audit signals, and self-audit checks from an experiment card."""
+    blobs = [card_text(card)]
+    for key in ("evidence", "model_sheet", "model_audit", "facts", "why", "approves", "options", "parts"):
+        if key in card and card[key] is not None:
+            blobs.extend(_flatten_strings(card[key]))
+    full_text = "\n".join(blobs)
+    sheet_urls = sorted(set(GOOGLE_SHEET_URL_RE.findall(full_text)))
+    audit_lines = []
+    for line in full_text.splitlines():
+        s = line.strip()
+        if s and _MATH_AUDIT_SIGNAL_RE.search(s):
+            if s not in audit_lines:
+                audit_lines.append(s)
+
+    self_audit_error = None
+    ma = card.get("model_audit")
+    proposer_tokens = {
+        tok for tok in (
+            _norm_seat_token(card.get("agent")),
+            _norm_seat_token((card.get("agent") or "").split("·")[-1]),
+        )
+        if tok
+    }
+    if isinstance(ma, dict):
+        auditor = (ma.get("auditor") or ma.get("by") or "").strip()
+        status = (ma.get("status") or ma.get("result") or "").strip()
+        if auditor:
+            audit_lines.append(f"model_audit: {auditor} ({status or 'PASS'})")
+            if proposer_tokens and _norm_seat_token(auditor) in proposer_tokens:
+                self_audit_error = (
+                    f"independent math auditor ({auditor!r}) must not be the proposing seat ({card.get('agent')!r})"
+                )
+    elif isinstance(ma, str) and ma.strip():
+        audit_lines.append(f"model_audit: {ma.strip()}")
+        if proposer_tokens and _norm_seat_token(ma) in proposer_tokens:
+            self_audit_error = (
+                f"independent math auditor ({ma.strip()!r}) must not be the proposing seat ({card.get('agent')!r})"
+            )
+
+    return {
+        "sheet_urls": sheet_urls,
+        "audit_lines": audit_lines,
+        "self_audit_error": self_audit_error,
+    }
+
+
+def validate_experiment_model(card, *, no_funnel_model=None):
+    """Validate that an experiment-start card attaches a live Google Sheet URL and independent math audit receipt
+    (I-1432 / RQ-1867:R2), while passing stops/endings and concrete --no-funnel-model HOLD exemptions (RQ-1867:R5)."""
+    if not isinstance(card, dict) or card.get("type") != "experiment":
+        return []
+    exempt = no_funnel_model if no_funnel_model is not None else card.get("no_funnel_model")
+    if exempt is not None:
+        val = " ".join(str(exempt).strip().split())
+        if not val or _PRIMITIVE_STUB_RE.match(val) or len(val) < EXPERIMENT_NO_MODEL_MIN_LEN:
+            return [
+                f"no_funnel_model: placeholder or too-short reason ({val!r}); write a concrete reason "
+                f"(>={EXPERIMENT_NO_MODEL_MIN_LEN} chars, e.g. experiment stop/ending or pure-infra crash-guard split)"
+            ]
+        return []
+    if is_experiment_stop_or_ending(card):
+        return []
+    ev = extract_experiment_model_evidence(card)
+    errors = []
+    if not ev["sheet_urls"]:
+        errors.append(
+            "missing live Google Sheet URL (https://docs.google.com/spreadsheets/d/...) for the 2-tab "
+            "canonical formula-driven bottoms-up experiment model"
+        )
+    if ev["self_audit_error"]:
+        errors.append(ev["self_audit_error"])
+    elif not ev["audit_lines"]:
+        errors.append(
+            "missing independent math audit receipt (name the non-proposing analyst/quant and PASS stamp "
+            "in facts/Checked or `model_audit`)"
+        )
+    return errors
+
+
+def _experiment_model_block(card):
+    ev = extract_experiment_model_evidence(card)
+    lines_out = [
+        "MODEL SHEET URL: " + (", ".join(ev["sheet_urls"]) if ev["sheet_urls"] else "none attached on card.json"),
+        "INDEPENDENT MATH AUDIT: "
+        + (ev["audit_lines"][0] if ev["audit_lines"] else "not detected on card.json"),
+    ]
+    if ev["self_audit_error"]:
+        lines_out.append("SELF-AUDIT WARNING: " + ev["self_audit_error"])
+    if card.get("no_funnel_model"):
+        lines_out.append(f"EXEMPT / HOLD SIGNAL: no_funnel_model={card['no_funnel_model']!r}")
+    elif is_experiment_stop_or_ending(card):
+        lines_out.append("EXEMPT / HOLD SIGNAL: experiment stop/ending/rollout detected (no funnel sheet required)")
+    else:
+        lines_out.append("EXEMPT / HOLD SIGNAL: none (treated as experiment-start/split proposal)")
+    return "<experiment_model_check>\n" + "\n".join(lines_out) + "\n</experiment_model_check>\n\n"
+
 _PRIMITIVE_QUESTIONS_BODY = """1. Name every new thing this would give users or change for them — and any internal or founder-built foundation, upstream feature, or upstream design/art/policy approval it builds on — as nouns, counting what it makes along the way.
 2. For each one: for something users meet (including any feature a message, push, or follow-on card promotes), do the users it is for have it live today, working, where they meet it? For an upstream design, art, or policy gate — or an internal or founder-built engine, model, or tool — has the founder's own yes on that upstream piece already landed (with no open redraw or rework order on it) and does it already exist and work today? Say what you opened that shows it, or say that you have not looked.
 3. Of the ones not live for those users yet, still waiting on the founder's yes or an open redraw/rework order, or internal foundations not working yet: is there one the others act on, sit inside, belong to, promote, or build on? Count it missing only once you have checked it where it lives (including open upstream cards and threads — never taking a planning card's concept yes or a teammate's pre-built card as proof that the upstream art or feature is approved or live); if you can't check from here, say where you would check, and make the check the first step. If it is missing, hold the downstream card or piece and move the missing base first: built plainly as itself even with little happening in it at first (and the rest after it, each as its own piece); handed to its owner when it isn't yours to build, as the piece your work waits on, and kept moving for as long as your result stands on it (putting your hands on independent work while it is in flight); or waiting on the founder's yes or build when it is theirs — never sending a preemptive push/message card for an unshipped feature or a downstream build card ahead of unapproved upstream art or an open redraw order unless the founder explicitly asked to see it early; a shortcut, temporary stand-in, or parallel copy built so a proof needn't wait for the real thing (including work the founder is building himself) is not that piece. When the one building it is the founder himself, leave him to build it: the piece waits on his work, comes back once it works, and its plan can still be drawn with him. If every upstream approval and base this stands on is already approved and live for those users — and any internal foundation it builds on is working — say so, and it goes up with no stall.
@@ -306,6 +468,9 @@ def brief(card, settings, cited=None):
     if card.get("type") == "feature":
         out += _feature_artifacts_block(card)
         suffix += FEATURE_PREFLIGHT_PROMPT
+    if card.get("type") == "experiment":
+        out += _experiment_model_block(card)
+        suffix += EXPERIMENT_MODEL_AUDIT_PROMPT
     return out + suffix
 
 
