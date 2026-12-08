@@ -1191,7 +1191,7 @@ def card_blocks(rec, n, mode="open"):
     blocks = _card_blocks(rec, n, mode, origin=False)
     if len(blocks) > limit:
         blocks = _card_blocks(rec, n, mode, compact=True, origin=False)
-    if len(blocks) > limit and (card.get("meta_audit") or group_button(rec, n)
+    if len(blocks) > limit and (card.get("parts") or card.get("meta_audit") or group_button(rec, n)
                                 or (mode in ("open", "handed") and also_on(rec, n))):
         blocks = [b for b in blocks if b["type"] != "divider"]
     return blocks
@@ -1240,7 +1240,7 @@ def _card_blocks(rec, n, mode, compact=False, origin=True, deputy=True):
     if n > 1 and (card.get("changes") or card.get("addressed_changes") or card.get("round_label")
                   or rec["versions"][n - 1].get("reopen_kind")):
         blocks += _version_note(rec, n, card, mode)
-    blocks += _proposal(rec, n, mode)
+    blocks += _proposal(rec, n, mode, compact=compact)
     proposal_end = len(blocks)
     if card.get("why"):
         blocks.append(md(f"*Why:* {esc(card['why'])}"))
@@ -1599,7 +1599,7 @@ def _version_note(rec, n, card, mode):
     return out
 
 
-def _proposal(rec, n, mode):
+def _proposal(rec, n, mode, compact=False):
     card = rec["versions"][n - 1]["card"]
     blocks = []
     if mode != "final":   # A closed set keeps its rows and their answers.
@@ -1638,7 +1638,7 @@ def _proposal(rec, n, mode):
             rec.get("decision") if mode == "final" else None)
         blocks += _items(card, decision)
     if card.get("parts"):
-        blocks += _rows(rec, n, mode)
+        blocks += _rows(rec, n, mode, compact=compact)
     return blocks
 
 
@@ -1815,7 +1815,7 @@ def _items(card, decision=None):
     return [md("\n".join(lines[k:k + 25])) for k in range(0, len(lines), 25)]
 
 
-def _rows(rec, n, mode):
+def _rows(rec, n, mode, compact=False):
     """A set: each row with its own answer."""
     v = rec["versions"][n - 1]
     card, files, videos = v["card"], v.get("files") or {}, v.get("videos") or {}
@@ -1826,7 +1826,7 @@ def _rows(rec, n, mode):
     if mode not in ("open", "final", "view"):
         answers = {}
     deadline = datetime.fromisoformat(rec["deadline"])
-    out = [{"type": "divider"}]
+    out = [] if compact else [{"type": "divider"}]
     for j, p in enumerate(card["parts"], 1):
         pid = part_id(p, j)
         a = answers.get(pid)
@@ -1835,6 +1835,11 @@ def _rows(rec, n, mode):
         text = f"{'🆕 ' if new else ''}*{j} · {esc(title)}*" + (f"\n{esc(p['note'])}" if p.get("note") else "")
         if videos.get(f"part:{j}"):
             text += f"\n▶️ *<{videos[f'part:{j}']}|Play video>*"
+        under = ([answer_line(a, deadline if current else None, teammate(rec, a))] if a else [])
+        if current:
+            under += status_lines(rec, pid)
+        if compact and under:
+            text += "\n" + "\n".join(under)
         sec = md(text)
         if files.get(f"part:{j}"):
             sec["accessory"] = picture(files[f"part:{j}"], p["title"])
@@ -1842,16 +1847,14 @@ def _rows(rec, n, mode):
         out += [quote_block(q) for q in p.get("quotes") or []]   # the row's own words, right above its buttons
         if p.get("options") and (mode == "view" or any(o.get("title") for o in p["options"])):
             out.append(option_lines(p["options"], p.get("pick")))
-        under = ([answer_line(a, deadline if current else None, teammate(rec, a))] if a else [])
-        if current:
-            under += status_lines(rec, pid)
-        if under:
+        if under and not compact:
             out.append(ctx("\n".join(under)))
         if not a and mode == "open":
             if p.get("options") and p.get("pick"):
                 out.append(ctx(f"🔹 *Our pick:* {esc(p['pick'])}"))
             out.append({"type": "actions", "block_id": f"ap|{rec['id']}|{n}|p{j}", "elements": _row_buttons(rec, n, j, p)})
-        out.append({"type": "divider"})
+        if not compact:
+            out.append({"type": "divider"})
     return out
 
 
