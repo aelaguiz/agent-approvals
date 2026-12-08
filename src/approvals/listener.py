@@ -135,16 +135,43 @@ class Listener:
 
     # ----- buttons -----
 
+    def _run_block_action(self, payload):
+        user = (payload.get("user") or {}).get("id")
+        acting = store.ACTOR.set(user)
+        try:
+            follow_up = self.handle_click(payload)
+            if follow_up:
+                follow_up()
+        except Exception:
+            log.exception("block_actions failed")
+            if user:
+                container, message = payload.get("container") or {}, payload.get("message") or {}
+                thread_ts = container.get("thread_ts") or message.get("thread_ts") or container.get("message_ts") or message.get("ts")
+                channel_id = (payload.get("channel") or {}).get("id") or container.get("channel_id")
+                try:
+                    slackapi.ephemeral(
+                        user,
+                        "Could not record that button press (the hub hit a temporary error). Please tap again or reply in the thread.",
+                        thread_ts,
+                        channel_id=channel_id,
+                    )
+                except Exception:
+                    log.exception("ephemeral error notice failed")
+        finally:
+            store.ACTOR.reset(acting)
+
     def on_socket(self, client, req):
         kind = (req.payload or {}).get("type")
-        if req.type == "interactive" and kind in ("block_actions", "view_submission"):
+        if req.type == "interactive" and kind == "block_actions":
+            # Ack Socket Mode immediately (Slack allows only 3s) so slow record round-trips never fail the button.
+            client.send_socket_mode_response(SocketModeResponse(envelope_id=req.envelope_id))
+            self.later(lambda: self._run_block_action(req.payload))
+            return
+        if req.type == "interactive" and kind == "view_submission":
             follow_up, answer = None, None
             acting = store.ACTOR.set((req.payload.get("user") or {}).get("id"))
             try:
-                if kind == "block_actions":
-                    follow_up = self.handle_click(req.payload)
-                else:
-                    answer, follow_up = self.handle_submission(req.payload)
+                answer, follow_up = self.handle_submission(req.payload)
             except Exception:
                 log.exception("%s failed", kind)
             finally:
