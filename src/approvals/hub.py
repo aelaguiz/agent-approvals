@@ -53,7 +53,7 @@ class _BoundedReader:
         return chunk
 
 
-RETRY_DELAYS = (1.0, 2.0)
+RETRY_DELAYS = (1.0, 2.0, 4.0, 8.0)
 
 
 def _retryable_hub_http(method, code, text):

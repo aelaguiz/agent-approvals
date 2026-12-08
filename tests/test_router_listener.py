@@ -730,6 +730,27 @@ def test_delivery_worker_records_exception(monkeypatch):
     assert store.load(rec["id"])["outbox"][0]["last_error"] == "RuntimeError: Herdr is broken"
 
 
+def test_delivery_worker_defers_store_error_without_5m_backoff(monkeypatch):
+    """A transient hub StoreError (e.g. 502) must not push next_try out 5m or set last_error (CJ-1683, Dec 8, 2026)."""
+    rec = make_rec(SAMPLES["money"])
+    core.enqueue(rec, "feedback", "answer")
+    store.save(rec)
+    ref = rec["outbox"][0]["ref"]
+    orig_next_try = rec["outbox"][0]["next_try"]
+    L = listener.Listener()
+    def fail_hub(rid, ref):
+        L.stop.set()
+        raise store.StoreError("the approvals hub on fly-hub refused GET /records/CJ-1683: 502 Bad Gateway")
+    monkeypatch.setattr(L, "deliver_one", fail_hub)
+    L.queue([(rec["id"], ref)])
+    L.delivery_worker()
+    item = store.load(rec["id"])["outbox"][0]
+    assert item["attempts"] == 0
+    assert item.get("last_error") is None
+    assert item["next_try"] == orig_next_try
+    assert (rec["id"], ref) not in L.in_flight
+
+
 def test_delivery_worker_survives_a_failed_crash_record(monkeypatch):
     """A hub timeout that crashed a delivery and then the write recording it ended the worker thread (Dec 3, 2026)."""
     rec = make_rec(SAMPLES["money"])

@@ -116,3 +116,7 @@ def test_post_retries_cloudflared_origin_502_but_not_generic_500_or_read_timeout
         status, _ = _client().call("POST", "/records", {"record": {}})
     assert status == 200
     assert len(calls) == 2
+
+
+def test_retry_delays_cover_short_origin_blip():
+    assert sum(hub.RETRY_DELAYS) >= 15.0

@@ -1033,6 +1033,12 @@ class Listener:
                 continue
             try:
                 self.deliver_one(rid, ref)
+            except store.StoreError as e:
+                # A transient hub/network error (502, timeout) never reached the agent's session.
+                # Recording it via _after() pushes next_try out 5 minutes and sets last_error
+                # (tripping an alarm right after the hub recovers — CJ-1683, Dec 8, 2026).
+                # Leave the item due so the next fetch() pass retries it immediately once the hub is back.
+                log.warning("delivery %s %s deferred (hub error): %s", rid, ref, e)
             except Exception as e:
                 log.exception("delivery %s %s crashed", rid, ref)
                 try:
