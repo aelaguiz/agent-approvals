@@ -234,11 +234,38 @@ def find_pane_for_pid(pid, first_session=None, run=subprocess.run):
     return None
 
 
+RUNTIMES = ("claude", "codex", "agy")
+
+
+def resolve_runtime(runtime, sid):
+    """Return the runtime whose transcript holds `sid` on this machine, preferring `runtime`."""
+    if not sid:
+        return None
+    if runtime in RUNTIMES and transcripts.transcript(runtime, sid):
+        return runtime
+    for rt in RUNTIMES:
+        if rt != runtime and transcripts.transcript(rt, sid):
+            return rt
+    return None
+
+
+def has_transcript_here(reach):
+    """True when any of `reach`'s current or earlier session transcripts lives on this machine."""
+    runtime = reach.get("runtime")
+    ids = [reach.get("session_id"), *reach.get("earlier_ids", [])]
+    return any(resolve_runtime(runtime, i) for i in ids if i)
+
+
 def already_delivered(reach, ref, needle=None):
     runtime = reach.get("runtime")
     ids = [reach.get("session_id")] + list(reach.get("earlier_ids", []))
-    return any(_seen(transcripts.transcript(runtime, i), ref, needle)
-               for i in ids if i and store.same_family(reach.get("session_id"), i))
+    for i in ids:
+        if not (i and store.same_family(reach.get("session_id"), i)):
+            continue
+        rt = resolve_runtime(runtime, i)
+        if rt and _seen(transcripts.transcript(rt, i), ref, needle):
+            return True
+    return False
 
 
 def live_askers(reach, request_id, run=subprocess.run):
@@ -308,13 +335,17 @@ def deliver(reach, text, ref, request_id=None, run=subprocess.run, sleep=time.sl
         return Result("inbox", "it wasn't asked from a Claude, Codex or Antigravity session")
     # A session whose transcript is here is here. Without one, a card that names its machine was asked from somewhere
     # else, wherever the record says; an older card names only the Mac, whose reported name follows its network.
-    if not transcripts.transcript(runtime, sid) and (reach.get("machine") or reach.get("host") != config.hostname()):
+    if not has_transcript_here(reach) and (reach.get("machine") or reach.get("host") != config.hostname()):
         return Result("inbox", f"that session isn't on {config.machine()}", elsewhere=True)
-    if already_delivered(reach, ref, needle=needle):
-        return Result("delivered", "already in the transcript")
 
     moves = []
     updates, queued = {}, False
+    if resolved := resolve_runtime(runtime, sid):
+        if resolved != runtime:
+            runtime = resolved
+            updates["runtime"] = resolved
+    if already_delivered(reach, ref, needle=needle):
+        return Result("delivered", "already in the transcript", reach=updates)
     seat = pods.of(reach)
     if seat:
         try:
@@ -339,6 +370,10 @@ def deliver(reach, text, ref, request_id=None, run=subprocess.run, sleep=time.sl
     if found and found != sid:
         moves.append([sid, found])
         sid = found
+    if resolved := resolve_runtime(runtime, sid):
+        if resolved != runtime:
+            runtime = resolved
+            updates["runtime"] = resolved
     if found and not pane:
         return Result("retry", "the session is open outside Herdr, so it can't be typed into; trying again later", moves=moves)
 

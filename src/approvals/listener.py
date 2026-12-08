@@ -958,8 +958,7 @@ class Listener:
             return
         self.next_stray_look = time.monotonic() + STRAY_SECONDS
         for rid, ref, reach in strays:
-            ids = [reach.get("session_id"), *reach.get("earlier_ids", [])]
-            if (rid, ref) in self.in_flight or not any(transcripts.transcript(reach.get("runtime"), i) for i in ids if i):
+            if (rid, ref) in self.in_flight or not router.has_transcript_here(reach):
                 continue
             if store.update(rid, lambda r, ref=ref: core.claim(r, ref, self.me)):
                 log.info("%s %s: its session is on this machine; delivering it here", rid, ref)

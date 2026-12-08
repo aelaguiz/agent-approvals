@@ -969,3 +969,31 @@ def test_an_answer_taken_in_after_its_check_gave_up_is_recorded_not_retyped(tmp_
     listener.Listener().deliver_one(rec["id"], ref)
     assert typed == []
     assert store.load(rec["id"])["outbox"][0]["delivered_at"]
+
+
+def test_switched_runtime_seat_never_ping_pongs_between_take_strays_and_elsewhere(reach, world, monkeypatch):
+    """CJ-1516: pod seat moved from Claude (earlier_ids) to Codex (session_id) while reach.runtime stayed 'claude'.
+    take_strays() and deliver() must share has_transcript_here() and resolve the live transcript runtime instead of
+    claiming the stray and immediately bouncing it back as elsewhere=True."""
+    switched = dict(
+        reach,
+        runtime="claude",
+        session_id="codex-new",
+        earlier_ids=["claude-old"],
+        machine="mini-4",
+    )
+
+    def fake_transcript(rt, sid):
+        if (rt, sid) == ("claude", "claude-old"):
+            return "/t/claude-old.jsonl"
+        if (rt, sid) == ("codex", "codex-new"):
+            return "/t/codex-new.jsonl"
+        return None
+
+    monkeypatch.setattr(transcripts, "transcript", fake_transcript)
+    monkeypatch.setattr(transcripts, "contains", lambda path, needle: path == "/t/codex-new.jsonl" and needle == "(ref abc)")
+    assert router.has_transcript_here(switched)
+    res = router.deliver(switched, ANSWER, "abc", request_id="CJ-1516", run=FakeHerdr(), resume=False)
+    assert res.status == "delivered"
+    assert not res.elsewhere
+    assert res.reach.get("runtime") == "codex"
