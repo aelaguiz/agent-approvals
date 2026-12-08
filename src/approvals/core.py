@@ -1601,7 +1601,9 @@ def overdue(records, now):
     for rec in records:
         sid = (rec.get("reach") or {}).get("session_id")
         for i in rec.get("outbox", []):
-            at = i.get("delivered_at")
+            # one being typed in right now counts too: AP-6059's second row raised an alarm at 61 s while its first,
+            # sent 47 s before, was still being typed (68 s of typing, December 8, 2026)
+            at = i.get("delivered_at") or i.get("sent_at")
             # paced answers go PACE_SECONDS apart, so "moving" spans that gap: AP-3162's seven decisions,
             # typed two minutes apart on November 29, still raised an alarm under a 60-second window
             if sid and at and now - store.parse(at) < timedelta(seconds=PACE_SECONDS + ALARM_SECONDS):

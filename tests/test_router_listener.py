@@ -642,6 +642,8 @@ def test_overdue_answers_and_exclusions(monkeypatch):
     assert core.overdue([busy, queued], now) == []
     busy["outbox"][0]["delivered_at"] = store.iso(now - timedelta(seconds=200))   # nothing reached it for over three minutes
     assert [i["ref"] for _, i, _ in core.overdue([busy, queued], now)] == [queued["outbox"][0]["ref"]]
+    busy["outbox"][0].update(delivered_at=None, sent_at=store.iso(now - timedelta(seconds=47)))   # still being typed (AP-6059, Dec 8)
+    assert core.overdue([busy, queued], now) == []
 
 
 def test_alarm_posts_and_wakes_once_and_skips_test_cards(monkeypatch):
