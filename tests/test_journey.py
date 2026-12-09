@@ -47,9 +47,9 @@ def test_map_renders_distinct_card_suits(screens, tmp_path, monkeypatch):
         screen = dict(screens[0], label=character)
         entry = {"who": "A player", "steps": [{"today": screen, "after": screen}]}
         with Image.open(journey.draw_map(entry)) as image:
-            # First caption, just below the 360px-wide screenshot.
+            # First caption, just below the SCREEN-wide (3:2) screenshot.
             x = journey.PAD + 6
-            y = journey.PAD + 60 + 240 + 13
+            y = journey.PAD + 60 + round(journey.SCREEN * 1000 / 1500) + 13
             shapes.append(image.crop((x, y, x + 22, y + 28)).tobytes())
     assert len(set(shapes)) == 5
 

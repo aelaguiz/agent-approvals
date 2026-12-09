@@ -4,9 +4,169 @@ video's first frame. The approver reads cards on a phone, where a small change i
 import tempfile
 from pathlib import Path
 
-from PIL import Image, ImageDraw
+from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageOps, ImageStat
 
 YELLOW = (255, 214, 10)
+
+MIN_PORTRAIT_W, MIN_PORTRAIT_H = 750, 1200
+MIN_LANDSCAPE_W, MIN_LANDSCAPE_H = 1440, 720
+MIN_CREATIVE_SQUARE_SIDE = 1000
+MIN_CREATIVE_LANDSCAPE_W, MIN_CREATIVE_LANDSCAPE_H = 1200, 600
+MIN_CROP_SIDE = 64
+MAX_ASPECT_RATIO = 2.1
+MAX_DEAD_MARGIN_RATIO = 0.45
+PADDED_FLOOR_DEAD_MARGIN_RATIO = 0.15
+DEAD_MARGIN_TOLERANCE = 12
+UPSCALE_MIN_EDGE_MEAN = 0.8
+UPSCALE_MAX_RT_RATIO = 0.78
+
+
+def _min_floor_for(w, h, *, is_creative=False):
+    """Return (kind, min_w, min_h) for an image's orientation; native ad creative floors apply only when is_creative=True."""
+    if is_creative:
+        if h > w and (w / float(h)) < 0.9:
+            return "portrait", MIN_PORTRAIT_W, MIN_PORTRAIT_H
+        if h > 0 and 0.9 <= (w / float(h)) <= 1.1:
+            return "square creative", MIN_CREATIVE_SQUARE_SIDE, MIN_CREATIVE_SQUARE_SIDE
+        return "landscape creative", MIN_CREATIVE_LANDSCAPE_W, MIN_CREATIVE_LANDSCAPE_H
+    if h > w:
+        return "portrait", MIN_PORTRAIT_W, MIN_PORTRAIT_H
+    return "landscape", MIN_LANDSCAPE_W, MIN_LANDSCAPE_H
+
+
+def _content_box_and_dead_margin(rgb):
+    """Return (dead_ratio, content_w, content_h, padded_sides) outside the tight non-background bounding box."""
+    w, h = rgb.size
+    if w <= 0 or h <= 0:
+        return 0.0, w, h, 0
+    corners = [rgb.getpixel((0, 0)), rgb.getpixel((w - 1, 0)), rgb.getpixel((0, h - 1)), rgb.getpixel((w - 1, h - 1))]
+    # Only run dead-margin check when at least 3 of 4 corners share the same uniform backdrop color.
+    bg = max(corners, key=lambda c: sum(max(abs(c[i] - o[i]) for i in range(3)) <= DEAD_MARGIN_TOLERANCE for o in corners))
+    if sum(max(abs(bg[i] - o[i]) for i in range(3)) <= DEAD_MARGIN_TOLERANCE for o in corners) < 3:
+        return 0.0, w, h, 0
+    backdrop = Image.new("RGB", (w, h), bg)
+    diff = ImageChops.difference(rgb, backdrop).convert("L")
+    mask = diff.point(lambda v: 255 if v > DEAD_MARGIN_TOLERANCE else 0)
+    bbox = mask.getbbox()
+    if bbox is None:
+        return 0.0, w, h, 0  # Solid-color image: no padded inner subject.
+    bx0, by0, bx1, by1 = bbox
+    content_w = max(0, bx1 - bx0)
+    content_h = max(0, by1 - by0)
+    padded_sides = int(bx0 > 0) + int(by0 > 0) + int(bx1 < w) + int(by1 < h)
+    dead_ratio = 1.0 - ((content_w * content_h) / float(w * h))
+    return dead_ratio, content_w, content_h, padded_sides
+
+
+def _upscale_reason(img):
+    """Detect Pillow/sips/CSS bitmap upscaling (both smooth LANCZOS/BICUBIC/BILINEAR and 2x NEAREST pixel doubling)."""
+    g = img.convert("L")
+    w, h = g.size
+    if w < 128 or h < 128:
+        return None
+    if w > 1600 or h > 1600:
+        cx, cy = w // 2, h // 2
+        cw, ch = min(w, 1600), min(h, 1600)
+        g = g.crop((cx - cw // 2, cy - ch // 2, cx + cw // 2, cy + ch // 2))
+        w, h = g.size
+
+    # 1. Smooth upscaling detector: a 2x-upscaled image has almost no energy above half-Nyquist.
+    b3 = g.filter(ImageFilter.BoxBlur(1))
+    edge_mean = ImageStat.Stat(ImageChops.difference(g, b3)).mean[0]
+    if edge_mean >= UPSCALE_MIN_EDGE_MEAN:
+        half = g.resize((max(1, w // 2), max(1, h // 2)), Image.Resampling.LANCZOS)
+        rt = half.resize((w, h), Image.Resampling.LANCZOS)
+        rt_mean = ImageStat.Stat(ImageChops.difference(g, rt)).mean[0]
+        if (rt_mean / edge_mean) < UPSCALE_MAX_RT_RATIO:
+            return (
+                f"looks upscaled/blurry (high-frequency detail ratio {rt_mean / edge_mean:.2f} < {UPSCALE_MAX_RT_RATIO}); "
+                "re-capture natively at 2x-3x DPR or re-export vector instead of upscaling a small bitmap"
+            )
+
+    # 2. Nearest-neighbor 2x pixel-doubling detector on a 256x256 center sample.
+    sw, sh = min(w, 256) & ~1, min(h, 256) & ~1
+    if sw >= 64 and sh >= 64:
+        sx, sy = ((w - sw) // 2) & ~1, ((h - sh) // 2) & ~1
+        sample = g.crop((sx, sy, sx + sw, sy + sh))
+        px = sample.tobytes()
+        even_x = odd_x = even_y = odd_y = 0
+        nx = ny = 0
+        for y in range(0, sh - 2, 2):
+            row0 = y * sw
+            row1 = (y + 1) * sw
+            row2 = (y + 2) * sw
+            for x in range(0, sw - 2, 2):
+                even_x += abs(px[row0 + x] - px[row0 + x + 1])
+                odd_x += abs(px[row0 + x + 1] - px[row0 + x + 2])
+                even_y += abs(px[row0 + x] - px[row1 + x])
+                odd_y += abs(px[row1 + x] - px[row2 + x])
+                nx += 1
+                ny += 1
+        if nx > 0 and ny > 0:
+            ex, ox = even_x / nx, odd_x / nx
+            ey, oy = even_y / ny, odd_y / ny
+            if ox > 2.5 and oy > 2.5 and ex < 0.5 and ey < 0.5:
+                return (
+                    "looks nearest-neighbor pixel-doubled (2x2 identical blocks); "
+                    "re-capture natively at 2x-3x DPR instead of upscaling a small bitmap"
+                )
+    return None
+
+
+def check_image_quality(path, where, *, allow_small_crop=False, allow_wide_chart=False, is_creative=False):
+    """Validate native resolution, anti-cramming/dead-margin, and anti-upscaling sharpness on a card image."""
+    errs = []
+    try:
+        with Image.open(Path(path).expanduser()) as raw:
+            img = ImageOps.exif_transpose(raw)
+            w, h = img.size
+            rgb = img.convert("RGB")
+    except (OSError, ValueError, SyntaxError, Image.DecompressionBombError):
+        return [f"{where}: picture file at {path} could not be read as an image"]
+
+    dead = 0.0
+    content_w, content_h, padded_sides = w, h, 0
+    if not allow_small_crop:
+        dead, content_w, content_h, padded_sides = _content_box_and_dead_margin(rgb)
+
+    if allow_small_crop:
+        if w < MIN_CROP_SIDE or h < MIN_CROP_SIDE:
+            errs.append(f"{where}: small-widget crop is {w}x{h}px (must be at least {MIN_CROP_SIDE}x{MIN_CROP_SIDE}px)")
+    else:
+        kind, min_w, min_h = _min_floor_for(w, h, is_creative=is_creative)
+        if w < min_w or h < min_h:
+            errs.append(
+                f"{where}: {kind} image is {w}x{h}px — minimum is {min_w}x{min_h}px "
+                "(re-capture natively at 2x-3x DPR or export at full creative size; "
+                "set small_crop: true only for a labeled element crop beside full-screen context)"
+            )
+        elif dead >= PADDED_FLOOR_DEAD_MARGIN_RATIO and padded_sides >= 2:
+            c_kind, c_min_w, c_min_h = _min_floor_for(content_w, content_h, is_creative=is_creative)
+            if content_w < c_min_w or content_h < c_min_h:
+                errs.append(
+                    f"{where}: padded canvas {w}x{h}px hides undersized {c_kind} subject {content_w}x{content_h}px "
+                    f"({dead * 100:.0f}% solid outer margin) — never pad margins to clear the {c_min_w}x{c_min_h}px "
+                    "resolution floor; re-capture natively at 2x-3x DPR or re-export from source"
+                )
+
+    if not allow_wide_chart and not allow_small_crop and h > 0 and (w / h) > MAX_ASPECT_RATIO:
+        errs.append(
+            f"{where}: aspect ratio is {w / h:.2f}:1 ({w}x{h}px, limit {MAX_ASPECT_RATIO}:1) — "
+            "upload one screen per file instead of cramming multiple phones into one wide collage "
+            "(Pod Base's lightbox supports 2-up compare; set wide_chart: true only for a genuine single-unit wide chart/landscape frame)"
+        )
+
+    if not allow_wide_chart and not allow_small_crop and dead > MAX_DEAD_MARGIN_RATIO:
+        errs.append(
+            f"{where}: {dead * 100:.0f}% dead outer margin around the subject (limit {int(MAX_DEAD_MARGIN_RATIO * 100)}%) — "
+            "crop tightly to the actual screen/subject without dark slide padding"
+        )
+
+    if not allow_small_crop:
+        if reason := _upscale_reason(rgb):
+            errs.append(f"{where}: {reason}")
+
+    return errs
 
 
 def _save(img, src):

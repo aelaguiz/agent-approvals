@@ -11,7 +11,7 @@ from zoneinfo import ZoneInfo
 
 from PIL import Image
 
-from . import config, journey
+from . import config, journey, pictures as picture_ops
 
 TYPES = {
     "creative":       {"emoji": "🎨", "yes": "Run it",        "no": "Don't run",  "hours": 48, "needs": ["media"]},
@@ -563,8 +563,17 @@ def _validate_shapes(card):
     used = [k for k in SHAPES if card.get(k)]
     if len(used) > 1:
         errs.append(f"a card is answered one way: use one of {', '.join(used)}, not several")
-    if card.get("image") and not _file(card["image"]):
-        errs.append(f"image: no file at {card['image']}")
+    card_is_creative = card.get("type") in ("creative", "meta_action") or bool(card.get("creative"))
+    if card.get("image"):
+        if not _file(card["image"]):
+            errs.append(f"image: no file at {card['image']}")
+        elif not card.get("video"):
+            errs += picture_ops.check_image_quality(
+                card["image"], "image",
+                allow_small_crop=bool(card.get("small_crop") or card.get("allow_small_crop")),
+                allow_wide_chart=bool(card.get("wide_chart") or card.get("single_unit") or card.get("allow_wide_chart")),
+                is_creative=card_is_creative,
+            )
     if card.get("video"):
         if err := _video_error(card["video"], "video"):
             errs.append(err)
@@ -590,8 +599,16 @@ def _validate_shapes(card):
                 if not x.get("image") and not x.get("video"):
                     errs.append(f"gallery item {i}: needs image, video, or both")
                     continue
-                if x.get("image") and not _file(x["image"]):
-                    errs.append(f"gallery item {i}: image must be the path of a picture file that exists")
+                if x.get("image"):
+                    if not _file(x["image"]):
+                        errs.append(f"gallery item {i}: image must be the path of a picture file that exists")
+                    elif not x.get("video"):
+                        errs += picture_ops.check_image_quality(
+                            x["image"], f"gallery item {i}",
+                            allow_small_crop=bool(x.get("small_crop") or card.get("allow_small_crop")),
+                            allow_wide_chart=bool(x.get("wide_chart") or x.get("single_unit") or card.get("allow_wide_chart")),
+                            is_creative=bool(x.get("creative") or card_is_creative),
+                        )
                 if x.get("video"):
                     if err := _video_error(x["video"], f"gallery item {i}"):
                         errs.append(err)
@@ -619,8 +636,16 @@ def _validate_shapes(card):
                 if not isinstance(p, dict) or not _text(p.get("title"), LABEL_MAX):
                     errs.append(f"row {j}: title is required, under {LABEL_MAX} characters")
                     continue
-                if p.get("image") and not _file(p["image"]):
-                    errs.append(f"row {j}: no file at {p['image']}")
+                if p.get("image"):
+                    if not _file(p["image"]):
+                        errs.append(f"row {j}: no file at {p['image']}")
+                    elif not p.get("video"):
+                        errs += picture_ops.check_image_quality(
+                            p["image"], f"row {j}",
+                            allow_small_crop=bool(p.get("small_crop") or card.get("allow_small_crop")),
+                            allow_wide_chart=bool(p.get("wide_chart") or p.get("single_unit") or card.get("allow_wide_chart")),
+                            is_creative=bool(p.get("creative") or card_is_creative),
+                        )
                 if p.get("video"):
                     if err := _video_error(p["video"], f"row {j}"):
                         errs.append(err)
@@ -640,7 +665,12 @@ def _validate_shapes(card):
                             "their own: send the cards together as a set (`approvals submit a.json b.json`)")
 
     if card.get("options") is not None:
-        errs += _validate_options(card["options"], card.get("pick"), "options", pictures=True)
+        errs += _validate_options(
+            card["options"], card.get("pick"), "options", pictures=True,
+            allow_small_crop=bool(card.get("allow_small_crop")),
+            allow_wide_chart=bool(card.get("allow_wide_chart")),
+            is_creative=card_is_creative,
+        )
 
     items = card.get("items")
     if items is not None:
@@ -765,6 +795,12 @@ def _validate_journey_screen(screen, where):
             img.verify()
     except (OSError, ValueError, SyntaxError, Image.DecompressionBombError):
         errs.append(f"{where}: Give image the path of a picture file that exists.")
+    else:
+        errs += picture_ops.check_image_quality(
+            path, where,
+            allow_small_crop=bool(screen.get("small_crop")),
+            allow_wide_chart=bool(screen.get("wide_chart") or screen.get("single_unit")),
+        )
     if not _text(screen.get("label"), LABEL_MAX):
         errs.append(f"{where}: Write a label of up to {LABEL_MAX} characters saying what the user sees on this screen.")
     if not _text(screen.get("source"), LABEL_MAX):
@@ -775,7 +811,7 @@ def _validate_journey_screen(screen, where):
     return errs
 
 
-def _validate_options(options, pick, where, pictures):
+def _validate_options(options, pick, where, pictures, *, allow_small_crop=False, allow_wide_chart=False, is_creative=False):
     errs = []
     if not isinstance(options, list) or not 2 <= len(options) <= OPTIONS_MAX:
         return [f"{where}: options must be a list of 2 to {OPTIONS_MAX}"]
@@ -801,6 +837,13 @@ def _validate_options(options, pick, where, pictures):
                 errs.append(f"{where}: a row's options are buttons; put the picture on the row")
             elif not _file(o["image"]):
                 errs.append(f"{where}: option {i}: no file at {o['image']}")
+            elif not o.get("video"):
+                errs += picture_ops.check_image_quality(
+                    o["image"], f"{where}: option {i}",
+                    allow_small_crop=bool(o.get("small_crop") or allow_small_crop),
+                    allow_wide_chart=bool(o.get("wide_chart") or o.get("single_unit") or allow_wide_chart),
+                    is_creative=bool(o.get("creative") or is_creative),
+                )
         if o.get("video"):
             if not pictures:
                 errs.append(f"{where}: a row's options are buttons; put the video on the row")
