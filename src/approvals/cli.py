@@ -16,7 +16,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from uuid import uuid4
 
-from . import cards, config, core, journey, pictures, pods, reach, reader, slackapi, store, transcripts
+from . import cards, clock_guard, config, core, journey, pictures, pods, reach, reader, slackapi, store, transcripts
 
 
 def _load_card(path):
@@ -680,6 +680,8 @@ def cmd_submit(a):
     for i, card in enumerate(loaded, 1):
         store.check_submit_card(card)
         errs = cards.validate(card)
+        if not getattr(a, "allow_future_time", False):
+            errs.extend(clock_guard.check_card_future_clock_times(card))
         link = getattr(a, "thread", None) or card.get("thread")
         thread = None
         if link is not None:
@@ -976,6 +978,8 @@ def cmd_revise(a):
         card["recipients"] = prev["card"]["recipients"]   # a new version keeps whom it goes to
     errs = cards.validate(dict(card, stands=cards.stands_for(rec, card)), revision=True, previous=prev["card"],
                           card_id=a.id, new_round=new_round)
+    if not getattr(a, "allow_future_time", False):
+        errs.extend(clock_guard.check_card_future_clock_times(card))
     if errs:
         _die("Card refused:\n- " + "\n- ".join(errs))
     _check_cited_attribution(card, skip_id=a.id)
@@ -1938,6 +1942,7 @@ def main(argv=None):
     s.add_argument("--no-funnel-model", metavar="REASON", help="exempt an experiment stop/ending or pure-infra/crash-guard split from the bottoms-up funnel model sheet gate (reason logged for audit)")
     s.add_argument("--idempotency-key", help="explicit idempotency key preventing duplicate cards across retries (TL-412)")
     s.add_argument("--override-reason", metavar="WHY", help="1-line reason when intentionally routing a card to a different approver than pd route suggests (MC-100)")
+    s.add_argument("--allow-future-time", action="store_true", help="allow explicit same-day future clock times in card text (for genuine schedules/deadlines)")
     s.add_argument("--test", action="store_true", help=argparse.SUPPRESS)
     s.add_argument("--deadline-minutes", type=int, help=argparse.SUPPRESS)
     s.set_defaults(fn=cmd_submit)
@@ -1951,6 +1956,7 @@ def main(argv=None):
     s.add_argument("id")
     s.add_argument("card")
     s.add_argument("--answer", help="your answer to his question, verdict first, posted under his reply with the line saying the card changed")
+    s.add_argument("--allow-future-time", action="store_true", help="allow explicit same-day future clock times in card text (for genuine schedules/deadlines)")
     s.set_defaults(fn=cmd_revise)
 
     s = sub.add_parser("answer", help="answer the approver's question in the thread, verdict first; hands the card back to him without a new version")
