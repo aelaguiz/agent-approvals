@@ -476,6 +476,11 @@ def brief(card, settings, cited=None):
 
 def run(brief_text, reader):
     env = os.environ.copy()
+    env["PD_LAUNCH_KIND"] = "approvals_cold_read"
+    if not env.get("PD_OWNER_SEAT") and env.get("AGENT_ID"):
+        env["PD_OWNER_SEAT"] = env["AGENT_ID"]
+    if not env.get("PD_OWNER_POD") and env.get("PD_OWNER_SEAT") and "-" in env["PD_OWNER_SEAT"]:
+        env["PD_OWNER_POD"] = env["PD_OWNER_SEAT"].split("-", 1)[0]
     if reader == "claude":
         cmd = ["claude", "-p", "--model", "opus", "--effort", "medium", "--tools", "",
                "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}',
