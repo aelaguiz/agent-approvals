@@ -22,34 +22,50 @@ def _draw_crisp_ui(size, bg=(18, 22, 32)):
     return img
 
 
-def test_native_portrait_square_and_landscape_pass(tmp_path):
+def test_native_portrait_and_landscape_defaults_and_creative_creatives(tmp_path):
+    # Amir's approved AP-6126 / RQ-1893 R1 defaults: >=750x1200 portrait, >=1440x720 landscape.
     for name, size in [
         ("phone_iphone_se.png", (750, 1334)),
-        ("phone_galaxy_a42.png", (720, 1600)),
         ("desktop.png", (1440, 900)),
+    ]:
+        p = tmp_path / name
+        _draw_crisp_ui(size).save(p)
+        assert pictures.check_image_quality(p, name) == [], (name, size)
+
+    # Native ad creatives pass when marked is_creative=True (creative/meta_action cards or per-picture creative: true),
+    # without relaxing the 1440x720 default floor for 1x desktop screenshots.
+    for name, size in [
         ("feed_ad_square.png", (1080, 1080)),
         ("link_ad_landscape.png", (1200, 628)),
         ("youtube_thumb.png", (1280, 720)),
     ]:
         p = tmp_path / name
         _draw_crisp_ui(size).save(p)
-        assert pictures.check_image_quality(p, name) == [], (name, size)
+        assert pictures.check_image_quality(p, name, is_creative=True) == [], (name, size)
 
 
-def test_min_resolution_rejects_small_portrait_square_and_landscape(tmp_path):
+def test_min_resolution_enforces_approved_defaults_and_rejects_1x_desktop(tmp_path):
     small_phone = tmp_path / "small_phone.png"
     _draw_crisp_ui((390, 844)).save(small_phone)
     errs = pictures.check_image_quality(small_phone, "option 1")
-    assert any("720x1200" in e for e in errs), errs
+    assert any("750x1200" in e for e in errs), errs
 
+    # 1x desktop screenshots must still fail the default 1440x720 floor (C-67).
+    for size in [(1440, 700), (1280, 800), (1366, 768), (1000, 600)]:
+        p = tmp_path / f"desktop_{size[0]}x{size[1]}.png"
+        _draw_crisp_ui(size).save(p)
+        errs = pictures.check_image_quality(p, "image")
+        assert any("1440x720" in e for e in errs), (size, errs)
+
+    # Tiny creatives still fail even with is_creative=True.
     small_square = tmp_path / "small_square.png"
     _draw_crisp_ui((800, 800)).save(small_square)
-    errs = pictures.check_image_quality(small_square, "image")
+    errs = pictures.check_image_quality(small_square, "image", is_creative=True)
     assert any("1000x1000" in e for e in errs), errs
 
-    small_desktop = tmp_path / "small_desktop.png"
-    _draw_crisp_ui((1000, 600)).save(small_desktop)
-    errs = pictures.check_image_quality(small_desktop, "image")
+    small_link = tmp_path / "small_link.png"
+    _draw_crisp_ui((1000, 600)).save(small_link)
+    errs = pictures.check_image_quality(small_link, "image", is_creative=True)
     assert any("1200x600" in e for e in errs), errs
 
 
@@ -60,7 +76,11 @@ def test_padding_small_screen_to_clear_floor_is_rejected(tmp_path):
     canvas.paste(_draw_crisp_ui((600, 1000)), (75, 100))
     canvas.save(centered)
     errs = pictures.check_image_quality(centered, "option 1")
-    assert any("padded canvas" in e and "720x1200" in e for e in errs), errs
+    assert any("padded canvas" in e and "750x1200" in e for e in errs), errs
+
+    # wide_chart=True must NOT bypass the padded-canvas floor check.
+    errs_wc = pictures.check_image_quality(centered, "option 1", allow_wide_chart=True)
+    assert any("padded canvas" in e for e in errs_wc), errs_wc
 
     # Also reject corner-aligned padding on 2 sides.
     corner = tmp_path / "padded_corner.png"

@@ -8,9 +8,10 @@ from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageOps, ImageStat
 
 YELLOW = (255, 214, 10)
 
-MIN_PORTRAIT_W, MIN_PORTRAIT_H = 720, 1200
-MIN_SQUARE_SIDE = 1000
-MIN_LANDSCAPE_W, MIN_LANDSCAPE_H = 1200, 600
+MIN_PORTRAIT_W, MIN_PORTRAIT_H = 750, 1200
+MIN_LANDSCAPE_W, MIN_LANDSCAPE_H = 1440, 720
+MIN_CREATIVE_SQUARE_SIDE = 1000
+MIN_CREATIVE_LANDSCAPE_W, MIN_CREATIVE_LANDSCAPE_H = 1200, 600
 MIN_CROP_SIDE = 64
 MAX_ASPECT_RATIO = 2.1
 MAX_DEAD_MARGIN_RATIO = 0.45
@@ -20,12 +21,16 @@ UPSCALE_MIN_EDGE_MEAN = 0.8
 UPSCALE_MAX_RT_RATIO = 0.78
 
 
-def _min_floor_for(w, h):
-    """Return (kind, min_w, min_h) for an image's orientation (portrait, square, or landscape)."""
-    if h > w and (w / float(h)) < 0.9:
+def _min_floor_for(w, h, *, is_creative=False):
+    """Return (kind, min_w, min_h) for an image's orientation; native ad creative floors apply only when is_creative=True."""
+    if is_creative:
+        if h > w and (w / float(h)) < 0.9:
+            return "portrait", MIN_PORTRAIT_W, MIN_PORTRAIT_H
+        if h > 0 and 0.9 <= (w / float(h)) <= 1.1:
+            return "square creative", MIN_CREATIVE_SQUARE_SIDE, MIN_CREATIVE_SQUARE_SIDE
+        return "landscape creative", MIN_CREATIVE_LANDSCAPE_W, MIN_CREATIVE_LANDSCAPE_H
+    if h > w:
         return "portrait", MIN_PORTRAIT_W, MIN_PORTRAIT_H
-    if h > 0 and 0.9 <= (w / float(h)) <= 1.1:
-        return "square", MIN_SQUARE_SIDE, MIN_SQUARE_SIDE
     return "landscape", MIN_LANDSCAPE_W, MIN_LANDSCAPE_H
 
 
@@ -108,7 +113,7 @@ def _upscale_reason(img):
     return None
 
 
-def check_image_quality(path, where, *, allow_small_crop=False, allow_wide_chart=False):
+def check_image_quality(path, where, *, allow_small_crop=False, allow_wide_chart=False, is_creative=False):
     """Validate native resolution, anti-cramming/dead-margin, and anti-upscaling sharpness on a card image."""
     errs = []
     try:
@@ -128,15 +133,15 @@ def check_image_quality(path, where, *, allow_small_crop=False, allow_wide_chart
         if w < MIN_CROP_SIDE or h < MIN_CROP_SIDE:
             errs.append(f"{where}: small-widget crop is {w}x{h}px (must be at least {MIN_CROP_SIDE}x{MIN_CROP_SIDE}px)")
     else:
-        kind, min_w, min_h = _min_floor_for(w, h)
+        kind, min_w, min_h = _min_floor_for(w, h, is_creative=is_creative)
         if w < min_w or h < min_h:
             errs.append(
                 f"{where}: {kind} image is {w}x{h}px — minimum is {min_w}x{min_h}px "
                 "(re-capture natively at 2x-3x DPR or export at full creative size; "
                 "set small_crop: true only for a labeled element crop beside full-screen context)"
             )
-        elif not allow_wide_chart and dead >= PADDED_FLOOR_DEAD_MARGIN_RATIO and padded_sides >= 2:
-            c_kind, c_min_w, c_min_h = _min_floor_for(content_w, content_h)
+        elif dead >= PADDED_FLOOR_DEAD_MARGIN_RATIO and padded_sides >= 2:
+            c_kind, c_min_w, c_min_h = _min_floor_for(content_w, content_h, is_creative=is_creative)
             if content_w < c_min_w or content_h < c_min_h:
                 errs.append(
                     f"{where}: padded canvas {w}x{h}px hides undersized {c_kind} subject {content_w}x{content_h}px "

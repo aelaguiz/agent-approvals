@@ -563,6 +563,7 @@ def _validate_shapes(card):
     used = [k for k in SHAPES if card.get(k)]
     if len(used) > 1:
         errs.append(f"a card is answered one way: use one of {', '.join(used)}, not several")
+    card_is_creative = card.get("type") in ("creative", "meta_action") or bool(card.get("creative"))
     if card.get("image"):
         if not _file(card["image"]):
             errs.append(f"image: no file at {card['image']}")
@@ -571,6 +572,7 @@ def _validate_shapes(card):
                 card["image"], "image",
                 allow_small_crop=bool(card.get("small_crop") or card.get("allow_small_crop")),
                 allow_wide_chart=bool(card.get("wide_chart") or card.get("single_unit") or card.get("allow_wide_chart")),
+                is_creative=card_is_creative,
             )
     if card.get("video"):
         if err := _video_error(card["video"], "video"):
@@ -605,6 +607,7 @@ def _validate_shapes(card):
                             x["image"], f"gallery item {i}",
                             allow_small_crop=bool(x.get("small_crop") or card.get("allow_small_crop")),
                             allow_wide_chart=bool(x.get("wide_chart") or x.get("single_unit") or card.get("allow_wide_chart")),
+                            is_creative=bool(x.get("creative") or card_is_creative),
                         )
                 if x.get("video"):
                     if err := _video_error(x["video"], f"gallery item {i}"):
@@ -641,6 +644,7 @@ def _validate_shapes(card):
                             p["image"], f"row {j}",
                             allow_small_crop=bool(p.get("small_crop") or card.get("allow_small_crop")),
                             allow_wide_chart=bool(p.get("wide_chart") or p.get("single_unit") or card.get("allow_wide_chart")),
+                            is_creative=bool(p.get("creative") or card_is_creative),
                         )
                 if p.get("video"):
                     if err := _video_error(p["video"], f"row {j}"):
@@ -665,6 +669,7 @@ def _validate_shapes(card):
             card["options"], card.get("pick"), "options", pictures=True,
             allow_small_crop=bool(card.get("allow_small_crop")),
             allow_wide_chart=bool(card.get("allow_wide_chart")),
+            is_creative=card_is_creative,
         )
 
     items = card.get("items")
@@ -806,7 +811,7 @@ def _validate_journey_screen(screen, where):
     return errs
 
 
-def _validate_options(options, pick, where, pictures, *, allow_small_crop=False, allow_wide_chart=False):
+def _validate_options(options, pick, where, pictures, *, allow_small_crop=False, allow_wide_chart=False, is_creative=False):
     errs = []
     if not isinstance(options, list) or not 2 <= len(options) <= OPTIONS_MAX:
         return [f"{where}: options must be a list of 2 to {OPTIONS_MAX}"]
@@ -837,6 +842,7 @@ def _validate_options(options, pick, where, pictures, *, allow_small_crop=False,
                     o["image"], f"{where}: option {i}",
                     allow_small_crop=bool(o.get("small_crop") or allow_small_crop),
                     allow_wide_chart=bool(o.get("wide_chart") or o.get("single_unit") or allow_wide_chart),
+                    is_creative=bool(o.get("creative") or is_creative),
                 )
         if o.get("video"):
             if not pictures:
