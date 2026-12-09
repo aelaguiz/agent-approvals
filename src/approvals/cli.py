@@ -186,6 +186,19 @@ def _enforce_submit_prep_gate(card, a):
             "before `approvals submit`.\n\n"
             + reader.PRIMITIVE_QUESTIONS
         )
+    em_errors = reader.validate_experiment_model(
+        card, no_funnel_model=getattr(a, "no_funnel_model", None)
+    )
+    if em_errors:
+        _die(
+            "Card not posted yet: experiment card failed bottoms-up funnel model gate:\n- "
+            + "\n- ".join(em_errors)
+            + "\n\nAttach a live 2-tab formula-driven Google Sheet URL "
+            "(https://docs.google.com/spreadsheets/d/...) with canonical inputs and an independent math "
+            "auditor PASS stamp (auditor distinct from the proposing seat), or pass "
+            '`--no-funnel-model "<reason>"` if this is an experiment stop/ending or pure-infra/crash-guard '
+            "split making no funnel-lift claim."
+        )
     outage_reason = (getattr(a, "reader_unavailable", None) or "").strip()
     if outage_reason:
         if len(outage_reason) < 10:
@@ -232,6 +245,13 @@ def _prep_check_lines(card_type, *, card=None):
         lines.append(
             "User voice check (PROC-232): check user-facing copy against `pd open PROC-232 steps` before sending "
             "(skip for internal/team or non-user-facing messages)."
+        )
+    if card_type == "experiment" and (card is None or not reader.is_experiment_stop_or_ending(card)):
+        lines.append(
+            "Experiment model check (PROC-191 Step 2): for new experiment-start/build cards, attach the live "
+            "2-tab formula-driven Google Sheet URL (https://docs.google.com/spreadsheets/d/...) and a non-proposing "
+            "independent math auditor PASS stamp (skip for experiment stops/endings, direct-ship fixes, or "
+            "pure-infra/crash-guard splits via `--no-funnel-model`)."
         )
     return lines
 
@@ -407,9 +427,17 @@ def cmd_read(a):
                         file=sys.stderr,
                     )
                 elif card.get("type") and not reader.validate_primitive_check(card):
-                    seat = _prep_seat(card.get("agent"))
-                    for key in _card_prep_keys(card):
-                        _record_local_prep("read", seat, key)
+                    em_errors = reader.validate_experiment_model(card)
+                    if em_errors:
+                        print(
+                            f"{path}: submit receipt withheld because the experiment card failed the bottoms-up "
+                            f"funnel model check:\n- " + "\n- ".join(em_errors),
+                            file=sys.stderr,
+                        )
+                    else:
+                        seat = _prep_seat(card.get("agent"))
+                        for key in _card_prep_keys(card):
+                            _record_local_prep("read", seat, key)
             except (OSError, subprocess.SubprocessError) as e:
                 failed = True
                 if isinstance(e, subprocess.TimeoutExpired):
@@ -709,6 +737,8 @@ def _submit_one(card, a, set_pos, thread=None):
     card = dict(card)
     seen = card.pop("corrections_seen", None)
     primitive_check = card.pop("primitive_check", None)
+    no_funnel_model = card.pop("no_funnel_model", None) or getattr(a, "no_funnel_model", None)
+    model_audit = card.pop("model_audit", None)
     version = {"n": 1, "card": card, "posted_at": store.iso(), **({"actor": store.ACTOR.get()} if store.ACTOR.get() else {})}
     media = _media(card, 1, _prepare_media(card, version))
     explicit_key = (getattr(a, "idempotency_key", None) or "").strip()
@@ -732,6 +762,10 @@ def _submit_one(card, a, set_pos, thread=None):
         rec["corrections_seen"] = seen
     if primitive_check is not None:
         rec["primitive_check"] = primitive_check
+    if no_funnel_model:
+        rec["no_funnel_model"] = str(no_funnel_model).strip()
+    if model_audit is not None:
+        rec["model_audit"] = model_audit
     if getattr(a, "reader_unavailable", None):
         rec["reader_unavailable"] = a.reader_unavailable.strip()
     if getattr(a, "to", None) is not None:
@@ -1901,6 +1935,7 @@ def main(argv=None):
     s.add_argument("--agent", help="your agent name, as the approver knows it (e.g. Monetization)")
     s.add_argument("--allow-parallel", metavar="WHY", help="why this is an independent decision that needs a separate card")
     s.add_argument("--reader-unavailable", metavar="REASON", help="override the cold-reader receipt check during a total reader outage (reason logged for audit)")
+    s.add_argument("--no-funnel-model", metavar="REASON", help="exempt an experiment stop/ending or pure-infra/crash-guard split from the bottoms-up funnel model sheet gate (reason logged for audit)")
     s.add_argument("--idempotency-key", help="explicit idempotency key preventing duplicate cards across retries (TL-412)")
     s.add_argument("--override-reason", metavar="WHY", help="1-line reason when intentionally routing a card to a different approver than pd route suggests (MC-100)")
     s.add_argument("--test", action="store_true", help=argparse.SUPPRESS)

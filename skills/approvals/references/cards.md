@@ -551,6 +551,8 @@ Turning a test or feature flag on or off, or changing who's in it, when everythi
 
 Where your repository has its own layout or experiment-worthiness gate for experiment cards (such as `PROC-191` / `$running-experiments`), run that gate first and open `why` with its 2-line "Should this be an experiment?" answer (what specifically reverts if flat or behind, and 2–3 week reach beside smallest readable move — a No in either stops the split unless leadership explicitly asked for one), then write the card in that layout: the kind of experiment first, what each result does as one marked line a result, how it is read on one line each, and, on a card that ends an experiment or sends it to everyone, the numbers as a table.
 
+For new experiment-start or build-and-test proposals, attach the live 2-tab formula-driven Google Sheet URL (`https://docs.google.com/spreadsheets/d/...`) with canonical inputs and formula-driven target + top-line metrics + break-even sensitivity, plus a non-proposing independent math auditor PASS stamp. Experiment stops/endings/rollouts of a finished read pass automatically without a funnel model sheet, and pure backend/infra/crash-guard splits making no funnel-lift claim pass via `--no-funnel-model "<reason>"` (direct-ship bug fixes and copy/layout polish require no funnel spreadsheet).
+
 - **Must include:** facts for what's being tested, who is in it and how many, and what users see.
 - **Good facts:** what goes wrong if nothing is done.
 
