@@ -24,7 +24,8 @@ def _draw_crisp_ui(size, bg=(18, 22, 32)):
 
 def test_native_portrait_square_and_landscape_pass(tmp_path):
     for name, size in [
-        ("phone.png", (750, 1334)),
+        ("phone_iphone_se.png", (750, 1334)),
+        ("phone_galaxy_a42.png", (720, 1600)),
         ("desktop.png", (1440, 900)),
         ("feed_ad_square.png", (1080, 1080)),
         ("link_ad_landscape.png", (1200, 628)),
@@ -39,7 +40,7 @@ def test_min_resolution_rejects_small_portrait_square_and_landscape(tmp_path):
     small_phone = tmp_path / "small_phone.png"
     _draw_crisp_ui((390, 844)).save(small_phone)
     errs = pictures.check_image_quality(small_phone, "option 1")
-    assert any("750x1200" in e for e in errs), errs
+    assert any("720x1200" in e for e in errs), errs
 
     small_square = tmp_path / "small_square.png"
     _draw_crisp_ui((800, 800)).save(small_square)
@@ -59,7 +60,7 @@ def test_padding_small_screen_to_clear_floor_is_rejected(tmp_path):
     canvas.paste(_draw_crisp_ui((600, 1000)), (75, 100))
     canvas.save(centered)
     errs = pictures.check_image_quality(centered, "option 1")
-    assert any("padded canvas" in e and "750x1200" in e for e in errs), errs
+    assert any("padded canvas" in e and "720x1200" in e for e in errs), errs
 
     # Also reject corner-aligned padding on 2 sides.
     corner = tmp_path / "padded_corner.png"
