@@ -9,7 +9,7 @@ from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 SIDES = ("today", "after")
 PATH_NAMES = {"today": "Today", "after": "With the change"}
-SCREEN, PAD, GAP = 360, 24, 156
+SCREEN, PAD, GAP = 780, 48, 240
 BG, INK, DIM, LINE, NEW = "#10141e", "#edf1fa", "#b0bdd3", "#687790", "#50e2ef"
 
 
