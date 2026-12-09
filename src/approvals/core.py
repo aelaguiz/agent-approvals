@@ -847,11 +847,35 @@ def set_hand_return(rec, send, due):
     rec["card_dirty"] = True
 
 
+ACTIVITY_EXTENSION_HOURS = 12
+
+
+def extend_hand_on_activity(rec, send, now=None):
+    """Extend an active hand-off's return_at to at least 12 hours after the partner's latest activity."""
+    if not send or not send.get("handed") or send.get("returned_at") or send.get("handed_back_at"):
+        return False
+    at = (now or store.now()).replace(microsecond=0)
+    send["last_activity_at"] = store.iso(at)
+    current_due = store.parse(send["return_at"])
+    extended_due = at.astimezone(current_due.tzinfo) + timedelta(hours=ACTIVITY_EXTENSION_HOURS)
+    if extended_due > current_due:
+        set_hand_return(rec, send, extended_due)
+        send.pop("warned_at", None)
+        store.event(rec, "handoff_extended", version=send["version"], name=send["name"],
+                    return_at=send["return_at"], reason="partner_activity")
+        return True
+    return False
+
+
 def awaiting_hand_return(rec):
-    """The current delivered hand-off, only while it still awaits a first answer."""
+    """The current delivered hand-off, while it awaits the partner's decision."""
     if cards.handed(rec):
         send = cards.also_on(rec, len(rec["versions"]))
-        if send.get("sent_at") and not _not_callable(rec, send["version"], send["at"]):
+        if not send.get("sent_at"):
+            return None
+        if send.get("last_activity_at"):
+            return send if rec["status"] in ("pending", "question") else None
+        if not _not_callable(rec, send["version"], send["at"]):
             return send
 
 
@@ -1355,6 +1379,9 @@ def take_replies(rec, replies, react_ts=None, by=None, pictures=()):
         rec["open_question"] = None
     if cards.also_on(rec, n):
         rec["card_dirty"] = True
+        send = cards.also_on(rec, n)
+        if rec["status"] not in FINAL and send.get("handed") and send["user"] == by:
+            extend_hand_on_activity(rec, send)
     message = msg_replies(rec, kind, texts, q, member)
     if pictures:
         cmds = ", ".join(f"open with `pd picture {p.rsplit('/', 1)[-1]}`" for p in pictures)
