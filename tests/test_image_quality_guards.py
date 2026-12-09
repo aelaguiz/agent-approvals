@@ -22,26 +22,52 @@ def _draw_crisp_ui(size, bg=(18, 22, 32)):
     return img
 
 
-def test_native_portrait_and_landscape_pass(tmp_path):
-    portrait = tmp_path / "phone.png"
-    _draw_crisp_ui((750, 1334)).save(portrait)
-    assert pictures.check_image_quality(portrait, "option 1") == []
+def test_native_portrait_square_and_landscape_pass(tmp_path):
+    for name, size in [
+        ("phone.png", (750, 1334)),
+        ("desktop.png", (1440, 900)),
+        ("feed_ad_square.png", (1080, 1080)),
+        ("link_ad_landscape.png", (1200, 628)),
+        ("youtube_thumb.png", (1280, 720)),
+    ]:
+        p = tmp_path / name
+        _draw_crisp_ui(size).save(p)
+        assert pictures.check_image_quality(p, name) == [], (name, size)
 
-    desktop = tmp_path / "desktop.png"
-    _draw_crisp_ui((1440, 900)).save(desktop)
-    assert pictures.check_image_quality(desktop, "image") == []
 
-
-def test_min_resolution_rejects_small_portrait_and_landscape(tmp_path):
+def test_min_resolution_rejects_small_portrait_square_and_landscape(tmp_path):
     small_phone = tmp_path / "small_phone.png"
     _draw_crisp_ui((390, 844)).save(small_phone)
     errs = pictures.check_image_quality(small_phone, "option 1")
     assert any("750x1200" in e for e in errs), errs
 
+    small_square = tmp_path / "small_square.png"
+    _draw_crisp_ui((800, 800)).save(small_square)
+    errs = pictures.check_image_quality(small_square, "image")
+    assert any("1000x1000" in e for e in errs), errs
+
     small_desktop = tmp_path / "small_desktop.png"
     _draw_crisp_ui((1000, 600)).save(small_desktop)
     errs = pictures.check_image_quality(small_desktop, "image")
-    assert any("1440x720" in e for e in errs), errs
+    assert any("1200x600" in e for e in errs), errs
+
+
+def test_padding_small_screen_to_clear_floor_is_rejected(tmp_path):
+    # Exact Protocol B outside-read case: 600x1000 phone screen centred on a black 750x1200 canvas (33% dead margin).
+    centered = tmp_path / "padded_centered.png"
+    canvas = Image.new("RGB", (750, 1200), (0, 0, 0))
+    canvas.paste(_draw_crisp_ui((600, 1000)), (75, 100))
+    canvas.save(centered)
+    errs = pictures.check_image_quality(centered, "option 1")
+    assert any("padded canvas" in e and "750x1200" in e for e in errs), errs
+
+    # Also reject corner-aligned padding on 2 sides.
+    corner = tmp_path / "padded_corner.png"
+    canvas2 = Image.new("RGB", (750, 1200), (0, 0, 0))
+    canvas2.paste(_draw_crisp_ui((600, 1000)), (0, 0))
+    canvas2.save(corner)
+    errs2 = pictures.check_image_quality(corner, "option 2")
+    assert any("padded canvas" in e for e in errs2), errs2
 
 
 def test_small_crop_exemption_passes_without_false_block(tmp_path):

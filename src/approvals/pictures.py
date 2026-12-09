@@ -9,34 +9,48 @@ from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageOps, ImageStat
 YELLOW = (255, 214, 10)
 
 MIN_PORTRAIT_W, MIN_PORTRAIT_H = 750, 1200
-MIN_LANDSCAPE_W, MIN_LANDSCAPE_H = 1440, 720
+MIN_SQUARE_SIDE = 1000
+MIN_LANDSCAPE_W, MIN_LANDSCAPE_H = 1200, 600
 MIN_CROP_SIDE = 64
 MAX_ASPECT_RATIO = 2.1
 MAX_DEAD_MARGIN_RATIO = 0.45
+PADDED_FLOOR_DEAD_MARGIN_RATIO = 0.15
 DEAD_MARGIN_TOLERANCE = 12
 UPSCALE_MIN_EDGE_MEAN = 0.8
 UPSCALE_MAX_RT_RATIO = 0.78
 
 
-def _dead_margin_ratio(rgb):
-    """Fraction of image area outside the tight bounding box of non-background pixels (sampled from the 4 corners)."""
+def _min_floor_for(w, h):
+    """Return (kind, min_w, min_h) for an image's orientation (portrait, square, or landscape)."""
+    if h > w and (w / float(h)) < 0.9:
+        return "portrait", MIN_PORTRAIT_W, MIN_PORTRAIT_H
+    if h > 0 and 0.9 <= (w / float(h)) <= 1.1:
+        return "square", MIN_SQUARE_SIDE, MIN_SQUARE_SIDE
+    return "landscape", MIN_LANDSCAPE_W, MIN_LANDSCAPE_H
+
+
+def _content_box_and_dead_margin(rgb):
+    """Return (dead_ratio, content_w, content_h, padded_sides) outside the tight non-background bounding box."""
     w, h = rgb.size
     if w <= 0 or h <= 0:
-        return 0.0
+        return 0.0, w, h, 0
     corners = [rgb.getpixel((0, 0)), rgb.getpixel((w - 1, 0)), rgb.getpixel((0, h - 1)), rgb.getpixel((w - 1, h - 1))]
     # Only run dead-margin check when at least 3 of 4 corners share the same uniform backdrop color.
     bg = max(corners, key=lambda c: sum(max(abs(c[i] - o[i]) for i in range(3)) <= DEAD_MARGIN_TOLERANCE for o in corners))
     if sum(max(abs(bg[i] - o[i]) for i in range(3)) <= DEAD_MARGIN_TOLERANCE for o in corners) < 3:
-        return 0.0
+        return 0.0, w, h, 0
     backdrop = Image.new("RGB", (w, h), bg)
     diff = ImageChops.difference(rgb, backdrop).convert("L")
     mask = diff.point(lambda v: 255 if v > DEAD_MARGIN_TOLERANCE else 0)
     bbox = mask.getbbox()
     if bbox is None:
-        return 0.0  # Solid-color image: no padded inner subject.
+        return 0.0, w, h, 0  # Solid-color image: no padded inner subject.
     bx0, by0, bx1, by1 = bbox
-    content_area = max(0, bx1 - bx0) * max(0, by1 - by0)
-    return 1.0 - (content_area / float(w * h))
+    content_w = max(0, bx1 - bx0)
+    content_h = max(0, by1 - by0)
+    padded_sides = int(bx0 > 0) + int(by0 > 0) + int(bx1 < w) + int(by1 < h)
+    dead_ratio = 1.0 - ((content_w * content_h) / float(w * h))
+    return dead_ratio, content_w, content_h, padded_sides
 
 
 def _upscale_reason(img):
@@ -105,21 +119,30 @@ def check_image_quality(path, where, *, allow_small_crop=False, allow_wide_chart
     except (OSError, ValueError, SyntaxError, Image.DecompressionBombError):
         return [f"{where}: picture file at {path} could not be read as an image"]
 
+    dead = 0.0
+    content_w, content_h, padded_sides = w, h, 0
+    if not allow_small_crop:
+        dead, content_w, content_h, padded_sides = _content_box_and_dead_margin(rgb)
+
     if allow_small_crop:
         if w < MIN_CROP_SIDE or h < MIN_CROP_SIDE:
             errs.append(f"{where}: small-widget crop is {w}x{h}px (must be at least {MIN_CROP_SIDE}x{MIN_CROP_SIDE}px)")
-    elif h > w:
-        if w < MIN_PORTRAIT_W or h < MIN_PORTRAIT_H:
-            errs.append(
-                f"{where}: portrait screen is {w}x{h}px — minimum is {MIN_PORTRAIT_W}x{MIN_PORTRAIT_H}px "
-                "(2x native phone resolution; set small_crop: true only for a labeled element crop beside full-screen context)"
-            )
     else:
-        if w < MIN_LANDSCAPE_W or h < MIN_LANDSCAPE_H:
+        kind, min_w, min_h = _min_floor_for(w, h)
+        if w < min_w or h < min_h:
             errs.append(
-                f"{where}: landscape image is {w}x{h}px — minimum is {MIN_LANDSCAPE_W}x{MIN_LANDSCAPE_H}px "
-                "(native desktop/panel resolution; set small_crop: true only for a labeled element crop beside full-screen context)"
+                f"{where}: {kind} image is {w}x{h}px — minimum is {min_w}x{min_h}px "
+                "(re-capture natively at 2x-3x DPR or export at full creative size; "
+                "set small_crop: true only for a labeled element crop beside full-screen context)"
             )
+        elif not allow_wide_chart and dead >= PADDED_FLOOR_DEAD_MARGIN_RATIO and padded_sides >= 2:
+            c_kind, c_min_w, c_min_h = _min_floor_for(content_w, content_h)
+            if content_w < c_min_w or content_h < c_min_h:
+                errs.append(
+                    f"{where}: padded canvas {w}x{h}px hides undersized {c_kind} subject {content_w}x{content_h}px "
+                    f"({dead * 100:.0f}% solid outer margin) — never pad margins to clear the {c_min_w}x{c_min_h}px "
+                    "resolution floor; re-capture natively at 2x-3x DPR or re-export from source"
+                )
 
     if not allow_wide_chart and not allow_small_crop and h > 0 and (w / h) > MAX_ASPECT_RATIO:
         errs.append(
@@ -128,13 +151,11 @@ def check_image_quality(path, where, *, allow_small_crop=False, allow_wide_chart
             "(Pod Base's lightbox supports 2-up compare; set wide_chart: true only for a genuine single-unit wide chart/landscape frame)"
         )
 
-    if not allow_wide_chart and not allow_small_crop:
-        dead = _dead_margin_ratio(rgb)
-        if dead > MAX_DEAD_MARGIN_RATIO:
-            errs.append(
-                f"{where}: {dead * 100:.0f}% dead outer margin around the subject (limit {int(MAX_DEAD_MARGIN_RATIO * 100)}%) — "
-                "crop tightly to the actual screen/subject without dark slide padding"
-            )
+    if not allow_wide_chart and not allow_small_crop and dead > MAX_DEAD_MARGIN_RATIO:
+        errs.append(
+            f"{where}: {dead * 100:.0f}% dead outer margin around the subject (limit {int(MAX_DEAD_MARGIN_RATIO * 100)}%) — "
+            "crop tightly to the actual screen/subject without dark slide padding"
+        )
 
     if not allow_small_crop:
         if reason := _upscale_reason(rgb):
