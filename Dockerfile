@@ -8,7 +8,10 @@ COPY pyproject.toml ./
 COPY src ./src
 COPY skills/approvals/references/cards.md ./skills/approvals/references/cards.md
 
-RUN pip install --no-cache-dir . \
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends fonts-dejavu-core \
+    && rm -rf /var/lib/apt/lists/* \
+    && pip install --no-cache-dir . \
     && useradd --create-home --shell /usr/sbin/nologin approvals \
     && mkdir -p /home/approvals/.approvals \
     && chown -R approvals:approvals /home/approvals

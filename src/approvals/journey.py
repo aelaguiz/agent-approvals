@@ -1,6 +1,7 @@
 """Draw a journey for Slack and write the page that opens it at full size."""
 import json
 import tempfile
+import unicodedata
 from functools import lru_cache
 from importlib.resources import files
 from pathlib import Path
@@ -11,6 +12,28 @@ SIDES = ("today", "after")
 PATH_NAMES = {"today": "Today", "after": "With the change"}
 SCREEN, PAD, GAP = 780, 48, 240
 BG, INK, DIM, LINE, NEW = "#10141e", "#edf1fa", "#b0bdd3", "#687790", "#50e2ef"
+
+# Pillow's built-in default font (subsetted Aileron) omits accented Latin letters (í, é, ñ, ü, ç, …),
+# rendering them as missing-glyph boxes. Prefer a system sans-serif with full Latin-Extended coverage.
+_FONT_PATHS = (
+    "/System/Library/Fonts/HelveticaNeue.ttc",
+    "/System/Library/Fonts/SFNS.ttf",
+    "/System/Library/Fonts/Supplemental/Arial.ttf",
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+    "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+    "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
+)
+
+
+@lru_cache(maxsize=8)
+def _font(size: int):
+    for path in _FONT_PATHS:
+        if Path(path).is_file():
+            try:
+                return ImageFont.truetype(path, size=size)
+            except OSError:
+                continue
+    return ImageFont.load_default(size=size)
 
 
 def entries(card):
@@ -44,6 +67,7 @@ def _resize(img, width):
 
 
 def _wrap(text, font, width):
+    text = unicodedata.normalize("NFC", text)
     lines, line = [], ""
     for word in text.split():
         candidate = f"{line} {word}" if line else word
@@ -62,6 +86,7 @@ def _wrap(text, font, width):
 
 
 def _text_size(text, font):
+    text = unicodedata.normalize("NFC", text)
     _, top, _, bottom = ImageDraw.Draw(Image.new("RGB", (1, 1))).multiline_textbbox((0, 0), text, font=font)
     return bottom - top
 
@@ -74,6 +99,7 @@ def _suit_font():
 
 
 def _draw_label(draw, xy, text, font, fill):
+    text = unicodedata.normalize("NFC", text)
     suits = "♠♣♥♦"
     if not any(c in text for c in suits):
         draw.multiline_text(xy, text, font=font, fill=fill)
@@ -156,9 +182,9 @@ def _strip(cells, taps, gap, label_font, source_font):
 
 def draw_map(entry) -> Path:
     """Write one PNG with the two paths, or a row of pairs for the places they differ."""
-    heading = ImageFont.load_default(size=40)   # the path names still read when Slack shows the map at 600 pixels
-    label = ImageFont.load_default(size=22)
-    source = ImageFont.load_default(size=18)
+    heading = _font(40)   # the path names still read when Slack shows the map at 600 pixels
+    label = _font(22)
+    source = _font(18)
     names = [entry.get(side, PATH_NAMES[side]) for side in SIDES]
     if "steps" in entry:
         strips = []
