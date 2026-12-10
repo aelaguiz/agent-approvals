@@ -16,7 +16,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from uuid import uuid4
 
-from . import cards, clock_guard, config, core, journey, pictures, pods, reach, reader, slackapi, store, transcripts
+from . import cards, clock_guard, config, core, goal_guard, journey, pictures, pods, reach, reader, slackapi, store, transcripts
 
 
 def _load_card(path):
@@ -682,6 +682,12 @@ def cmd_submit(a):
         errs = cards.validate(card)
         if not getattr(a, "allow_future_time", False):
             errs.extend(clock_guard.check_card_future_clock_times(card))
+        goal_warns = []
+        if not (getattr(a, "test", False) or card.get("test") or config.is_test_run()):
+            goal_errs, goal_warns = goal_guard.check_card_goal_link(
+                card, unlinked_reason=getattr(a, "unlinked_reason", None)
+            )
+            errs.extend(goal_errs)
         link = getattr(a, "thread", None) or card.get("thread")
         thread = None
         if link is not None:
@@ -693,6 +699,8 @@ def cmd_submit(a):
         if errs:
             which = f"Card {i} of {len(loaded)} ({a.card[i - 1]}) refused; nothing was posted" if len(loaded) > 1 else "Card refused"
             _die(which + ":\n- " + "\n- ".join(errs))
+        for warn in goal_warns:
+            print(warn, file=sys.stderr)
         _check_cited_attribution(card)
         _enforce_submit_prep_gate(card, a)
         _check_human_routing(card, a, target)
@@ -740,6 +748,7 @@ def _submit_one(card, a, set_pos, thread=None):
     seen = card.pop("corrections_seen", None)
     primitive_check = card.pop("primitive_check", None)
     no_funnel_model = card.pop("no_funnel_model", None) or getattr(a, "no_funnel_model", None)
+    unlinked_reason = card.pop("unlinked_reason", None) or getattr(a, "unlinked_reason", None)
     model_audit = card.pop("model_audit", None)
     version = {"n": 1, "card": card, "posted_at": store.iso(), **({"actor": store.ACTOR.get()} if store.ACTOR.get() else {})}
     media = _media(card, 1, _prepare_media(card, version))
@@ -766,6 +775,8 @@ def _submit_one(card, a, set_pos, thread=None):
         rec["primitive_check"] = primitive_check
     if no_funnel_model:
         rec["no_funnel_model"] = str(no_funnel_model).strip()
+    if unlinked_reason:
+        rec["unlinked_reason"] = str(unlinked_reason).strip()
     if model_audit is not None:
         rec["model_audit"] = model_audit
     if getattr(a, "reader_unavailable", None):
@@ -1942,6 +1953,7 @@ def main(argv=None):
     s.add_argument("--no-funnel-model", metavar="REASON", help="exempt an experiment stop/ending or pure-infra/crash-guard split from the bottoms-up funnel model sheet gate (reason logged for audit)")
     s.add_argument("--idempotency-key", help="explicit idempotency key preventing duplicate cards across retries (TL-412)")
     s.add_argument("--override-reason", metavar="WHY", help="1-line reason when intentionally routing a card to a different approver than pd route suggests (MC-100)")
+    s.add_argument("--unlinked-reason", metavar="WHY", help="1-line commercial, loss, or obligation rationale when submitting a card with no linked Pod Base goal or leadership ask (PL-46)")
     s.add_argument("--allow-future-time", action="store_true", help="allow explicit same-day future clock times in card text (for genuine schedules/deadlines)")
     s.add_argument("--test", action="store_true", help=argparse.SUPPRESS)
     s.add_argument("--deadline-minutes", type=int, help=argparse.SUPPRESS)

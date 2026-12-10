@@ -101,6 +101,7 @@ def test_cli_submit_refuses_future_stamp_and_allow_future_time_bypasses(tmp_path
 
     card_path = tmp_path / "card.json"
     card_path.write_text(json.dumps(_base_card(
+        about="D-832",
         facts=[["Shopify, 10:40 am Dec 9", "3 listings active"]]
     )))
 
