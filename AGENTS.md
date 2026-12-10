@@ -62,8 +62,14 @@ layer, a fallback path, a flag or a mode, ask what real failure it prevents.
   Comments explain non-obvious intent, never syntax.
 - **`main` is what runs.** Every machine installs this tool from this
   repository's `main`, and its sync reinstalls from `main` whenever the
-  installed skill differs from `main`'s, the hub included, within a couple
-  of minutes of any push. So a build is live only once `main` holds it. One
+  installed skill differs from `main`'s, within a couple of minutes of any
+  push. So a build is live only once `main` holds it. The hub is the
+  exception: it runs on Fly from the image a push to `main` publishes, pinned
+  by digest in `funcountry/pod-base-deploy` (`fly/ps-approvals/Dockerfile`),
+  so a change to what the hub computes (which answers are due, alarms) is
+  live only once that pin is bumped and deployed; on December 10, 2026 a fix
+  to `core.due()` was on every machine within minutes and still not on the
+  hub. One
   installed on the hub from a branch keeps running until the next push to
   `main` by anyone, and then `main` comes back over it as an old build. On
   November 21, 2026 the hub had kept its cards in the dashboard's record
