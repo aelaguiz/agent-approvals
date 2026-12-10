@@ -942,6 +942,25 @@ def test_deliver_one_skips_already_acked_or_seen_item(tmp_home, monkeypatch):
     assert store.load(rec["id"])["outbox"][0]["delivered_at"]
 
 
+
+def test_an_acked_answer_waiting_on_a_backed_off_retry_lets_the_next_one_through(tmp_home, monkeypatch):
+    """AP-6202, Dec 10, 2026: the agent acknowledged both answers from a new session while the first's retry sat an
+    hour out, so the second was never typed and raised an alarm."""
+    from datetime import timedelta
+    rec = make_rec(dict(SAMPLES["money"]))
+    rec["reach"] = {"machine": "mini-2", "session_id": "sess-1"}
+    first = core.enqueue(rec, "decision", "Approved part 1")
+    second = core.enqueue(rec, "decision", "Approved part 2")
+    rec["outbox"][0].update(sent_at=store.iso(), acked_at=store.iso(),
+                            next_try=store.iso(store.now() + timedelta(hours=1)))
+    store.save(rec)
+    due, _ = core.to_deliver([store.load(rec["id"])], "mini-2")
+    assert due == [[rec["id"], first]]
+    monkeypatch.setattr(router, "deliver", lambda *a, **kw: None)
+    listener.Listener().deliver_one(rec["id"], first)
+    due, _ = core.to_deliver([store.load(rec["id"])], "mini-2")
+    assert due == [[rec["id"], second]]
+
 QUEUED_AGY = ('  ▸ [Approvals] AP-0001 v1 "Start the thing": part 1 of 2 "Start the thing and set its goal": Amir approved '
               'this pa... (alt+m to send immediately)\n')
 ANSWER = ('[Approvals] AP-0001 v1 "Start the thing": part 1 of 2 "Start the thing and set its goal": Amir approved '

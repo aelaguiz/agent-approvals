@@ -1486,7 +1486,12 @@ def refresh_and_clear(rid):
 
 
 def due(item):
-    return not item.get("delivered_at") and datetime.fromisoformat(item["next_try"]) <= store.now()
+    # One the agent acknowledged or read from its inbox is due at once, so the next pass records it delivered: left
+    # to its retry time, the answers behind it waited too. On AP-6202 (Dec 10, 2026) the agent acknowledged both of
+    # Amir's 5:13 am answers at 5:27 from a new session, while the first's retry, backed off for a usage limit, sat at
+    # 6:22, so the second wasn't typed and raised an alarm at 5:42.
+    return not item.get("delivered_at") and (bool(item.get("acked_at") or item.get("seen_by_agent"))
+                                             or datetime.fromisoformat(item["next_try"]) <= store.now())
 
 
 # ---------- which machine delivers what ----------
