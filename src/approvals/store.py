@@ -12,6 +12,7 @@ import http.client
 import json
 import marshal
 import os
+import http.client
 import re
 import socket
 import sys
@@ -34,13 +35,46 @@ RECORD_TARGET = re.compile(r"[A-Z]+-[0-9]+")
 UPDATE_TRIES = 20
 HUB_TIMEOUT = 30
 FILE_TIMEOUT = 300   # a card's video can be 250 MB
-RECORD_CONNECT_DELAYS = (0.5, 1.0, 2.0, 4.0, 5.0, 7.5)  # 20s pre-connect retry across single-machine record restarts
+RECORD_CONNECT_DELAYS = (0.5, 1.0, 2.0, 3.0, 4.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0)  # 65.5s across single-machine record restarts
+RECORD_RETRY_STATUSES = frozenset({502, 503, 504, 520, 521, 522, 524, 530})
 
 
 def _is_preconnect_error(err):
     """True only when no TCP connection was established (DNS miss or connection refused), so retry cannot duplicate writes."""
     reason = err.reason if isinstance(err, urllib.error.URLError) else err
     return isinstance(reason, (socket.gaierror, ConnectionRefusedError))
+
+
+def _is_idempotent_record_call(method, path):
+    """True when retrying after a mid-flight disconnect or gateway 5xx cannot duplicate a write:
+    GET reads, read-only POST /api/cards/read, optimistic-rev PUT /api/cards/{id},
+    and idempotency-keyed POST /api/cards or POST /api/cards/answers."""
+    if method in ("GET", "PUT"):
+        return True
+    if method == "POST":
+        clean = path.split("?", 1)[0]
+        return clean in ("/api/cards", "/api/cards/read", "/api/cards/answers")
+    return False
+
+
+def _is_transient_record_error(err):
+    """True on pre-connect errors, mid-flight disconnects, or timeouts during a record restart."""
+    if _is_preconnect_error(err):
+        return True
+    reason = err.reason if isinstance(err, urllib.error.URLError) else err
+    return isinstance(
+        reason,
+        (
+            ConnectionResetError,
+            ConnectionAbortedError,
+            BrokenPipeError,
+            TimeoutError,
+            socket.timeout,
+            http.client.RemoteDisconnected,
+            http.client.BadStatusLine,
+            http.client.IncompleteRead,
+        ),
+    )
 CHUNK_SIZE = 256 * 1024
 _records_cache = {}
 _records_cache_lock = threading.Lock()
@@ -740,9 +774,15 @@ class Record:
                         return e.code, {"error": text}
                 if e.code == 422:
                     raise Refused(json.loads(text)["error"])
+                if e.code in RECORD_RETRY_STATUSES and attempt < len(delays) and _is_idempotent_record_call(method, path):
+                    time.sleep(delays[attempt])
+                    continue
                 raise StoreError(f"the record refused {method} {path}: {e.code} {text[:300]}")
-            except (urllib.error.URLError, OSError) as e:
-                if attempt < len(delays) and _is_preconnect_error(e):
+            except (urllib.error.URLError, OSError, http.client.HTTPException) as e:
+                if attempt < len(delays) and (
+                    _is_preconnect_error(e)
+                    or (_is_idempotent_record_call(method, path) and _is_transient_record_error(e))
+                ):
                     time.sleep(delays[attempt])
                     continue
                 raise StoreError(f"the record ({self.url}) isn't answering: {e}")

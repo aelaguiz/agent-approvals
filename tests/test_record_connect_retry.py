@@ -86,4 +86,43 @@ def test_record_call_raises_after_exhausting_preconnect_retries(monkeypatch):
     with pytest.raises(store.StoreError, match="isn't answering"):
         rec.call("GET", "/api/cards")
     assert slept == list(store.RECORD_CONNECT_DELAYS)
-    assert sum(store.RECORD_CONNECT_DELAYS) >= 20.0
+    assert sum(store.RECORD_CONNECT_DELAYS) >= 60.0
+
+
+def test_record_call_retries_reset_timeout_and_gateway_5xx_on_idempotent_press_paths(monkeypatch):
+    import http.client
+
+    rec = store.Record("http://web.process.example.internal:8477", "tok")
+    slept = []
+    monkeypatch.setattr(store.time, "sleep", slept.append)
+
+    def _http_err(code, msg="Bad Gateway"):
+        return urllib.error.HTTPError("http://web.process.example.internal:8477/api/cards/CJ-1986", code, msg, {}, io.BytesIO(b"origin down"))
+
+    for method, path, payload in [
+        ("GET", "/api/cards/CJ-1986", None),
+        ("PUT", "/api/cards/CJ-1986", {"record": {"id": "CJ-1986"}, "rev": 1}),
+        ("POST", "/api/cards/answers", {"card": "CJ-1986", "key": "k1", "what": "approve"}),
+        ("POST", "/api/cards/read", {"ids": ["CJ-1986"]}),
+    ]:
+        slept.clear()
+        outcomes = [
+            urllib.error.URLError(ConnectionResetError(104, "Connection reset by peer")),
+            http.client.RemoteDisconnected("Remote end closed connection without response"),
+            TimeoutError("timed out"),
+            _http_err(502),
+            _http_err(530, "Origin Unreachable"),
+            _FakeResp(200, {"ok": True}),
+        ]
+
+        def fake_urlopen(req, timeout=None):
+            item = outcomes.pop(0)
+            if isinstance(item, Exception):
+                raise item
+            return item
+
+        monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+        status, body = rec.call(method, path, payload)
+        assert status == 200
+        assert body == {"ok": True}
+        assert len(slept) == 5
