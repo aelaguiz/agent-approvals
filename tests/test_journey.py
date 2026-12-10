@@ -54,6 +54,25 @@ def test_map_renders_distinct_card_suits(screens, tmp_path, monkeypatch):
     assert len(set(shapes)) == 5
 
 
+def test_map_renders_distinct_accented_latin_letters(screens, tmp_path, monkeypatch):
+    monkeypatch.setattr(journey.tempfile, "tempdir", str(tmp_path))
+    shapes = {}
+    for character in ("í", "é", "ñ", "ü", "ç", "ó", "á", "ú", "ß", "œ", "\ufffd"):
+        screen = dict(screens[0], label=character)
+        entry = {"who": "Un jugador", "steps": [{"today": screen, "after": screen}]}
+        with Image.open(journey.draw_map(entry)) as image:
+            x = journey.PAD + 6
+            y = journey.PAD + 60 + round(journey.SCREEN * 1000 / 1500) + 13
+            shapes[character] = image.crop((x, y, x + 24, y + 30)).tobytes()
+    assert len(set(shapes.values())) == len(shapes)
+    # Decomposed NFD (i + combining acute) normalizes to composed NFC í.
+    nfd_screen = dict(screens[0], label="i\u0301")
+    with Image.open(journey.draw_map({"who": "Un jugador", "steps": [{"today": nfd_screen, "after": nfd_screen}]})) as image:
+        x = journey.PAD + 6
+        y = journey.PAD + 60 + round(journey.SCREEN * 1000 / 1500) + 13
+        assert image.crop((x, y, x + 24, y + 30)).tobytes() == shapes["í"]
+
+
 @pytest.mark.parametrize("shape", ["steps", "places"])
 def test_journey_validates_and_draws_in_the_open_card_and_its_pop_up(shape, entry, screens):
     if shape == "places":
