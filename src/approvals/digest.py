@@ -217,22 +217,37 @@ def render(st, records):
     chunks = []
     for g, label in enumerate(GROUPS):
         rows = sorted((r for r in listed if _group(r, day) == g), key=lambda r: r["deadline"])
-        chunks += [([cards.md(label)] if i == 0 else []) + _line(r, day) for i, r in enumerate(rows)]
+        chunks += [("listed", ([cards.md(label)] if i == 0 else []) + _line(r, day)) for i, r in enumerate(rows)]
     for i, r in enumerate(sorted(team, key=lambda r: r["deadline"])):
-        chunks.append(([cards.md("⏳ *With your team*")] if i == 0 else []) + _line(r, day, team=True))
+        chunks.append(("team", ([cards.md("⏳ *With your team*")] if i == 0 else []) + _line(r, day, team=True)))
     for i, r in enumerate(sorted(closed, key=lambda r: r["deadline"])):
         head = [{"type": "divider"}, cards.md("⏰ *Closed with no answer since the last list*"),
                 cards.ctx("The agent dropped these. A reply in the card's thread reopens it.")] if i == 0 else []
         expired = _last(r, "expired") or datetime.fromisoformat(r["deadline"])
-        chunks.append(head + _line(r, day, None if r["status"] != "expired" else f"{cards.esc(r['agent'])} · closed {_at(expired, day)}"))
+        chunks.append(("closed", head + _line(r, day, None if r["status"] != "expired" else f"{cards.esc(r['agent'])} · closed {_at(expired, day)}")))
 
     top = [cards.ctx("🧪 *TEST list.* It covers TEST cards only and gets deleted after testing.")] if config.is_test_run() else []
     top.append(cards.md(f"{mention}{icon} *{headline}*"))
     room = cards.BLOCKS_MAX - len(top) - 3   # Slack's limit, less the date line, "…and N more" and the last line
     body = []
-    for k, chunk in enumerate(chunks):
+    for k, (_, chunk) in enumerate(chunks):
         if len(body) + len(chunk) > room:
-            body.append(cards.ctx(f"…and {len(chunks) - k} more. Answer some, then post in the channel for a fresh list."))
+            rest = [kind for kind, _ in chunks[k:]]
+            rem_listed = rest.count("listed")
+            rem_team = rest.count("team")
+            rem_closed = rest.count("closed")
+            extras = []
+            if rem_team:
+                extras.append(f"{rem_team} with your team")
+            if rem_closed:
+                extras.append(f"{rem_closed} closed")
+            if rem_listed and extras:
+                more = f"…and {rem_listed} more waiting on you (plus {', '.join(extras)})."
+            elif rem_listed:
+                more = f"…and {rem_listed} more."
+            else:
+                more = f"…and {', '.join(extras)} not shown."
+            body.append(cards.ctx(f"{more} Answer some, then post in the channel for a fresh list."))
             break
         body += chunk
     if listed or team or closed:

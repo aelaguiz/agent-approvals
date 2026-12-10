@@ -35,7 +35,7 @@ RECORD_TARGET = re.compile(r"[A-Z]+-[0-9]+")
 UPDATE_TRIES = 20
 HUB_TIMEOUT = 30
 FILE_TIMEOUT = 300   # a card's video can be 250 MB
-RECORD_CONNECT_DELAYS = (0.5, 1.0, 2.0, 3.0, 4.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0)  # 65.5s across single-machine record restarts
+RECORD_CONNECT_DELAYS = (0.5, 1.0, 2.0, 3.0, 4.0, 5.0) + (5.0,) * 27  # 150.5s across slow single-machine record restarts
 RECORD_RETRY_STATUSES = frozenset({502, 503, 504, 520, 521, 522, 524, 530})
 
 

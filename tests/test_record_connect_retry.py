@@ -86,7 +86,7 @@ def test_record_call_raises_after_exhausting_preconnect_retries(monkeypatch):
     with pytest.raises(store.StoreError, match="isn't answering"):
         rec.call("GET", "/api/cards")
     assert slept == list(store.RECORD_CONNECT_DELAYS)
-    assert sum(store.RECORD_CONNECT_DELAYS) >= 60.0
+    assert sum(store.RECORD_CONNECT_DELAYS) >= 150.0
 
 
 def test_record_call_retries_reset_timeout_and_gateway_5xx_on_idempotent_press_paths(monkeypatch):
