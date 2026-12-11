@@ -1527,16 +1527,32 @@ class Listener:
                 self.poke.add((config.card_target(rec)["channel"], rec["thread_ts"]))
 
     def lists_changed(self):
-        """Who may answer is read again; when auto-approval was switched, the morning summary shows it."""
+        """Who may answer is read again; when auto-approval was switched (or the morning summary is stale on
+        startup/reconnect), the morning summary shows the saved state."""
         config.forget_lists()
         d = store.deputy()
         live = bool(d and d.get("live"))
         was, self.deputy_live = self.deputy_live, live
+        at = store.parse(d["live_since"]) if live and d.get("live_since") else store.now()
         if was is not None and was != live:
             log.info("auto-approval %s in the record", "on" if live else "paused")
-            self.redraw_summary(live, store.parse(d["live_since"]) if live and d.get("live_since") else store.now())
+            self.redraw_summary(live, at)
+        elif was is None and d is not None:
+            self.redraw_summary(live, at, only_if_stale=True)
 
-    def redraw_summary(self, live, at):
+    @staticmethod
+    def _summary_live(summary):
+        for b in summary.get("blocks") or []:
+            if b.get("block_id") == "deputy":
+                for el in b.get("elements") or []:
+                    val = el.get("value") if isinstance(el, dict) else None
+                    if val == "deputy|0|pause":
+                        return True
+                    if val == "deputy|0|live":
+                        return False
+        return None
+
+    def redraw_summary(self, live, at, *, only_if_stale=False):
         """The deputy's summary under the newest morning list, with the other button and who switched it when."""
         st = digest.load_state()
         if not st:
@@ -1544,8 +1560,13 @@ class Listener:
         try:
             summary = next((m for m in slackapi.history(st["ts"])
                             if any(b.get("block_id") == "deputy" for b in m.get("blocks") or [])), None)
-            if summary:
-                slackapi.update(summary["ts"], digest.switched(summary["blocks"], live, at), summary.get("text") or "")
+            if not summary:
+                return
+            if only_if_stale and self._summary_live(summary) == live:
+                return
+            if only_if_stale:
+                log.info("reconciling stale deputy summary %s to %s", summary["ts"], "on" if live else "paused")
+            slackapi.update(summary["ts"], digest.switched(summary["blocks"], live, at), summary.get("text") or "")
         except Exception as e:
             log.warning("redrawing the deputy's summary failed: %s", e)
 

@@ -499,6 +499,42 @@ def test_the_summary_shows_the_switch_when_the_record_says_auto_approval_changed
     assert drawn[-2]["block_id"] == "deputy-mode" and "paused by Sam" in drawn[-2]["elements"][0]["text"]
 
 
+def test_startup_reconciles_stale_deputy_summary_without_toggling(hub, record, monkeypatch, slack):
+    """ST-20109: if the record saved live=True while the SSE stream was down, the first lists_changed() reconciles
+    the stale Slack summary button in place and stays a no-op once it matches."""
+    digest._save_state({"ts": "5.0", "posted_at": store.iso(NOW), "date": "2026-01-12"})
+    stale_blocks = [{"type": "section", "block_id": "s"}, digest._switch(False)]
+    monkeypatch.setattr(slackapi, "history", lambda oldest, **kw: [{"ts": "5.1", "blocks": stale_blocks, "text": "summary"}])
+    record.deputy = dict(record.deputy, live=True, live_since=store.iso(NOW))
+    hub.lists_changed()
+    [(ts, drawn, _)] = slack.updates
+    assert ts == "5.1"
+    assert drawn[-1]["block_id"] == "deputy" and drawn[-1]["elements"][0]["value"] == "deputy|0|pause"
+    assert drawn[-1]["elements"][0]["text"]["text"] == "Pause auto-approval"
+    assert drawn[-2]["block_id"] == "deputy-mode" and "turned on by Sam" in drawn[-2]["elements"][0]["text"]
+
+
+def test_changes_stream_uses_cards_path_and_rejects_html_redirect(monkeypatch):
+    """ST-20109: Record.changes() uses /api/cards/changes and fails loudly with StoreError on HTML/Access redirects."""
+    seen_urls = []
+
+    class _HtmlResp:
+        headers = {"Content-Type": "text/html; charset=UTF-8"}
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+        def read(self, n=-1): return b"<!DOCTYPE html><html><title>Sign in</title></html>"
+
+    def fake_urlopen(req, timeout=60):
+        seen_urls.append(req.full_url)
+        return _HtmlResp()
+
+    monkeypatch.setattr(store.urllib.request, "urlopen", fake_urlopen)
+    rec = store.Record("https://pods.example.invalid", "tok")
+    with pytest.raises(store.StoreError, match="HTML"):
+        list(rec.changes())
+    assert seen_urls == ["https://pods.example.invalid/api/cards/changes"]
+
+
 # ---------- who may answer, and the pop-ups ----------
 
 def test_who_may_answer_and_each_teammates_hours_come_from_the_record(record, monkeypatch):

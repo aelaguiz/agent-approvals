@@ -942,10 +942,19 @@ class Record:
     def changes(self, after=None):
         """The record's stream of changes: (event id, {"thing", "kind", "pod"}) as each is made, starting with
         (the id it starts after, None), and from `after` when given. Ends when the stream is cut."""
-        path = "/api/changes" + (f"?after={after}" if after is not None else "")
+        # Use /api/cards/changes (behind X-Hub-Token alongside /api/cards/*, which bypasses Cloudflare Access; ST-20109).
+        path = "/api/cards/changes" + (f"?after={after}" if after is not None else "")
         req = urllib.request.Request(self.url + path, headers={"X-Hub-Token": self.token, "User-Agent": "agent-approvals/1.0"})
         try:
             with urllib.request.urlopen(req, timeout=60) as r:
+                ct = (r.headers.get("Content-Type") or "").lower()
+                if "text/event-stream" not in ct:
+                    sample = r.read(256)
+                    _assert_not_html(sample, ct, f"record GET {path}")
+                    raise StoreError(
+                        f"the record's stream of changes ({self.url}{path}) answered {ct or 'no content-type'} "
+                        "instead of text/event-stream"
+                    )
                 kind, event_id, data = None, None, None
                 for raw in r:
                     line = raw.decode().rstrip("\r\n")
