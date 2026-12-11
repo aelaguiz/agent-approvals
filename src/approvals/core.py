@@ -4,7 +4,7 @@ import json
 import logging
 import re
 import secrets
-from datetime import datetime, time, timedelta
+from datetime import date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 from . import cards, config, pods, slackapi, store
@@ -330,7 +330,8 @@ def msg_decision(rec, verdict, where, choice=None, items=None, edited=None, memb
                 "different one, and whether it reaches him as a card depends on where he stands on the thing it belongs to: "
                 "find that out before you promise him one.")
     said = f' The card said that with no answer, {c["if_no_answer"]}: do that.' if c.get("if_no_answer") else ""
-    return f'{head(rec)} No answer by the deadline, so it is not approved.{said} Don\'t resubmit or send a reminder; a reply in the thread would reopen it.'
+    return (f'{head(rec)} No answer by the deadline, so it is not approved.{said} '
+            f'No answer is not a no — if this still matters, ask again (reopen and revise this card, or a reply in the thread reopens it).')
 
 
 def msg_removed(rec):
@@ -839,6 +840,90 @@ def extend_card_deadline(rec, due):
     hours = c.get("deadline_hours") or cards.TYPES[c["type"]]["hours"]
     deadline = due.astimezone(store.parse(rec["deadline"]).tzinfo) + timedelta(hours=hours)
     rec["deadline"] = store.iso(max(store.parse(rec["deadline"]), deadline))
+
+
+def target_schedule(target_name):
+    """Return (work, days, zone, quiet) for a targeted approver, or None if no schedule is configured."""
+    if not target_name:
+        return None
+    s = config.settings()
+    team = s.get("team") or {}
+    person = team.get(target_name)
+    if person is None:
+        approver_id = (s.get("approvers") or {}).get(target_name, {}).get("approver")
+        if approver_id:
+            person = next((p for p in team.values() if p.get("user") == approver_id), None)
+    if not person:
+        return None
+    return hand_schedule({"user": person["user"]})
+
+
+def _snap_to_work_window_end(dt, work, days, zone, quiet):
+    """Snap a deadline to the close of the addressee's working window (or next workday's close if outside)."""
+    spans = _work_spans(work, quiet)
+    if not days or not spans:
+        return dt
+    local = _local(dt, zone)
+    last_close = spans[-1][1]
+    if local.isoweekday() in days:
+        day_end = datetime.combine(local.date(), last_close, local.tzinfo)
+        if local <= day_end:
+            return day_end.astimezone(dt.tzinfo)
+    next_day = local.date() + timedelta(days=1)
+    while next_day.isoweekday() not in days:
+        next_day += timedelta(days=1)
+    return datetime.combine(next_day, last_close, local.tzinfo).astimezone(dt.tzinfo)
+
+
+def target_deadline(start, hours, target_name):
+    """Stretch a targeted card's deadline through at least the end of the addressee's next full working window."""
+    base = start + timedelta(hours=hours)
+    sched = target_schedule(target_name)
+    if not sched:
+        return base
+    work, days, zone, quiet = sched
+    spans = _work_spans(work, quiet)
+    if not days or not spans:
+        return base
+    day_hours = sum(
+        (datetime.combine(date(2000, 1, 1), b) - datetime.combine(date(2000, 1, 1), a)).total_seconds() / 3600.0
+        for a, b in spans
+    )
+    min_due = work_after(start, day_hours, work, days, zone, quiet)
+    candidate = max(base, min_due.astimezone(base.tzinfo))
+    return _snap_to_work_window_end(candidate, work, days, zone, quiet)
+
+
+def stretched_target_deadline(rec):
+    """Return the stretched deadline for an open targeted card if earlier than its work-window end, else None."""
+    target_name = rec.get("target")
+    if not target_name or rec.get("status") not in ("pending", "question") or not rec.get("deadline"):
+        return None
+    sched = target_schedule(target_name)
+    if not sched:
+        return None
+    work, days, zone, quiet = sched
+    current = store.parse(rec["deadline"])
+    c = card(rec)
+    hours = c.get("deadline_hours") or cards.TYPES[c["type"]]["hours"]
+    posted_raw = (rec.get("versions") or [{}])[-1].get("posted_at") or rec.get("created")
+    from_posted = target_deadline(store.parse(posted_raw), hours, target_name) if posted_raw else current
+    snapped_current = _snap_to_work_window_end(current, work, days, zone, quiet)
+    stretched = max(from_posted.astimezone(current.tzinfo), snapped_current)
+    return stretched if stretched > current else None
+
+
+def needs_target_deadline_stretch(rec):
+    return stretched_target_deadline(rec) is not None
+
+
+def stretch_target_deadline_if_needed(rec):
+    stretched = stretched_target_deadline(rec)
+    if stretched is None:
+        return False
+    rec["deadline"] = store.iso(stretched)
+    rec["card_dirty"] = True
+    return True
 
 
 def set_hand_return(rec, send, due):
@@ -1406,7 +1491,7 @@ def expire(rec):
         listed = "; ".join(f'part {j} "{p["title"]}"' for j, p in rows)
         said = f' The card said that with no answer, {c["if_no_answer"]}: do that.' if c.get("if_no_answer") else ""
         enqueue(rec, "expired", f'{head(rec)} No answer by the deadline on {listed}, so {"they are" if len(rows) > 1 else "it is"} not approved.{said} '
-                                f'Answers already given on other parts stand. Don\'t resubmit or send a reminder; a reply in the thread would reopen it.')
+                                f'Answers already given on other parts stand. No answer is not a no — if this still matters, ask again (reopen and revise this card, or a reply in the thread reopens it).')
         return
     rec["decision"] = {"verdict": "expired", "version": len(rec["versions"]), "by": None, "where": "deadline", "words": None, "at": store.iso()}
     rec["status"] = "expired"

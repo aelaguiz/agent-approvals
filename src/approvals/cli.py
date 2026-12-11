@@ -741,7 +741,10 @@ def _submit_one(card, a, set_pos, thread=None):
             '"<Pod · role>" for a non-pod session).'
         )
     hours = card.get("deadline_hours") or cards.TYPES[card["type"]]["hours"]
-    deadline = store.now() + (timedelta(minutes=a.deadline_minutes) if a.deadline_minutes else timedelta(hours=hours))
+    if a.deadline_minutes:
+        deadline = store.now() + timedelta(minutes=a.deadline_minutes)
+    else:
+        deadline = core.target_deadline(store.now(), hours, getattr(a, "to", None))
     # The corrections the agent was shown go with the card, not on it; the record keeps that they were shown to the
     # agent the version names.
     card = dict(card)
@@ -1033,7 +1036,7 @@ def cmd_revise(a):
                             and (a := r["answers"][pid])["verdict"] in ("approved", "declined", "chose")}
         core.settle(r)
         hours = card.get("deadline_hours") or cards.TYPES[card["type"]]["hours"]
-        r["deadline"] = store.iso(store.now() + timedelta(hours=hours))
+        r["deadline"] = store.iso(core.target_deadline(store.now(), hours, r.get("target")))
         r["title"] = card["title"]
         store.event(r, "revised", version=n)
         send = cards.also_on(r, n - 1)

@@ -746,6 +746,10 @@ class Listener:
                 if store.update(rec["id"], core.ensure_submitted):
                     log.info("reconciled missing submitted/deputy notification for %s", rec["id"])
                     rec = store.load(rec["id"])
+            if core.needs_target_deadline_stretch(rec):
+                if store.update(rec["id"], core.stretch_target_deadline_if_needed):
+                    rec = store.load(rec["id"])
+                    log.info("extended targeted card %s deadline to %s", rec["id"], rec["deadline"])
             if rec["status"] in ("pending", "question") and store.parse(rec["deadline"]) <= store.now():
                 if store.record():
                     self.give_own(rec, "expire", f"expire:{rec['id']}:{rec['deadline']}")
