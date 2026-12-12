@@ -805,20 +805,70 @@ def _submit_one(card, a, set_pos, thread=None):
         ) from e
     try:
         ts = slackapi.post(cards.card_blocks(rec, 1, "open"), cards.card_text(rec, 1), **config.channel_args(rec))
-    except Exception:
-        # A card Slack never got is no card: left in the store it showed on the pod dashboard with no way to reach its
-        # asker, which posted again, and Amir found two copies of one card (AP-3029 and AP-3035, November 28).
-        store.delete(rec["id"])
+    except Exception as exc:
+        resp = getattr(exc, "response", None)
+        status = getattr(resp, "status_code", None) if resp is not None else None
+        definite_rejection = False
+        if resp is not None and (status is None or status < 500):
+            try:
+                definite_rejection = resp.get("ok") is False
+            except Exception:
+                definite_rejection = False
+        if definite_rejection:
+            # Slack explicitly rejected the request: remove the unsent record ONLY if no decision/call
+            # has already landed on it concurrently; otherwise preserve the record and flag the failed post.
+            try:
+                latest = store.load(rec["id"])
+            except Exception:
+                latest = None
+            has_decision = bool(
+                latest and (latest.get("status") != "pending" or latest.get("decision") or latest.get("calls"))
+            )
+            if has_decision:
+                err_msg = str(exc)[:300]
+                try:
+                    store.update(
+                        rec["id"],
+                        lambda r: r.update(post_uncertain={"at": store.iso(), "error": err_msg})
+                        if not r.get("thread_ts") else None,
+                    )
+                except Exception:
+                    pass
+            else:
+                store.delete(rec["id"])
+        else:
+            # Ambiguous failure (timeout, network error, 5xx): Slack may have accepted the post.
+            # Keep the record intact and mark post_uncertain so retries do not post a duplicate.
+            err_msg = str(exc)[:300]
+            try:
+                store.update(
+                    rec["id"],
+                    lambda r: r.update(post_uncertain={"at": store.iso(), "error": err_msg})
+                    if not r.get("thread_ts") else None,
+                )
+            except Exception:
+                pass
         raise
-    rec["thread_ts"] = ts
-    rec["last_seen"] = ts
-    link = slackapi.permalink(ts, **config.channel_args(rec))
-    rec["link"] = link
-    version["ts"] = ts
-    core.ensure_submitted(rec)
+    try:
+        link = slackapi.permalink(ts, **config.channel_args(rec))
+    except Exception:
+        link = None
+
+    def _attach_slack_post(r):
+        r.pop("post_uncertain", None)
+        r["thread_ts"] = ts
+        if not r.get("last_seen"):
+            r["last_seen"] = ts
+        if link:
+            r["link"] = link
+        if r.get("versions"):
+            r["versions"][0]["ts"] = ts
+        core.ensure_submitted(r)
+        return r
+
     for attempt in range(3):
         try:
-            store.save(rec)
+            rec = store.update(rec["id"], _attach_slack_post)
             break
         except store.Refused:
             raise

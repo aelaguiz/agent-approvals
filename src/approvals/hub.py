@@ -378,8 +378,14 @@ class Handler(BaseHTTPRequestHandler):
                     if key:
                         cutoff = store.now() - timedelta(minutes=15)
                         for existing in store.local_all(shared=True):
-                            if (existing.get("submit_key") == key
-                                    and existing.get("status") not in ("done", "declined", "withdrawn")
+                            if existing.get("submit_key") != key:
+                                continue
+                            if existing.get("post_uncertain") and not existing.get("thread_ts"):
+                                raise store.Refused(
+                                    f"A prior submit for {existing['id']} had an uncertain Slack post; "
+                                    f"check Slack and `approvals show {existing['id']}` before retrying so you do not post a duplicate."
+                                )
+                            if (existing.get("status") not in ("done", "declined", "withdrawn")
                                     and existing.get("created")
                                     and store.parse(existing["created"]) >= cutoff):
                                 if not existing.get("thread_ts"):

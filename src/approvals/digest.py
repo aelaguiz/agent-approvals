@@ -52,9 +52,23 @@ def waiting(rec):
             and ((rec["status"] in WAITING and not cards.waiting_on(rec)) or bool(cards.on_you(rec))))
 
 
+def _in_workspace(rec):
+    """Real cards in a real run; TEST cards only in a test run."""
+    return bool(rec.get("test")) == config.is_test_run()
+
+
 def _ours(rec):
     """Real cards on the real list; a test run's list covers only TEST cards."""
-    return bool(rec.get("thread_ts")) and bool(rec.get("test")) == config.is_test_run()
+    return bool(rec.get("thread_ts")) and _in_workspace(rec)
+
+
+def _card_ref(rec):
+    """Slack permalink when posted, or plain card ID flagged unlinked when thread_ts is missing."""
+    if rec.get("thread_ts"):
+        return f"<{slackapi.message_url(rec['thread_ts'], **config.channel_args(rec))}|{rec['id']}>"
+    if rec.get("post_uncertain"):
+        return f"{rec['id']} _(Slack link unavailable; post uncertain)_"
+    return f"{rec['id']} _(Slack link unavailable)_"
 
 
 def _last(rec, *kinds):
@@ -274,7 +288,8 @@ def _tick(now, asked, target=None):
     selected = config.target(target)
     kw = {"channel_id": selected["channel"]} if target is not None else {}
     st = load_state(target) if target is not None else load_state()
-    records = [r for r in store.all_records() if _ours(r) and r.get("target") == target]
+    all_records = store.all_records()
+    records = [r for r in all_records if _ours(r) and r.get("target") == target]
     eight = local.replace(hour=HOUR, minute=0, second=0, microsecond=0)
     morning = local >= eight and (not st or datetime.fromisoformat(st["posted_at"]) < eight)
     if morning or asked:
@@ -298,7 +313,8 @@ def _tick(now, asked, target=None):
             _retire(st, new, **kw)
         if morning and target is None:
             try:
-                rendered = summary(store.deputy(), eight - timedelta(days=1), records)
+                summary_records = [r for r in all_records if _in_workspace(r) and r.get("target") == target]
+                rendered = summary(store.deputy(), eight - timedelta(days=1), summary_records, until=eight)
                 if rendered:
                     slackapi.post(*rendered, sender=sender) if sender else slackapi.post(*rendered)
                     log.info("the deputy's summary posted")
@@ -430,23 +446,24 @@ def _summary_sections(chunks, room):
     return body, len(chunks) - shown
 
 
-def summary(d, since, records):
+def summary(d, since, records, until=None):
     """The deputy's calls since yesterday morning, posted right after the morning list as a snapshot, not kept
     current: (blocks, text), or None when there's no deputy or it made no call. With auto-approval on, every card it
     approved; in a dry run, every card it would have approved and what the approver did instead. Only facts from the
-    records, grouped by asking agent."""
+    records, grouped by asking agent. When `until` is given, only calls/sends in `[since, until)` are counted."""
     if not d:
         return None
     latest = {}
     team = {}
     name, live = cards.esc(d["reach"]["agent"]), bool(d.get("live"))
     for r in records:
-        calls = [c for c in r.get("calls") or [] if datetime.fromisoformat(c["at"]) >= since]
+        calls = [c for c in r.get("calls") or []
+                 if datetime.fromisoformat(c["at"]) >= since and (until is None or datetime.fromisoformat(c["at"]) < until)]
         if calls:
             latest[r["id"]] = (r, calls[-1])
         if live:
             sends = [s for s in r.get("also", []) if (at := s["at"] if s.get("handed") else s.get("sent_at"))
-                     and store.parse(at) >= since and not s.get("skipped")]
+                     and store.parse(at) >= since and (until is None or store.parse(at) < until) and not s.get("skipped")]
             if sends:
                 team[r["id"]] = (r, sends[-1])
     if not latest and not team:
@@ -454,7 +471,7 @@ def summary(d, since, records):
     yeses = [(r, c) for r, c in latest.values() if c["call"] == "approve" and bool(c["live"]) == live]
     groups, counts = {}, {"A": 0, "B": 0, "C": 0}
     for r, c in sorted(yeses, key=lambda x: x[0]["id"]):
-        link = f"<{slackapi.message_url(r['thread_ts'])}|{r['id']}>"
+        link = _card_ref(r)
         title = " ".join(str(r["title"]).split())
         line = f"{link} {cards.esc(title if len(title) <= 90 else title[:89].rstrip() + '…')} — {cards.esc(core.one_line(c['why']))}"
         pick = (r.get("decision") or {}).get("choice") if live and cards.auto_approved(r) else None
@@ -490,7 +507,7 @@ def summary(d, since, records):
         count = len(team)
         team_lines = []
         for rid, (r, send) in sorted(team.items()):
-            link = f"<{slackapi.message_url(r['thread_ts'])}|{rid}>"
+            link = _card_ref(r)
             title = cards.esc(" ".join(r["versions"][send["version"] - 1]["card"]["title"].split())[:140])
             handed = " · handed by you" if send.get("handed") else ""
             team_lines.append(f"• {link} {title} · {cards.esc(send['name'])}{handed} · {_team_outcome(r, send)}")
