@@ -305,3 +305,17 @@ def test_listener_refuses_stale_deputy_call_when_newer_version_exists(monkeypatc
     assert rec["status"] == "pending"
     assert rec.get("calls") in (None, [])
     assert len(refused) == 1 and refused[0][0] == 105
+
+
+def test_pod_lead_fallback_reads_the_pod_list_once_for_many_seatless_reaches(monkeypatch):
+    """Mini 4, Dec 12, 2026: one `pod list` per seatless reach held the delivery worker for hours."""
+    from approvals import pods
+    calls = []
+    monkeypatch.setattr(pods, "command", lambda cwd: ("/x/pod", "sys", "/x/pod-homes/sys/architect") if cwd else None)
+    monkeypatch.setattr(pods, "listed", lambda cmd, hs=None: calls.append((cmd, hs)) or {})
+    stopped = {"id": "AP-1", "reach": {"seat": {"pod": "sys", "copy": "architect"}, "session_id": "s0"}}
+    old = [{"id": f"AP-{n}", "reach": {"cwd": "/x/pod-homes/sys/lead", "herdr_session": "pods",
+                                       "herdr_pane": f"w:p{n}", "session_id": f"s{n}", "machine": "m"}}
+           for n in range(2, 60)]
+    assert core.pod_lead_fallback(stopped, [stopped] + old) is None
+    assert calls == [("/x/pod", "pods")]

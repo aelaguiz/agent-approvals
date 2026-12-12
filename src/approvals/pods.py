@@ -333,7 +333,7 @@ def here():
     return None
 
 
-def of(reach):
+def of(reach, listings=None):
     """The seat answers to `reach` go to: the one it recorded, or for one recorded before seats were, the copy whose tab
     holds the pane it was recorded in, now; if that old pane is gone, a safe single-copy fallback matching (pod, member)
     only when no numbered sibling copies (e.g. writer-2) are running. None for a session that isn't a pod member."""
@@ -342,9 +342,19 @@ def of(reach):
     found, pane = command(reach.get("cwd")), reach.get("herdr_pane")
     if not found:
         return None
-    try:
-        rows = listed(found[0], reach.get("herdr_session"))
-    except Unreadable:
+    key = (found[0], reach.get("herdr_session"))
+    if listings is not None and key in listings:
+        rows = listings[key]
+    else:
+        try:
+            rows = listed(*key)
+        except Unreadable:
+            rows = None
+        if listings is not None:
+            # One `pod list` per pass: pod_lead_fallback asks about every reach on every card, and a call per reach
+            # held the delivery worker for hours (mini-4, Dec 12, 2026: Amir's AP-6642 answer sat behind AP-6603).
+            listings[key] = rows
+    if rows is None:
         return None
     if pane:
         hit = next(({"pod_command": found[0], "herdr_session": reach.get("herdr_session"), "pod": p, "copy": copy}

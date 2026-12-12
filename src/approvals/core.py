@@ -1645,11 +1645,12 @@ def pod_lead_fallback(rec, records):
         return None
     pod = seat["pod"]
     best = None
+    listings = {}
     for r in records:
         seen = [r.get("reach") or {}] + [e["seen"] for e in r.get("events") or []
                                          if e["kind"] == "used_by_other_session" and e.get("seen")]
         for c in seen:
-            c_seat = c.get("seat") or pods.of(c)
+            c_seat = c.get("seat") or pods.of(c, listings)
             if (c_seat and c_seat.get("pod") == pod and c_seat.get("copy") == "lead"
                     and c.get("session_id") and c.get("machine")
                     and (c.get("updated") or "") > ((best or {}).get("updated") or "")):
