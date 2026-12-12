@@ -284,6 +284,8 @@ def test_submit_ambiguous_timeout_preserves_record_and_blocks_duplicate_retry_on
                 status="approved",
                 created=(datetime.now(timezone.utc) - timedelta(minutes=16)).isoformat(),
             )),
+            ("approved_without_post_uncertain", lambda r: (r.pop("post_uncertain", None), r.update(status="approved"))),
+            ("done_without_post_uncertain", lambda r: (r.pop("post_uncertain", None), r.update(status="done", done={"at": store.iso(), "text": "Sent"}))),
         ):
             store.update(saved["id"], mutate)
             req = urllib.request.Request(f"{base}/records", json.dumps({"record": retry_rec}).encode(), headers, method="POST")

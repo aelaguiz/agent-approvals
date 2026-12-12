@@ -825,8 +825,10 @@ def _submit_one(card, a, set_pos, thread=None):
                     if not r.get("thread_ts"):
                         r["post_uncertain"] = {"at": store.iso(), "error": err_msg}
                     return
+                reason = f"Slack rejected post: {err_msg}"
                 r["status"] = "withdrawn"
-                r["withdrawn"] = {"at": store.iso(), "by": "submit", "reason": f"Slack rejected post: {err_msg}"}
+                r["withdrawn"] = {"text": reason, "at": store.iso()}
+                store.event(r, "withdrawn", text=reason)
 
             try:
                 store.update(rec["id"], _on_definite_rejection)

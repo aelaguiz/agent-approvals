@@ -377,7 +377,7 @@ class Handler(BaseHTTPRequestHandler):
                     key = rec.get("submit_key")
                     if key:
                         cutoff = store.now() - timedelta(minutes=15)
-                        for existing in store.local_all(shared=True):
+                        for existing in store.local_all(shared=False):
                             if existing.get("submit_key") != key:
                                 continue
                             if existing.get("post_uncertain") and not existing.get("thread_ts"):
@@ -385,10 +385,20 @@ class Handler(BaseHTTPRequestHandler):
                                     f"A prior submit for {existing['id']} had an uncertain Slack post; "
                                     f"check Slack and `approvals show {existing['id']}` before retrying so you do not post a duplicate."
                                 )
+                            if (not existing.get("thread_ts")
+                                    and existing.get("status") != "withdrawn"
+                                    and (existing.get("status") != "pending" or existing.get("decision") or existing.get("calls"))):
+                                raise store.Refused(
+                                    f"A prior submit for {existing['id']} already has a decision or non-pending status ({existing.get('status')}) "
+                                    f"without a Slack link; check `approvals show {existing['id']}` instead of posting a duplicate."
+                                )
                             if (existing.get("status") not in ("done", "declined", "withdrawn")
                                     and existing.get("created")
                                     and store.parse(existing["created"]) >= cutoff):
-                                if not existing.get("thread_ts"):
+                                if (not existing.get("thread_ts")
+                                        and existing.get("status") == "pending"
+                                        and not existing.get("decision")
+                                        and not existing.get("calls")):
                                     # Prior submit created the record on the hub but timed out before posting to Slack:
                                     # resume the same unposted record instead of stranding it or refusing retries.
                                     if body.get("media"):
