@@ -815,27 +815,23 @@ def _submit_one(card, a, set_pos, thread=None):
             except Exception:
                 definite_rejection = False
         if definite_rejection:
-            # Slack explicitly rejected the request: remove the unsent record ONLY if no decision/call
-            # has already landed on it concurrently; otherwise preserve the record and flag the failed post.
+            # Slack explicitly rejected the request: never hard-delete unconditionally (which can race with a
+            # concurrent deputy approval or fail open on read error). Use atomic CAS store.update so an untouched
+            # draft is cleanly withdrawn (allowing a fresh retry) while any concurrent decision/call is preserved.
+            err_msg = str(exc)[:300]
+
+            def _on_definite_rejection(r):
+                if r.get("status") != "pending" or r.get("decision") or r.get("calls") or r.get("thread_ts"):
+                    if not r.get("thread_ts"):
+                        r["post_uncertain"] = {"at": store.iso(), "error": err_msg}
+                    return
+                r["status"] = "withdrawn"
+                r["withdrawn"] = {"at": store.iso(), "by": "submit", "reason": f"Slack rejected post: {err_msg}"}
+
             try:
-                latest = store.load(rec["id"])
+                store.update(rec["id"], _on_definite_rejection)
             except Exception:
-                latest = None
-            has_decision = bool(
-                latest and (latest.get("status") != "pending" or latest.get("decision") or latest.get("calls"))
-            )
-            if has_decision:
-                err_msg = str(exc)[:300]
-                try:
-                    store.update(
-                        rec["id"],
-                        lambda r: r.update(post_uncertain={"at": store.iso(), "error": err_msg})
-                        if not r.get("thread_ts") else None,
-                    )
-                except Exception:
-                    pass
-            else:
-                store.delete(rec["id"])
+                pass
         else:
             # Ambiguous failure (timeout, network error, 5xx): Slack may have accepted the post.
             # Keep the record intact and mark post_uncertain so retries do not post a duplicate.

@@ -308,7 +308,8 @@ def test_submit_definite_slack_rejection_deletes_undecided_record_but_preserves_
     class _FakeResp(dict):
         status_code = 200
 
-    # 1. Undecided card + definite rejection -> deleted cleanly.
+    # 1. Undecided card + definite rejection -> atomically withdrawn (not deleted, not pending, not post_uncertain),
+    #    so a subsequent fixed retry submits cleanly without hitting duplicate-submit refusal.
     monkeypatch.setattr(
         slackapi,
         "post",
@@ -316,11 +317,22 @@ def test_submit_definite_slack_rejection_deletes_undecided_record_but_preserves_
     )
     with pytest.raises(SlackApiError):
         cli.main(["submit", "--test", "--unlinked-reason", "Synthetic test for definite rejection", str(card_path)])
-    assert store.all_records() == []
+    after_reject = store.all_records()
+    assert len(after_reject) == 1
+    assert after_reject[0]["status"] == "withdrawn"
+    assert after_reject[0].get("post_uncertain") is None
 
-    # 2. Concurrent deputy approval + definite rejection -> decision preserved, NOT deleted.
+    # Fixed retry succeeds cleanly as a new posted card.
+    monkeypatch.setattr(slackapi, "post", lambda *a, **kw: "1797010001.000100")
+    monkeypatch.setattr(slackapi, "permalink", lambda ts, **kw: f"https://slack.test/p/{ts}")
+    cli.main(["submit", "--test", "--unlinked-reason", "Synthetic test for definite rejection", str(card_path)])
+    after_retry = [r for r in store.all_records() if r["status"] != "withdrawn"]
+    assert len(after_retry) == 1
+    assert after_retry[0]["thread_ts"] == "1797010001.000100"
+
+    # 2. Concurrent deputy approval + definite rejection -> decision preserved, NOT withdrawn/deleted.
     def fake_post_reject_after_deputy(blocks, text, **kw):
-        rid = store.all_records()[0]["id"]
+        rid = [r for r in store.all_records() if r["status"] == "pending" and r.get("thread_ts") is None][0]["id"]
 
         def _deputy_approve(r):
             r["status"] = "approved"
@@ -334,8 +346,7 @@ def test_submit_definite_slack_rejection_deletes_undecided_record_but_preserves_
     with pytest.raises(SlackApiError):
         cli.main(["submit", "--test", "--unlinked-reason", "Synthetic test for rejection after deputy yes", str(card_path)])
 
-    recs = store.all_records()
-    assert len(recs) == 1
-    assert recs[0]["status"] == "approved"
-    assert recs[0]["decision"]["verdict"] == "approved"
-    assert recs[0].get("post_uncertain") is not None
+    approved = [r for r in store.all_records() if r["status"] == "approved"]
+    assert len(approved) == 1
+    assert approved[0]["decision"]["verdict"] == "approved"
+    assert approved[0].get("post_uncertain") is not None
