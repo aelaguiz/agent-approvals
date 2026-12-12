@@ -35,3 +35,38 @@ def test_external_volume_symlink_is_skipped_without_opening(tmp_path: Path, monk
     assert transcripts._is_external_volume_symlink(str(local_link)) is False
     assert transcripts.contains(str(local_file), "(ref abc123)") is True
     assert transcripts.contains(str(local_link), "(ref abc123)") is True
+
+
+def test_mark_acked_supersedes_unsent_bounce_on_bounced_card():
+    from approvals import core
+
+    rec = {
+        "status": "bounced",
+        "outbox": [
+            {
+                "ref": "01bd3d",
+                "kind": "bounced",
+                "needs_ack": True,
+                "sent_at": None,
+                "delivered_at": None,
+                "acked_at": None,
+                "seen_by_agent": False,
+            },
+            {
+                "ref": "fb0001",
+                "kind": "feedback",
+                "needs_ack": True,
+                "sent_at": None,
+                "delivered_at": None,
+                "acked_at": None,
+                "seen_by_agent": False,
+            },
+        ],
+    }
+    kinds = core.mark_acked(rec)
+    assert kinds == ["bounced"]
+    assert rec["outbox"][0]["acked_at"] is not None
+    assert rec["outbox"][0]["delivered_at"] is not None
+    # Unsent feedback must still wait until actually sent/seen
+    assert rec["outbox"][1]["acked_at"] is None
+    assert rec["outbox"][1]["delivered_at"] is None

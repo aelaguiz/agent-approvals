@@ -251,11 +251,16 @@ def sent(item):
 
 def mark_acked(rec):
     """Any post of the agent's on the card (an answer, a new version, a status line, a question, a withdrawal, done)
-    shows it read what it was sent, so everything sent so far counts as acknowledged."""
+    shows it read what it was sent, so everything sent so far counts as acknowledged. A pending bounce on a bounced
+    card is also superseded even if the local listener hadn't typed it yet (CJ-2184, Dec 11, 2026)."""
     kinds = []
+    now = store.iso()
     for item in rec.get("outbox", []):
-        if item.get("needs_ack") and not item.get("acked_at") and sent(item):
-            item["acked_at"] = store.iso()
+        unsent_bounce = item.get("kind") == "bounced" and rec.get("status") == "bounced"
+        if item.get("needs_ack") and not item.get("acked_at") and (sent(item) or unsent_bounce):
+            item["acked_at"] = now
+            if unsent_bounce and not item.get("delivered_at"):
+                item["delivered_at"] = now
             kinds.append(item["kind"])
     return kinds
 
