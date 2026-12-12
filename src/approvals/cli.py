@@ -1441,7 +1441,7 @@ def cmd_repoint(a):
             blocked.append(str(home))
             continue
         for rec in store.open_records(session_id=a.old):
-            if store.update(rec["id"], lambda r: reach.take_over(r, a.old, new)):
+            if store.update(rec["id"], lambda r: r.get("status") in store.OPEN and reach.take_over(r, a.old, new)):
                 moved.append(rec["id"])
         rv = store.reviewer()
         if rv and rv["reach"].get("session_id") == a.old:   # the reviewer's role moves with it too

@@ -96,3 +96,31 @@ def test_b261_open_records_client_side_filter_handles_older_hub_ignoring_session
     monkeypatch.setattr(store, "hub_client", lambda: LegacyHub())
     got = store.open_records(session_id=old)
     assert [r["id"] for r in got] == ["CJ-0001"]
+
+
+def test_b261_repoint_cas_rechecks_open_status_and_skips_newly_closed_card(hubbox, monkeypatch, capsys):
+    """If a card closes between open_records() and store.update(), the CAS callback
+    re-checks r['status'] in store.OPEN and leaves the newly closed card untouched."""
+    old = "11111111-0000-0000-0000-000000000044"
+    new = "22222222-0000-0000-0000-000000000055"
+    asked_old = {"runtime": "claude", "session_id": old, "agent": "Seller tech lead", "cwd": "/pods/seller/tech-lead", "herdr_pane": "w1:p1"}
+
+    r = make_rec(SAMPLES["creative"], reach=dict(asked_old))
+    r.pop("id")
+    rid = store.create(r)["id"]
+
+    monkeypatch.setattr(reach, "running", lambda sid: {"runtime": "claude", "session_id": new, "cwd": "/pods/seller/tech-lead", "herdr_pane": "w9:p1", "machine": "testbox"} if sid == new else None)
+
+    orig_update = store.update
+    def closing_then_update(card_id, fn):
+        if card_id == rid:
+            # Close the card concurrently before repoint's CAS callback runs.
+            orig_update(rid, lambda rec: rec.__setitem__("status", "done") or True)
+        return orig_update(card_id, fn)
+
+    monkeypatch.setattr(store, "update", closing_then_update)
+    cli.main(["repoint", old, new])
+    final = store.load(rid)
+    assert final["status"] == "done"
+    assert final["reach"]["session_id"] == old
+    assert rid not in capsys.readouterr().out
