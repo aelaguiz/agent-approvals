@@ -5,6 +5,7 @@ import os
 import re
 import shlex
 import subprocess
+import sys
 from pathlib import Path
 
 from . import store
@@ -84,8 +85,23 @@ def transcript(runtime, session_id):
     return None
 
 
+def _is_external_volume_symlink(path):
+    """On macOS, launchd daemons lack TCC RemovableVolumes permission: calling open() on an archived transcript
+    symlinked onto /Volumes/<drive>/... blocks __open() indefinitely waiting for a headless GUI prompt, freezing
+    the listener's single delivery_worker thread (CJ-1861 / CJ-2183 / CJ-2184, Dec 11, 2026)."""
+    if sys.platform != "darwin" or not path:
+        return False
+    p = str(path)
+    if not os.path.islink(p):
+        return False
+    try:
+        return os.path.realpath(p).startswith("/Volumes/")
+    except OSError:
+        return False
+
+
 def contains(path, needle):
-    if not path or not os.path.exists(path):
+    if not path or _is_external_volume_symlink(path) or not os.path.exists(path):
         return False
     with open(path, "rb") as f:
         return needle.encode() in f.read()
@@ -122,7 +138,7 @@ def _text_of(content):
 
 def first_user_text(path, limit=400):
     """The first real prompt in a Claude transcript; AI Manager keeps it when it copies a session."""
-    if not path or not os.path.exists(path):
+    if not path or _is_external_volume_symlink(path) or not os.path.exists(path):
         return None
     with open(path, encoding="utf-8", errors="replace") as f:
         for line in f:
@@ -142,7 +158,7 @@ def opening(path, limit=400):
     """The first prompt and the agent's first reply. A copy AI Manager made of a session carries both word
     for word, except for session ids, which it rewrites everywhere; another run started from the same
     prompt writes its own first reply."""
-    if not path or not os.path.exists(path):
+    if not path or _is_external_volume_symlink(path) or not os.path.exists(path):
         return None
     user = agent = None
     with open(path, encoding="utf-8", errors="replace") as f:
@@ -189,7 +205,7 @@ def continues(path):
     """The session a continued Claude session picks up from, or None for a fresh start. When AI Manager
     carries work into a new session (after a usage limit, for one), the new session opens with a summary
     that names the transcript it continues."""
-    if not path or not os.path.exists(path):
+    if not path or _is_external_volume_symlink(path) or not os.path.exists(path):
         return None
     with open(path, encoding="utf-8", errors="replace") as f:
         for line in f:
@@ -274,7 +290,7 @@ def stopped_for_usage(runtime, session_id):
     """Claude ends a turn with "You've hit your weekly limit · resets ..." when its account runs out.
     Until the work continues somewhere else, nothing typed into that session gets an answer."""
     path = transcript(runtime, session_id) if runtime == "claude" else None
-    if not path or not os.path.exists(path):
+    if not path or _is_external_volume_symlink(path) or not os.path.exists(path):
         return False
     with open(path, "rb") as f:
         f.seek(max(0, os.path.getsize(path) - 262144))
@@ -421,6 +437,8 @@ def _pid_files_and_cwd(pid):
 
 
 def _is_codex_subagent_rollout(path):
+    if _is_external_volume_symlink(path):
+        return False
     try:
         with open(path, encoding="utf-8", errors="replace") as f:
             first = json.loads(f.readline())
@@ -459,7 +477,7 @@ def _agy_session_from_paths(paths):
 
 def codex_model_effort(path):
     """(model, effort) from the newest turn_context entry in a Codex rollout, or (None, None)."""
-    if not path or not os.path.exists(path):
+    if not path or _is_external_volume_symlink(path) or not os.path.exists(path):
         return None, None
     model = effort = None
     try:
