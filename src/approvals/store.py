@@ -172,6 +172,19 @@ def all_records(shared=False):
     return h.records() if h else local_all(shared)
 
 
+def open_records(session_id=None):
+    """Open records, optionally filtered to a single reach session_id.
+    Filtered on the hub when available so repoint never transfers closed cards
+    or unrelated sessions across the network; also filtered client-side for
+    older hubs that ignore the `session` query param."""
+    h = hub_client()
+    recs = h.records(open_only=True, session=session_id) if h else local_all(shared=True)
+    recs = [r for r in recs if r["status"] in OPEN]
+    if session_id is not None:
+        recs = [r for r in recs if (r.get("reach") or {}).get("session_id") == session_id]
+    return recs
+
+
 def list_records(open_only=False):
     """Lightweight card rows for `approvals list` — filtered and projected on the hub so listing open cards
     doesn't pull every full card body across the network."""

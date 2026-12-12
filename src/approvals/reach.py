@@ -116,22 +116,40 @@ def refresh(rec, new):
     rec["reach"] = merged
 
 
+def _build_running(runtime, pid, sid, cwd):
+    loc = router.find_pane_for_pid(pid)
+    hs, pane = loc or (None, None)
+    found = {"runtime": runtime, "session_id": sid, "cwd": cwd, "host": config.hostname(),
+             "machine": config.machine(), "herdr_session": hs, "herdr_pane": pane,
+             "herdr_workspace": pane.split(":")[0] if pane else None, "herdr_tab": None,
+             "updated": store.iso()}
+    if seat := pods.of(found):
+        found["seat"] = seat
+    return found
+
+
+def running_many(session_ids):
+    """Resolve running reach dicts for multiple session_ids in ONE scan across runtimes."""
+    want = {sid for sid in session_ids if sid}
+    found = {}
+    if not want:
+        return found
+    for runtime in ("claude", "codex", "agy"):
+        for pid, sid, cwd in transcripts.live_sessions(runtime):
+            if sid in want and sid not in found:
+                found[sid] = _build_running(runtime, pid, sid, cwd)
+                if len(found) == len(want):
+                    return found
+    return found
+
+
 def running(session_id):
     """Where a session running on this machine is, as reach, or None when it isn't running here: its runtime, folder,
     and Herdr pane when it runs in one."""
-    for runtime in ("claude", "codex", "agy"):
-        for pid, sid, cwd in transcripts.live_sessions(runtime):
-            if sid == session_id:
-                loc = router.find_pane_for_pid(pid)
-                hs, pane = loc or (None, None)
-                found = {"runtime": runtime, "session_id": sid, "cwd": cwd, "host": config.hostname(),
-                         "machine": config.machine(), "herdr_session": hs, "herdr_pane": pane,
-                         "herdr_workspace": pane.split(":")[0] if pane else None, "herdr_tab": None,
-                         "updated": store.iso()}
-                if seat := pods.of(found):
-                    found["seat"] = seat
-                return found
-    return None
+    return running_many((session_id,)).get(session_id)
+
+
+_default_running = running
 
 
 def take_over(rec, old, new):

@@ -153,8 +153,16 @@ class Client:
         except (urllib.error.URLError, OSError) as e:
             raise store.StoreError(f"the approvals hub on {config.hub()} ({self.url}) didn't give {name}: {e}")
 
-    def records(self, waiting=False):
-        return self.call("GET", "/records" + ("?waiting=1" if waiting else ""))[1]["records"]
+    def records(self, waiting=False, open_only=False, session=None):
+        q = {}
+        if waiting:
+            q["waiting"] = "1"
+        if open_only:
+            q["open"] = "1"
+        if session:
+            q["session"] = session
+        suffix = ("?" + urlencode(q)) if q else ""
+        return self.call("GET", "/records" + suffix)[1]["records"]
 
     def list_records(self, open_only=False):
         q = {"summary": "1", **({"open": "1"} if open_only else {})}
@@ -367,6 +375,9 @@ class Handler(BaseHTTPRequestHandler):
                         recs = [r for r in recs if store.waiting(r)]
                     if q.get("open"):
                         recs = [r for r in recs if r["status"] not in ("done", "declined", "withdrawn")]
+                    if q.get("session"):
+                        want = q["session"][0]
+                        recs = [r for r in recs if (r.get("reach") or {}).get("session_id") == want]
                     if q.get("summary"):
                         recs = [{"id": r["id"], "status": r["status"], "versions": len(r["versions"]),
                                  "agent": r["agent"], "title": r["title"]} for r in recs]

@@ -1419,10 +1419,14 @@ def cmd_repoint(a):
     """Every open request whose answers go to session OLD goes to session NEW instead, in every Slack workspace this
     machine serves. For a launcher that starts an agent again in a new session with nothing of the old one's history,
     as a pod restore does; a moved copy or a continuation is found by itself."""
-    new = reach.running(a.new)
+    if reach.running is reach._default_running:
+        live = reach.running_many((a.new, a.old))
+        new, old_live = live.get(a.new), live.get(a.old)
+    else:
+        new, old_live = reach.running(a.new), reach.running(a.old)
     if not new:
         _die(f"Session {a.new} isn't running on this machine, so nothing was changed.")
-    if reach.running(a.old):
+    if old_live:
         _die(f"Session {a.old} is still running, so its answers stay with it; nothing was changed.")
     homes = [config.HOME] if os.environ.get("APPROVALS_HOME") else config.homes()
     moved, blocked = [], []
@@ -1436,10 +1440,9 @@ def cmd_repoint(a):
         if not store.same_family(a.old, a.new):
             blocked.append(str(home))
             continue
-        for rec in store.all_records():
-            if rec["status"] in store.OPEN and (rec.get("reach") or {}).get("session_id") == a.old:
-                if store.update(rec["id"], lambda r: reach.take_over(r, a.old, new)):
-                    moved.append(rec["id"])
+        for rec in store.open_records(session_id=a.old):
+            if store.update(rec["id"], lambda r: reach.take_over(r, a.old, new)):
+                moved.append(rec["id"])
         rv = store.reviewer()
         if rv and rv["reach"].get("session_id") == a.old:   # the reviewer's role moves with it too
             store.set_reviewer(dict(rv, reach=dict(new, agent=rv["reach"].get("agent"))))
