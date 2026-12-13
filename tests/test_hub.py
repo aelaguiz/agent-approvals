@@ -93,6 +93,24 @@ def test_each_machine_is_given_only_its_own_sessions_answers(hubbox):
     assert client.due("elsewhere") == ([], [])
 
 
+def test_confirm_decision_route_through_the_same_delivery_endpoint(hubbox, monkeypatch):
+    client = store.hub_client()
+    as_hub(monkeypatch)
+    rec = make_rec(dict(SAMPLES["reply"], about="ST-980"), reach={"machine": "previous"})
+    ref = core.enqueue(rec, "decision", "Use this scope")
+    candidates = [{"card": rec["id"], "ref": ref}]
+    routes = {f"{rec['id']}:{ref}": {"machine": "current", "provider_session": "leader"}}
+    monkeypatch.setattr(store, "local_all", lambda **kw: [rec])
+    monkeypatch.setattr(store, "decision_routes", lambda items: routes if items == candidates else {})
+    assert client.due("previous") == ([], [])
+    assert client.due("current") == ([[rec["id"], ref]], [])
+    assert client.call("POST", "/due", {"items": candidates}) == (200, {"routes": routes})
+    assert client.decision_routes(candidates) == routes
+    client.token = "not-the-hub-token"
+    with pytest.raises(store.StoreError, match="401"):
+        client.decision_routes(candidates)
+
+
 def test_the_reviewer_is_kept_on_the_hub_and_hears_on_its_own_machine(hubbox):
     """The CFO reviews from the laptop; a money card asked from the hub machine is answered to its asker there."""
     store.set_reviewer({"types": ["money"], "reach": {"runtime": "claude", "session_id": "sid-cfo", "machine": "laptop"}})

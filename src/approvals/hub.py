@@ -190,7 +190,9 @@ class Client:
         return body["due"], body["strays"]
 
     def decision_routes(self, items):
-        status, body = self.call("POST", "/decision-routes", {"items": items}, timeout=2)
+        # Listeners reach the authenticated delivery endpoint. New URL paths
+        # go to a browser sign-in page on hosted hubs.
+        status, body = self.call("POST", "/due", {"items": items}, timeout=2)
         if status != 200 or not isinstance(body.get("routes"), dict):
             raise store.StoreError(f"the approvals hub did not provide decision routes ({status})")
         return body["routes"]
@@ -344,7 +346,7 @@ class Handler(BaseHTTPRequestHandler):
                 routes = store.decision_routes(core.decision_candidates(recs))
                 due, strays = core.to_deliver(recs, machine, store.local_reviewer(), store.local_deputy(), routes)
                 return self._send(200, {"due": due, "strays": strays})
-            if method == "POST" and parts == ["decision-routes"]:
+            if method == "POST" and parts == ["due"]:
                 items = self._body().get("items")
                 if not isinstance(items, list) or len(items) > 200:
                     return self._send(400, {"error": "Expected up to 200 card decisions"})
