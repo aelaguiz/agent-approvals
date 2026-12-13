@@ -173,13 +173,13 @@ def _row_buttons(base, j, p, named):
     return [cards.button(f"Approve {title}" if named else "Approve", f"{base}|p{j}:approve", "primary")]
 
 
-def _line(rec, day, detail=None, team=False):
+def _line(rec, day, detail=None, team=False, *, dashboard_links=False):
     """The card, linked, then one gray line; a card waiting on the approver's answer gets its buttons under them. A
     card no longer waiting is struck through."""
     emoji = cards.kind_mark(rec["versions"][-1]["card"])
     ts = core.card_ts(rec) if any(v.get("reopen_kind") for v in rec["versions"]) else rec["thread_ts"]
     link = f"<{slackapi.message_url(ts, **config.channel_args(rec))}|{rec['id']}>"
-    rlink = cards.review_link(rec)
+    rlink = cards.review_link(rec) if dashboard_links else None
     rlink_suffix = f" · {rlink}" if rlink else ""
     if team and cards.handed(rec):
         send = cards.also_on(rec, len(rec["versions"]))
@@ -229,21 +229,23 @@ def render(st, records):
     mention = f"<@{config.target(st.get("target"))['approver']}> " if (listed or team or closed) and not st.get("asked") else ""
     icon = "📋" if st.get("asked") else "☀️"
 
+    qurl = cards.waiting_queue_url() if st.get("dashboard_links") else None
+    use_dashboard_links = qurl is not None
+    queue_link = f"<{qurl}|Open all waiting on dashboard>" if qurl else None
+
     # Each line in order, a heading riding with the first line under it so it never shows alone.
     chunks = []
     for g, label in enumerate(GROUPS):
         rows = sorted((r for r in listed if _group(r, day) == g), key=lambda r: r["deadline"])
-        chunks += [("listed", ([cards.md(label)] if i == 0 else []) + _line(r, day)) for i, r in enumerate(rows)]
+        chunks += [("listed", ([cards.md(label)] if i == 0 else []) + _line(r, day, dashboard_links=use_dashboard_links)) for i, r in enumerate(rows)]
     for i, r in enumerate(sorted(team, key=lambda r: r["deadline"])):
-        chunks.append(("team", ([cards.md("⏳ *With your team*")] if i == 0 else []) + _line(r, day, team=True)))
+        chunks.append(("team", ([cards.md("⏳ *With your team*")] if i == 0 else []) + _line(r, day, team=True, dashboard_links=use_dashboard_links)))
     for i, r in enumerate(sorted(closed, key=lambda r: r["deadline"])):
         head = [{"type": "divider"}, cards.md("⏰ *Closed with no answer since the last list*"),
                 cards.ctx("The agent dropped these. A reply in the card's thread reopens it.")] if i == 0 else []
         expired = _last(r, "expired") or datetime.fromisoformat(r["deadline"])
-        chunks.append(("closed", head + _line(r, day, None if r["status"] != "expired" else f"{cards.esc(r['agent'])} · closed {_at(expired, day)}")))
+        chunks.append(("closed", head + _line(r, day, None if r["status"] != "expired" else f"{cards.esc(r['agent'])} · closed {_at(expired, day)}", dashboard_links=use_dashboard_links)))
 
-    qurl = cards.waiting_queue_url()
-    queue_link = f"<{qurl}|Open all waiting on dashboard>" if qurl else None
     top = [cards.ctx("🧪 *TEST list.* It covers TEST cards only and gets deleted after testing.")] if config.is_test_run() else []
     top.append(cards.md(f"{mention}{icon} *{headline}*"))
     room = cards.BLOCKS_MAX - len(top) - 3   # Slack's limit, less the date line, "…and N more" and the last line
@@ -270,8 +272,11 @@ def render(st, records):
             break
         body += chunk
     if listed or team or closed:
-        body.append(cards.ctx("Approve, Deny or Remove answers a card right here; tap its number to read it first. "
-                              "Each line crosses off when you answer it."))
+        if use_dashboard_links:
+            body.append(cards.ctx("Open on dashboard to review and answer. Tap a card number for its Slack thread."))
+        else:
+            body.append(cards.ctx("Approve, Deny or Remove answers a card right here; tap its number to read it first. "
+                                  "Each line crosses off when you answer it."))
     sub = day.strftime("%A, %b ") + str(day.day) + (" · soonest deadline first" if listed else "")
     if queue_link and listed:
         sub += f" · {queue_link}"
@@ -308,6 +313,8 @@ def _tick(now, asked, target=None):
             "closed": [r["id"] for r in records if r["status"] == "expired" and (_last(r, "expired") or now) >= since],
             "posted_at": store.iso(now), "updated_at": None,
         }
+        if cards.waiting_queue_url() is not None:
+            new["dashboard_links"] = True
         blocks, text, content = render(new, records)
         sender = config.settings().get("list_as")
         sender = config.sender(sender, "list_as") if sender is not None else None
