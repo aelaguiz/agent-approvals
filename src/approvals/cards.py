@@ -541,6 +541,19 @@ def review_link(rec):
     return f"<{url}|Open on dashboard>" if url else None
 
 
+def waiting_queue_url():
+    """Direct authenticated dashboard URL for the unfiltered waiting queue when opted in."""
+    settings = config.file_settings()
+    if settings.get("dashboard_review_links") is not True:
+        return None
+    url = (settings.get("public_record_url") or "").strip().rstrip("/")
+    if not url.startswith("https://"):
+        return None
+    if not (settings.get("id_prefix") or "").strip():
+        return None
+    return f"{url}/approvals/waiting"
+
+
 def _attach_review_link(blocks, frame, rec):
     link = review_link(rec)
     if not link:
