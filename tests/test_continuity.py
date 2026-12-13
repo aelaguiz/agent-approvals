@@ -564,7 +564,7 @@ def test_a_new_round_returns_to_the_current_and_next_morning_list(slack, tmp_pat
 
 
 def test_a_second_round_keeps_both_receipts_in_the_thread(slack, tmp_path, monkeypatch):
-    submit(tmp_path)
+    submit(tmp_path, about="G-72")
     settle("approved")
     revise(tmp_path, round_label="First cohort")
     first = store.load(RID)
