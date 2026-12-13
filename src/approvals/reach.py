@@ -92,6 +92,8 @@ def refresh(rec, new):
     to the same agent's newer session (core.successor).
     """
     old = rec.get("reach") or {}
+    if old.get("record_only"):
+        return
     if not new.get("session_id"):
         return
     if rec.get("transferred_from") and not pods.same(old.get("seat"), new.get("seat")):
