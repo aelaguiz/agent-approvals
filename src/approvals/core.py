@@ -130,7 +130,8 @@ def one_line(s):
 def enqueue(rec, kind, text, react_ts=None, to=None, member=None, by=None, decision_event=None):
     """A message for the agent that asked, or with to="reviewer" for the session reviewing the card's type, or
     to="deputy" for the deputy."""
-    if to is None and (rec.get("reach") or {}).get("record_only"):
+    delivery = {"kind": kind, "to": to}
+    if replies_in_record(rec, delivery) and not needs_job_route(rec, delivery):
         return
     ref = secrets.token_hex(3)
     if member:
@@ -1694,6 +1695,10 @@ def suppressed_for_asker(rec, item):
     return not item.get("to") and item["kind"] in SKIP_ON_DONE and rec.get("status") in ("done", "withdrawn")
 
 
+def replies_in_record(rec, item):
+    return not item.get("to") and (rec.get("reach") or {}).get("record_only")
+
+
 def next_item(rec, to=None):
     """A request's first message for its asker (to="reviewer": for its reviewer; to="deputy": for the deputy) not
     yet delivered or left in the inbox. Its later ones wait for it, so they arrive in order. One just typed in doesn't
@@ -1730,7 +1735,7 @@ def held(records, decision_routes=None):
         item = next_item(rec)
         if item and item["kind"] == "decision" and due(item) and not item.get("sent_at"):
             target = decision_routes.get(f"{rec['id']}:{item['ref']}")
-            session = sid
+            session = None if replies_in_record(rec, item) else sid
             if target is not None:
                 session = target.get("provider_session") if target.get("machine") else None
             if not session:
@@ -1782,7 +1787,8 @@ def overdue(records, now):
         head = next_item(rec)
         paced = bool(head) and (rec["id"], head["ref"]) in hold
         for item in rec.get("outbox", []):
-            if (item.get("to") or item.get("delivered_at") or item.get("seen_by_agent") or item.get("acked_at")
+            if (item.get("to") or replies_in_record(rec, item) and not item.get("job_decision_target")
+                    or item.get("delivered_at") or item.get("seen_by_agent") or item.get("acked_at")
                     or item.get("waiting_for_agent") or item.get("alarmed_at") or item.get("job_decision_obsolete_at")
                     or (rec["id"], item["ref"]) in hold
                     or (paced and not item.get("inbox_only"))
@@ -1845,6 +1851,9 @@ def to_deliver(records, machine, reviewer=None, deputy=None, decision_routes=Non
                 destination = config.hub()
             elif target is not None:
                 destination = target.get("machine")
+            elif replies_in_record(rec, item):
+                # The hub can retire a notice without a job route. An unavailable route still queues nothing.
+                destination = config.hub()
             else:
                 destination = machine if one_machine else machine_of(rec)
                 if not has_route:
@@ -1867,6 +1876,7 @@ def to_deliver(records, machine, reviewer=None, deputy=None, decision_routes=Non
                     and not i.get("job_decision_target") and not i.get("job_decision_obsolete_at")
                     and "return_owner_revision" not in i
                     and not i.get("to") and not i.get("delivered_at") and not i.get("seen_by_agent")
+                    and not replies_in_record(rec, i)
                     and not suppressed_for_asker(rec, i)
                     and datetime.fromisoformat(i["created"]) >= cutoff):
                 strays.append([rec["id"], i["ref"], rec.get("reach") or {}])

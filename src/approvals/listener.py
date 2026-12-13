@@ -1101,6 +1101,11 @@ class Listener:
             if route is not None or item.get("job_decision_target") or item.get("job_decision_obsolete_at"):
                 self.deliver_job_decision(rec, item, route or {})
                 return
+            if core.replies_in_record(rec, item):
+                self.deliver_job_decision(rec, item, {"obsolete": True})
+                return
+        if core.replies_in_record(rec, item):
+            return
         if not item.get("delivered_at") and (item.get("acked_at") or item.get("seen_by_agent")):
             # The agent answered it or read it from its inbox, so it reached the agent even if the transcript check
             # missed it. Left undelivered, the hub kept offering it, this skipped it, and the asker's next answer

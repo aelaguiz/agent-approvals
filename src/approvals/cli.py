@@ -1889,7 +1889,7 @@ def cmd_inbox(a):
                 reach.refresh(rec, me)
         for item in rec.get("outbox", []):
             if (item.get("delivered_at") or item.get("seen_by_agent") or item.get("acked_at")
-                    or item.get("job_decision_obsolete_at")):
+                    or item.get("job_decision_obsolete_at") or core.replies_in_record(rec, item)):
                 continue
             if "return_owner_revision" in item:
                 continue
