@@ -258,6 +258,8 @@ def mark_acked(rec):
     kinds = []
     now = store.iso()
     for item in rec.get("outbox", []):
+        if item.get("return_owner_revision", rec.get("owner_revision", 0)) != rec.get("owner_revision", 0):
+            continue
         unsent_bounce = item.get("kind") == "bounced" and rec.get("status") == "bounced"
         if item.get("needs_ack") and not item.get("acked_at") and (sent(item) or unsent_bounce):
             item["acked_at"] = now
@@ -1670,17 +1672,15 @@ def just_typed(item):
     return bool(at) and store.now() - datetime.fromisoformat(at) < timedelta(seconds=TYPED_SECONDS + 30)
 
 
-def pin_return(item, owner, reach):
-    # The card may move again before the original session takes in the message.
-    item.setdefault("return_owner_revision", owner)
-    item.setdefault("return_session", {k: reach.get(k) for k in ("machine", "runtime", "session_id")})
-
-
 def requeue_return(item):
-    for key in ("return_owner_revision", "return_session", "sent_at", "typed_at", "inbox_only", "stray",
+    for key in ("return_owner_revision", "return_receipt", "sent_at", "typed_at", "inbox_only", "stray",
                 "noted_failure", "waiting_for_agent"):
         item.pop(key, None)
     item.update(attempts=0, next_try=store.iso())
+
+
+def return_receipt(reach):
+    return {key: reach.get(key) for key in ("machine", "runtime", "session_id")}
 
 
 def next_item(rec, to=None):
@@ -1847,7 +1847,7 @@ def to_deliver(records, machine, reviewer=None, deputy=None, decision_routes=Non
         for i in rec.get("outbox", []):
             # The listener's in-memory confirmation may have timed out or restarted.
             # Only the original machine can check the receipt. Never type a second copy.
-            session = i.get("return_session")
+            session = i.get("return_receipt")
             if session and not i.get("delivered_at") and (one_machine or (session["machine"] or config.hub()) == machine):
                 if i.get("typed_at") or store.now() - store.parse(i["sent_at"]) >= timedelta(seconds=TYPED_SECONDS):
                     due_now.append([rec["id"], i["ref"]])

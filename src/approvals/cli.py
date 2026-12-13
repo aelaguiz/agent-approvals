@@ -1233,12 +1233,13 @@ def _assign(rec, dest, reason):
     previous_revision = rec.get("owner_revision", 0)
     rec["owner_revision"] = previous_revision + 1
     for item in rec.get("outbox", []):
-        if not item.get("to") and not (item.get("delivered_at") or item.get("seen_by_agent")):
+        if not item.get("to") and not (item.get("delivered_at") or item.get("seen_by_agent") or item.get("acked_at")):
             if item.get("job_decision_target"):
                 continue
             if item.get("sent_at") or item.get("typed_at"):
                 # The old session may have received it while the card changed hands.
-                core.pin_return(item, previous_revision, old)
+                item.setdefault("return_owner_revision", previous_revision)
+                item.setdefault("return_receipt", core.return_receipt(old))
             else:
                 core.requeue_return(item)
     line = f"Transferred from {before} to {after}" + (f": {reason}" if reason else "")
@@ -1785,6 +1786,38 @@ def cmd_fork(a):
         print("No forks registered.")
 
 
+def _reconcile_inbox_return(rid):
+    rec = store.load(rid)
+    matches = {}
+    for item in rec.get("outbox", []):
+        target = item.get("return_receipt") or {}
+        if ("return_owner_revision" not in item or item.get("delivered_at") or item.get("acked_at")
+                or target.get("machine") != config.machine() or not target.get("session_id")):
+            continue
+        if transcripts.typed(transcripts.transcript(target.get("runtime"), target["session_id"]), item["ref"]):
+            matches[item["ref"]] = (item["return_owner_revision"], target)
+
+    def confirm(doc):
+        confirmed = []
+        for item in doc.get("outbox", []):
+            ref = item["ref"]
+            if (item.get("delivered_at") or item.get("acked_at") or ref not in matches
+                    or matches[ref] != (item.get("return_owner_revision"), item.get("return_receipt"))):
+                continue
+            item["delivered_at"] = store.iso()
+            item.pop("return_owner_revision")
+            item.pop("return_receipt")
+            store.event(doc, "delivered", ref=ref, source="original session transcript")
+            confirmed.append(ref)
+        return confirmed
+
+    confirmed = store.update(rid, confirm) if matches else []
+    for ref in confirmed:
+        print(f"{rid}: confirmed delivery in the recorded session (ref {ref}).")
+    if not confirmed:
+        print(f"{rid}: no new delivery receipt in the recorded session on this machine.")
+
+
 def cmd_inbox(a):
     """Answers not typed into their asker's session: ones that came while it wasn't running, and ones the
     service can't type in. Each answer goes to exactly one session: the asker gets anything not yet delivered;
@@ -1793,6 +1826,8 @@ def cmd_inbox(a):
     if getattr(a, "peek", False):
         print(store.inbox_count(a.session))
         return
+    if getattr(a, "reconcile", None):
+        return _reconcile_inbox_return(a.reconcile)
     me = reach.capture(a.agent)
     shown = 0
     roles = {to: bool(role and me.get("session_id")) and _holds(role, me, put)
@@ -1808,7 +1843,8 @@ def cmd_inbox(a):
             if own:
                 reach.refresh(rec, me)
         for item in rec.get("outbox", []):
-            if item.get("delivered_at") or item.get("seen_by_agent") or item.get("job_decision_obsolete_at"):
+            if (item.get("delivered_at") or item.get("seen_by_agent") or item.get("acked_at")
+                    or item.get("job_decision_obsolete_at")):
                 continue
             if "return_owner_revision" in item:
                 continue
@@ -2126,7 +2162,9 @@ def main(argv=None):
     s = sub.add_parser("inbox", help="answers waiting for you")
     s.add_argument("--agent")
     s.add_argument("--all", action="store_true")
-    s.add_argument("--peek", action="store_true", help="print only the count, without handing answers out; requires --session")
+    mode = s.add_mutually_exclusive_group()
+    mode.add_argument("--peek", action="store_true", help="print only the count, without handing answers out; requires --session")
+    mode.add_argument("--reconcile", metavar="CARD", help="record confirmed inbox delivery from the saved session transcript on this machine")
     s.add_argument("--session", help="the session whose waiting answers to count, with --peek")
     s.set_defaults(fn=cmd_inbox)
 
@@ -2257,7 +2295,7 @@ def main(argv=None):
                 f"Pass them quoted, approvals {a.cmd} {a.id} '<your line>', or from a file, "
                 f"approvals {a.cmd} {a.id} \"$(cat FILE)\"")
     if not os.environ.get("APPROVALS_HOME"):   # the services and tests name their folder
-        rid = getattr(a, "id", None) or (getattr(a, "only", None) or [None])[0]
+        rid = getattr(a, "id", None) or getattr(a, "reconcile", None) or (getattr(a, "only", None) or [None])[0]
         try:
             config.use(config.choose(rid))
         except config.ConfigError as e:
