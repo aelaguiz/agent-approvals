@@ -1,16 +1,19 @@
 """The approvals hub sends one reviewed version to the recorded job lead."""
+import pytest
+
 from approvals import config, core, listener, router, slackapi, store
 from samples import SAMPLES
 from test_cards_store import make_rec
 
 
-def test_job_decision_wakes_current_lead_once(monkeypatch):
+@pytest.mark.parametrize("record_only", [False, True])
+def test_job_decision_wakes_current_lead_once(monkeypatch, record_only):
     settings = config.settings() | {"hub": "earlier"}
     monkeypatch.setattr(config, "settings", lambda *args, **kwargs: settings)
     monkeypatch.setattr(config, "hub", lambda: "earlier")
     monkeypatch.setattr(store, "hub_client", lambda: None)
     monkeypatch.setattr(slackapi, "react", lambda *args, **kwargs: None)
-    reach = {"machine": "earlier", "session_id": "original"}
+    reach = {"machine": "earlier", "session_id": "original", "record_only": record_only}
     rec = make_rec(dict(SAMPLES["reply"], about="ST-980"), reach=reach)
     assert core.decide(rec, 1, "approved", "UAPPROVER", words="Use this scope") == "ok"
     item = core.next_item(rec)
@@ -59,10 +62,31 @@ def test_job_decision_wakes_current_lead_once(monkeypatch):
     assert item["delivered_at"] and item["job_decision_target"] == target
     assert rec["reach"] == reach and rec["events"][item["decision_event"]] == decision
 
-    ordinary = make_rec(SAMPLES["reply"], id="AP-0002", reach=reach)
+    ordinary = make_rec(SAMPLES["reply"], id="AP-0002", reach={"machine": "earlier", "session_id": "original"})
     core.enqueue(ordinary, "decision", "An ordinary approval")
     assert core.to_deliver([ordinary], "earlier", decision_routes=pending) == (
         [[ordinary["id"], ordinary["outbox"][0]["ref"]]], [])
+
+
+def test_chat_approval_without_a_job_route_stays_in_the_record(monkeypatch):
+    rec = make_rec(dict(SAMPLES["reply"], about="ST-980"),
+                   reach={"session_id": "chat", "record_only": True})
+    assert core.decide(rec, 1, "approved", "UAPPROVER") == "ok"
+    ref = core.next_item(rec)["ref"]
+    monkeypatch.setattr(store, "load", lambda _: rec)
+    monkeypatch.setattr(store, "update", lambda _, apply: apply(rec))
+    monkeypatch.setattr(store, "local_all", lambda **kwargs: [rec])
+    monkeypatch.setattr(store, "decision_routes", lambda _items: {})
+    monkeypatch.setattr(router, "deliver", lambda *args, **kwargs: pytest.fail("The approval stays on the card"))
+    assert core.to_deliver([rec], config.hub(), decision_routes={f"{rec['id']}:{ref}": {}}) == ([], [])
+    assert store.local_inbox_count("chat") == 0
+
+    worker = object.__new__(listener.Listener)
+    worker.me = config.hub()
+    assert core.to_deliver([rec], worker.me) == ([[rec["id"], ref]], [])
+    worker.deliver_one(rec["id"], ref)
+    assert not core.decision_candidates([rec])
+    assert rec["decision"]["verdict"] == "approved"
 
 
 def test_original_asker_inbox_can_take_replies_and_ordinary_decisions(monkeypatch, capsys):

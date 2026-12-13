@@ -748,7 +748,7 @@ def local_inbox_count(session_id):
     count = 0
     for rec in local_all(shared=True):
         r = rec.get("reach") or {}
-        own = (session_id in [r.get("session_id"), *r.get("earlier_ids", [])]
+        own = (not r.get("record_only") and session_id in [r.get("session_id"), *r.get("earlier_ids", [])]
                and families.get(r.get("session_id")) == families.get(session_id))
         count += sum(1 for i in rec.get("outbox", [])
                      if not i.get("delivered_at") and not i.get("seen_by_agent")

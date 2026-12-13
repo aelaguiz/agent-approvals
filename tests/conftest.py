@@ -21,6 +21,7 @@ def tmp_home(tmp_path, monkeypatch):
     monkeypatch.delenv("APPROVALS_TEST_APPROVER", raising=False)
     monkeypatch.delenv("APPROVALS_TEST", raising=False)
     monkeypatch.delenv("APPROVALS_FROM", raising=False)   # a pod member's own name would name every test's asker
+    monkeypatch.delenv("POD_INTERACTIVE_OUTBOUND", raising=False)  # keep tests out of the launching chat
     monkeypatch.delenv("HERDR_PANE_ID", raising=False)    # nor ask the real ./pod which pod member's tab this is
     for var in ("APPROVALS_HUB_PORT", "PORT", "APPROVALS_RECORD_TOKEN", "POD_DASHBOARD_HUB_TOKEN", "SLACK_APP_TOKEN"):
         monkeypatch.delenv(var, raising=False)

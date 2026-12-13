@@ -928,7 +928,7 @@ class Listener:
         records = store.all_records(shared=True)
         routes = store.decision_routes(core.decision_candidates(records))
         job_cards = {key.split(":", 1)[0] for key in routes}
-        recs = [r for r in records if r.get("thread_ts") or r["id"] in job_cards]
+        recs = [r for r in records if r.get("thread_ts") or r["id"] in job_cards or (r.get("reach") or {}).get("record_only")]
         due, strays = core.to_deliver(recs, self.me, store.reviewer(), store.deputy(), routes)
         self.queue(due)
         self.take_strays(strays)
@@ -1072,6 +1072,11 @@ class Listener:
             if route is not None or item.get("job_decision_target") or item.get("job_decision_obsolete_at"):
                 self.deliver_job_decision(rec, item, route or {})
                 return
+            if core.replies_in_record(rec, item):
+                self.deliver_job_decision(rec, item, {"obsolete": True})
+                return
+        if core.replies_in_record(rec, item):
+            return
         if not item.get("delivered_at") and (item.get("acked_at") or item.get("seen_by_agent")):
             # The agent answered it or read it from its inbox, so it reached the agent even if the transcript check
             # missed it. Left undelivered, the hub kept offering it, this skipped it, and the asker's next answer
