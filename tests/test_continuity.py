@@ -324,13 +324,52 @@ def test_in_flight_transfer_preserves_original_claim_until_definite_receipt(slac
         assert store.update(RID, lambda r: worker._sending(r, ref, 1))
         cli.main(["inbox"])
         assert "No approval answers waiting" in capsys.readouterr().out
-        worker.record(RID, ref, router.Result("sent"), 1)
-        worker.record(RID, ref, router.Result("retry", "sent, but not seen in the transcript yet"), 1)
-        assert core.to_deliver([store.load(RID)], "testbox")[0] == []
         worker.record(RID, ref, router.Result("delivered"), 1)
     assert store.load(RID)["outbox"][-1]["delivered_at"]
     cli.main(["inbox"])
     assert "No approval answers waiting" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("move_again", [False, True])
+def test_late_return_receipt_after_listener_restart(slack, tmp_path, monkeypatch, move_again):
+    settings = config.settings() | {"hub": "testbox"}
+    monkeypatch.setattr(config, "settings", lambda *args, **kwargs: settings)
+    submit(tmp_path, about="F-72")
+    slack[0].update(where("editor"))
+    cli.main(["transfer", RID, "--to-agent", "research-editor"])
+    store.update(RID, lambda r: core.take_replies(r, [("12.1", "Please check this before sending.")]))
+    ref = store.load(RID)["outbox"][-1]["ref"]
+    typed, seen = [], set()
+
+    def send(reach, text, ref, **kwargs):
+        typed.append((reach["session_id"], ref))
+        return router.Result("sent", reach={"session_id": "actual-editor"})
+
+    monkeypatch.setattr(router, "deliver", send)
+    monkeypatch.setattr(listener.transcripts, "transcript", lambda runtime, sid: (runtime, sid))
+    monkeypatch.setattr(listener.transcripts, "typed", lambda path, ref: (path, ref) in seen)
+    worker = listener.Listener()
+    worker.deliver_one(RID, ref)
+    if move_again:
+        slack[0].update(where("analyst", machine="otherbox"))
+        cli.main(["transfer", RID, "--to-agent", "research-analyst"])
+    monkeypatch.setattr(core, "TYPED_SECONDS", 0)
+    worker.confirm_typed()
+    assert not worker.awaiting and not store.load(RID)["outbox"][-1]["delivered_at"]
+
+    assert core.to_deliver([store.load(RID)], "otherbox")[0] == []
+    worker.deliver_due()
+    worker.deliver_one(*worker.deliveries.get_nowait())
+    assert not store.load(RID)["outbox"][-1]["delivered_at"]
+    seen.add((("claude", "actual-editor"), ref))
+    restarted = listener.Listener()
+    restarted.deliver_due()
+    restarted.deliver_one(*restarted.deliveries.get_nowait())
+    rec = store.load(RID)
+    assert rec["outbox"][-1]["delivered_at"]
+    assert rec["reach"]["session_id"] == ("sid-analyst" if move_again else "actual-editor")
+    assert typed == [("sid-editor", ref)]
+    assert core.to_deliver([rec], "testbox")[0] == []
 
 
 @pytest.mark.parametrize("state,kind", SETTLED)

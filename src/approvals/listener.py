@@ -1060,6 +1060,13 @@ class Listener:
     def deliver_one(self, rid, ref):
         rec = store.load(rid)
         item = next(i for i in rec["outbox"] if i["ref"] == ref)
+        session = item.get("return_session")
+        if session:
+            if item.get("acked_at") or item.get("seen_by_agent") or transcripts.typed(
+                    transcripts.transcript(session["runtime"], session["session_id"]), ref):
+                self.record(rid, ref, router.Result("delivered", "confirmed by the original session"),
+                            item["return_owner_revision"])
+            return
         if item["kind"] == "decision" and not item.get("to") and not item.get("delivered_at"):
             route = self.job_decision_route(rid, ref) if core.needs_job_route(rec, item) else None
             if route is not None or item.get("job_decision_target") or item.get("job_decision_obsolete_at"):
@@ -1239,7 +1246,7 @@ class Listener:
             return False
         item["sent_at"] = store.iso()
         if owner is not None and r.get("transferred_from"):
-            item["return_owner_revision"] = owner
+            core.pin_return(item, owner, r["reach"])
         return True
 
     def _return_result(self, r, ref, res, owner):
@@ -1248,17 +1255,19 @@ class Listener:
             previous = r.get("owner_revision", 0) != owner
             if res.status == "sent":
                 item["typed_at"] = store.iso()
+                if res.reach.get("session_id"):
+                    item["return_session"]["session_id"] = res.reach["session_id"]
                 if previous:
                     return False, None
             elif res.status == "delivered":
-                del item["return_owner_revision"]
+                del item["return_owner_revision"], item["return_session"]
                 if previous:
                     res = router.Result("delivered", res.reason)
             elif res.status in ("waiting", "inbox") or not item.get("typed_at"):
                 if previous:
                     core.requeue_return(item)
                     return False, None
-                del item["return_owner_revision"]
+                del item["return_owner_revision"], item["return_session"]
                 item.pop("sent_at", None)
             else:
                 # A transcript check that timed out cannot prove the prompt was never typed.

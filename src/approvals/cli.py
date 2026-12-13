@@ -1238,7 +1238,7 @@ def _assign(rec, dest, reason):
                 continue
             if item.get("sent_at") or item.get("typed_at"):
                 # The old session may have received it while the card changed hands.
-                item.setdefault("return_owner_revision", previous_revision)
+                core.pin_return(item, previous_revision, old)
             else:
                 core.requeue_return(item)
     line = f"Transferred from {before} to {after}" + (f": {reason}" if reason else "")
