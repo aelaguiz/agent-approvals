@@ -54,6 +54,48 @@ def test_records_made_on_another_machine_are_kept_on_the_hub(hubbox):
         store.load("AP-0001")
 
 
+def test_chat_asker_proof_crosses_the_hub_and_record_write_only(hubbox, monkeypatch):
+    record = store.Record("https://pod-base.invalid", "test-hub-token")
+    monkeypatch.setattr(store, "record", lambda: record)
+    monkeypatch.setattr(config, "settings", lambda: {"id_prefix": "AP"})
+    requests = []
+    old_urlopen = store.urllib.request.urlopen
+    saved = make_rec(SAMPLES["money"]) | {"id": "AP-0001", "thread_ts": None, "reach": {"record_only": True}}
+    saved["versions"][0]["views"] = {}
+
+    class Reply(io.BytesIO):
+        status = 200
+
+    def urlopen(request, **kwargs):
+        if request.host != "pod-base.invalid":
+            return old_urlopen(request, **kwargs)
+        proof = {name.lower(): value for name, value in request.header_items()}.get(store.ASKER_HEADER.lower())
+        requests.append((request.method, request.selector, proof))
+        return Reply(json.dumps({"record": saved, "rev": 1}).encode())
+
+    monkeypatch.setattr(store.urllib.request, "urlopen", urlopen)
+    client = hub.Client()
+    with store.approval_asker("short-lived-proof"):
+        assert client.create(make_rec(SAMPLES["money"])) == saved
+        assert client.read(saved["id"]) == (saved, 1)
+        assert client.put(saved, 1)
+    assert client.put(saved, 1)
+    assert requests == [
+        ("POST", "/api/cards", "short-lived-proof"),
+        ("GET", "/api/cards/AP-0001", None),
+        ("PUT", "/api/cards/AP-0001", "short-lived-proof"),
+        ("PUT", "/api/cards/AP-0001", None),
+    ]
+
+
+def test_chat_answers_stay_on_the_card_while_reviewer_still_gets_messages():
+    rec = make_rec(SAMPLES["money"])
+    rec["reach"] = {"record_only": True, "session_id": "chat"}
+    core.enqueue(rec, "decision", "The card was approved.")
+    core.enqueue(rec, "review", "The card was approved.", to="reviewer")
+    assert [item["to"] for item in rec["outbox"]] == ["reviewer"]
+
+
 def test_two_machines_changing_one_record_both_land(hubbox):
     rid = store.create(make_rec(SAMPLES["money"]))["id"]
     calls = []

@@ -83,6 +83,23 @@ def test_a_new_version_after_an_approval_can_be_approved(tmp_path, slack):
     assert cards_in_thread == [cards.card_text(rec, 2)]   # the new version only; v1 isn't posted again
 
 
+def test_verified_chat_revises_under_its_own_name_and_keeps_the_asker(tmp_path, slack, monkeypatch):
+    rec = saved()
+    original_reach = {"record_only": True, "session_id": "first-chat", "agent": rec["agent"]}
+    rec["reach"] = original_reach
+    store.save(rec)
+    monkeypatch.setattr(cli, "_approval_asker", lambda *, required: {
+        "agent": "Revision chat", "session": "second-chat", "tool": "codex",
+        "member": "M-42", "proof": "verified-by-pod-base",
+    } if required else pytest.fail("This approval requires verified chat attribution"))
+    cli.main(["revise", "AP-0001", card_file(tmp_path, **MONEY_REVISION)])
+    revised = store.load("AP-0001")
+    assert revised["reach"] == original_reach
+    assert revised["agent"] == rec["agent"]
+    assert revised["versions"][1]["author"] == "Revision chat"
+    assert any(p.get("broadcast") and p["text"].startswith("Revision chat posted v2") for p in slack)
+
+
 def test_a_third_version_takes_down_the_second_ones_line_in_the_channel(tmp_path, slack, monkeypatch):
     saved()
     deleted = []

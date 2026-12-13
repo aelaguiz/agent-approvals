@@ -29,6 +29,20 @@ def _die(msg):
     sys.exit(1)
 
 
+def _approval_asker(*, required=False):
+    home = Path(os.environ.get("POD_INTERACT_DIR") or "~/pod-interact").expanduser().resolve()
+    if not (required or os.environ.get("POD_INTERACTIVE_OUTBOUND") == "1" or Path.cwd().resolve().is_relative_to(home)):
+        return {}
+    try:
+        run = subprocess.run(["pd", "_approval-asker"], capture_output=True, text=True, timeout=30)
+        asker = json.loads(run.stdout) if run.returncode == 0 else None
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        asker = None
+    if not isinstance(asker, dict) or not all(asker.get(key) for key in ("proof", "member", "agent", "tool", "session")):
+        raise store.Refused("Pod Base could not verify the chat asking for this approval. Sign in from this chat and retry.")
+    return asker
+
+
 def _name_line(summary):
     count = summary["count"]
     agents = ", ".join(summary["agents"])
@@ -729,6 +743,9 @@ def cmd_submit(a):
 
 def _submit_one(card, a, set_pos, thread=None):
     who = reach.capture(card.get("agent") or a.agent)
+    asker = _approval_asker()
+    if asker:
+        who.update(agent=asker["agent"], session_id=asker["session"], runtime=asker["tool"], seat=None)
     if not who["session_id"]:
         # A card with no asker can never have its answer typed back: every reply would wait in an inbox. The way
         # this happened was posting over ssh from another machine, whose shell carries no session.
@@ -762,6 +779,8 @@ def _submit_one(card, a, set_pos, thread=None):
          **({"allow_parallel": a.allow_parallel} if getattr(a, "allow_parallel", None) else {})},
         sort_keys=True, ensure_ascii=False,
     ).encode()).hexdigest()[:16]
+    if asker:
+        submit_key = hashlib.sha256(f"{asker['member']}:{submit_key}".encode()).hexdigest()[:16]
     rec = {
         "type": card["type"], "title": card["title"], "agent": who["agent"],
         "created": store.iso(), "deadline": store.iso(deadline), "status": "pending",
@@ -796,7 +815,8 @@ def _submit_one(card, a, set_pos, thread=None):
         rec["set"] = set_pos
         rec["set_id"] = a.set_id
     try:
-        rec = store.create(rec, media)
+        with store.approval_asker(asker.get("proof")):
+            rec = store.create(rec, media)
     except store.Refused:
         raise
     except store.StoreError as e:
@@ -893,6 +913,8 @@ def _submit_one(card, a, set_pos, thread=None):
 
 def _owns_card(rec, me):
     old = rec.get("reach") or {}
+    if old.get("record_only"):
+        return me.get("session_id") == old.get("session_id")
     if rec.get("transferred_from"):
         return bool(me.get("session_id") and pods.same(old.get("seat"), me.get("seat"))
                     and (not old.get("session_id") or store.same_family(old["session_id"], me["session_id"])))
@@ -991,7 +1013,8 @@ def _revise_as_reply(rid, n, prev, answer):
     rec = store.load(rid)
     blocks = cards.reply_version_blocks(rec, n, answer, store.now())
     changes = rec["versions"][n - 1]["card"]["changes"]
-    text = f"{rec['agent']}: {answer}" if answer else f"{rec['agent']} updated the card ({cards.version_label(n)}): {changes}"
+    author = cards.version_author(rec, n)
+    text = f"{author}: {answer}" if answer else f"{author} updated the card ({cards.version_label(n)}): {changes}"
     _post_revision_reply(rec, answer, text, blocks)
     _share_pictures(rid, n)
     core.refresh_and_clear(rid)
@@ -1028,7 +1051,12 @@ def cmd_revise(a):
     card = _load_card(a.card)
     rec = store.load(a.id)
     me = reach.capture()
-    _check_owner(rec, me)
+    record_only = bool((rec.get("reach") or {}).get("record_only"))
+    asker = _approval_asker(required=record_only)
+    if asker:
+        me.update(agent=asker["agent"], session_id=asker["session"], runtime=asker["tool"], seat=None)
+    if not record_only:
+        _check_owner(rec, me)
     new_round = _check_revision(rec)
     answers = card.get("answers")
     if (not new_round or "answers" in card) and not cards._text(answers, 400):
@@ -1047,13 +1075,16 @@ def cmd_revise(a):
     _check_cited_attribution(card, skip_id=a.id)
     n = len(rec["versions"]) + 1
     version = {"n": n, "card": card, "posted_at": store.iso()}
+    if asker:
+        version["author"] = asker["agent"]
     media = _media(card, n, _prepare_media(card, version))
     reply = bool(a.answer) or _answers_a_reply(rec)
 
     def add(r):
         if _check_revision(r, prev["n"]) != new_round:
             raise store.Refused(f"{a.id} changed state while this version was being prepared. Run the revision again.")
-        _refresh_owner(r, me)
+        if not record_only:
+            _refresh_owner(r, me)
         core.mark_acked(r)
         previous = r["versions"][-1]
         if card.get("continues") and card["continues"] != cards.continues(previous):
@@ -1093,19 +1124,23 @@ def cmd_revise(a):
             handed = send["handed"]
             directive = {k: handed[k] for k in ("actor", "directive", "reason") if k in handed}
             core.add_hand(r, n, handed["by"], person, hours=handed.get("hours"), directive=directive)
-        core.tell_reviewer(r, f"{r['agent']} posted v{n}" + (f' ("{core.one_line(card["changes"])}")' if card.get("changes") else "")
+        author = cards.version_author(r, n)
+        core.tell_reviewer(r, f"{author} posted v{n}" + (f' ("{core.one_line(card["changes"])}")' if card.get("changes") else "")
                               + f". If it changes your read, post it with `approvals note {r['id']} --file <note.md>`.")
-        core.tell_deputy(r, f"{r['agent']} posted v{n}" + (f' ("{core.one_line(card["changes"])}")' if card.get("changes") else "")
+        core.tell_deputy(r, f"{author} posted v{n}" + (f' ("{core.one_line(card["changes"])}")' if card.get("changes") else "")
                             + f". Your call on v{n - 1}, if you made one, doesn't carry to this version. {core.make_your_call(r)}")
         return r
-    rec = store.update(a.id, add, media)
+    with store.approval_asker(asker.get("proof")):
+        rec = store.update(a.id, add, media)
     _publish_journey(rec, n)
     if rec.get("thread_ts"):
         if reply and not any(v.get("settled_status") for v in rec["versions"][:-1]):
             _revise_as_reply(a.id, n, prev, a.answer)
             return
         if a.answer:
-            _post_revision_reply(rec, a.answer, f"{rec['agent']}: {a.answer}", cards.answer_blocks(rec, a.answer, store.now()))
+            author = cards.version_author(rec, n)
+            _post_revision_reply(rec, a.answer, f"{author}: {a.answer}",
+                                 cards.answer_blocks(rec, a.answer, store.now(), author=author))
     # A version posted on its own goes at the bottom of the thread, where he reads; an earlier copy there shrinks to a line.
     rec = store.load(a.id)
     if not rec.get("thread_ts"):
@@ -1132,7 +1167,7 @@ def cmd_revise(a):
     store.update(a.id, lambda r: r["versions"][n - 1].__setitem__("copy_ts", ts_new))
     core.refresh_and_clear(a.id)
     _video_in_thread(a.id, n)
-    ts_line = slackapi.post(cards.new_version_blocks(rec, n), f"{rec['agent']} posted v{n}: {card['title']}", thread_ts=rec["thread_ts"], broadcast=True, **config.channel_args(rec))
+    ts_line = slackapi.post(cards.new_version_blocks(rec, n), f"{cards.version_author(rec, n)} posted v{n}: {card['title']}", thread_ts=rec["thread_ts"], broadcast=True, **config.channel_args(rec))
     store.update(a.id, lambda r: r["versions"][n - 1].__setitem__("line_ts", ts_line))
     if prev.get("line_ts") and not new_round:
         try:

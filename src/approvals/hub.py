@@ -75,6 +75,7 @@ class Client:
     def __init__(self):
         self.url = config.hub_url()
         self.token = config.hub_token()
+        self.supports_approval_asker = False
 
     def call(self, method, path, body=None, answers=(), *, timeout=TIMEOUT):
         """(HTTP status, JSON body). A missing record (404), a changed one (409) and any status in answers are
@@ -83,8 +84,15 @@ class Client:
         data = json.dumps(body, ensure_ascii=False).encode() if body is not None else None
         headers = {"Authorization": f"Bearer {self.token}", "User-Agent": "agent-approvals/1.0",
                    "Content-Type": "application/json"}
+        proof = store.ASKER_PROOF.get() if method in ("POST", "PUT") and path.startswith("/records") else None
+        if proof and not self.supports_approval_asker:
+            self.supports_approval_asker = self.call("GET", "/health")[1].get("approval_asker")
+            if not self.supports_approval_asker:
+                raise store.Refused("The approvals hub has not enabled Pod Base chat attribution.")
         for attempt in range(len(RETRY_DELAYS) + 1):
             req = urllib.request.Request(self.url + path, data=data, method=method, headers=headers)
+            if proof:
+                req.add_unredirected_header(store.ASKER_HEADER, proof)
             try:
                 with urllib.request.urlopen(req, timeout=timeout) as r:
                     return r.status, json.loads(r.read() or b"{}")
@@ -286,7 +294,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, {"ok": bool(ok)})
             if method == "GET" and parts == ["health"]:
                 return self._send(200, {"machine": config.machine(), "id_prefix": config.settings()["id_prefix"],
-                                        "files": bool(store.record()), "record": bool(store.record())})
+                                        "files": bool(store.record()), "record": bool(store.record()),
+                                        "approval_asker": bool(store.record())})
             if method == "GET" and parts == ["who"]:
                 held = config.settings()
                 team = {key: {k: p[k] for k in ("user", "name") + config.HOURS if k in p} for key, p in held["team"].items()}
@@ -436,7 +445,9 @@ class Handler(BaseHTTPRequestHandler):
                                     f"(a prior submit likely timed out after succeeding). "
                                     f"Check `approvals show {existing['id']}` or `approvals list --open` instead of posting a duplicate."
                                 )
-                    return self._send(200, {"record": store.local_create(rec, body.get("media"))})
+                    with store.approval_asker(self.headers.get(store.ASKER_HEADER)):
+                        created = store.local_create(rec, body.get("media"))
+                    return self._send(200, {"record": created})
             if len(parts) == 2 and parts[0] == "records" and RID.match(parts[1]):
                 rid = parts[1]
                 if method == "GET":
@@ -452,7 +463,8 @@ class Handler(BaseHTTPRequestHandler):
                     rec = body["record"]
                     if rec.get("status") == "pending" and rec.get("thread_ts") and not rec.get("events"):
                         core.ensure_submitted(rec)
-                    rev = store.local_put(rec, body.get("rev"), body.get("media"))
+                    with store.approval_asker(self.headers.get(store.ASKER_HEADER)):
+                        rev = store.local_put(rec, body.get("rev"), body.get("media"))
                     return self._send(200, {"rev": rev}) if rev else self._send(409, {"error": f"{rid} changed"})
                 if method == "DELETE":
                     store.local_delete(rid)

@@ -2358,11 +2358,15 @@ def root_revised_blocks(rec):
     return blocks
 
 
+def version_author(rec, n):
+    return rec["versions"][n - 1].get("author") or rec["agent"]
+
+
 def new_version_blocks(rec, n):
     """A short line for the channel: a new version sits in an older thread, where nobody would see it."""
     card = rec["versions"][n - 1]["card"]
     blocks = [test_tag()] if rec.get("test") else []
-    blocks.append(md(f"🔄 *{esc(rec['agent'])}* posted {version_label(n)}: {esc(card['title'])}"
+    blocks.append(md(f"🔄 *{esc(version_author(rec, n))}* posted {version_label(n)}: {esc(card['title'])}"
                      + (f"\n{esc(card['changes'])}" if card.get("changes") else "")))
     where = (f"With {esc(also_on(rec, n)['name'])}" if handed(rec) else "Waiting for you in this thread, with its buttons")
     blocks.append(ctx(f"{where} · {rec['id']}"))
@@ -2374,7 +2378,7 @@ def bullets(text):
     return re.sub(r"(?m)^[ \t]*[-*][ \t]+", "• ", text)
 
 
-def answer_blocks(rec, text, at):
+def answer_blocks(rec, text, at, *, author=None):
     """An answer in the thread: its first sentence, the verdict, in bold, then the facts behind it, and who answered
     in the small line under it."""
     body = bullets(esc(text.strip()))
@@ -2382,14 +2386,17 @@ def answer_blocks(rec, text, at):
     if first and not body.startswith("*"):
         body = f"*{first.group(1)}*" + body[first.end(1):]
     blocks = [test_tag()] if rec.get("test") else []
-    return blocks + [md(body), ctx(f"{esc(rec['agent'])} · answered · {rec['id']} · {when(at)}")]
+    return blocks + [md(body), ctx(f"{esc(author or rec['agent'])} · answered · {rec['id']} · {when(at)}")]
 
 
 def reply_version_blocks(rec, n, answer, at):
     """A new version that answers a reply, as one post under it: the answer, when there is one, drawn as an answer is,
     then one line saying the card at the top now shows this version, with what changed and a link to it."""
-    blocks = answer_blocks(rec, answer, at) if answer else ([test_tag()] if rec.get("test") else [])
+    author = version_author(rec, n)
+    blocks = answer_blocks(rec, answer, at, author=author) if answer else ([test_tag()] if rec.get("test") else [])
     line = f"🔄 Card updated at the top ({version_label(n)}): {esc(rec['versions'][n - 1]['card']['changes'])}"
+    if author != rec["agent"]:
+        line += f" · {esc(author)}"
     if rec.get("link"):
         line += f" · <{rec['link']}|See the card>"
     return blocks + [ctx(line[:2990])]
@@ -2413,7 +2420,7 @@ def question_blocks(rec, question):
 def card_text(rec, n):
     """The message's own text: the one line an iPhone notification shows."""
     card = rec["versions"][n - 1]["card"]
-    text = f"{kind_mark(card)} {rec['agent']}: {card['title']}" + (f" ({version_label(n)})" if n > 1 else "")
+    text = f"{kind_mark(card)} {version_author(rec, n)}: {card['title']}" + (f" ({version_label(n)})" if n > 1 else "")
     if set_pos(rec):
         text += f" · {set_pos(rec)}"
     if card.get("parts") and (left := len(open_rows(rec, card))) and rec.get("status") not in ("withdrawn", "done"):

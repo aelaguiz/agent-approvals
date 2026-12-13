@@ -130,6 +130,8 @@ def one_line(s):
 def enqueue(rec, kind, text, react_ts=None, to=None, member=None, by=None, decision_event=None):
     """A message for the agent that asked, or with to="reviewer" for the session reviewing the card's type, or
     to="deputy" for the deputy."""
+    if to is None and (rec.get("reach") or {}).get("record_only"):
+        return
     ref = secrets.token_hex(3)
     if member:
         send = cards.also_on(rec, len(rec["versions"]))

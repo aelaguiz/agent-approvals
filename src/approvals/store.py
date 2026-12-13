@@ -88,6 +88,17 @@ ACTOR = contextvars.ContextVar("actor", default=None)
 # The answer the record took that the write being made carries out. Each event the write adds names it, so the record
 # marks that answer carried out in the same write, and only once.
 ANSWER = contextvars.ContextVar("answer", default=None)
+ASKER_PROOF = contextvars.ContextVar("asker_proof", default=None)
+ASKER_HEADER = "X-Pd-Approval-Asker"
+
+
+@contextlib.contextmanager
+def approval_asker(proof):
+    token = ASKER_PROOF.set(proof)
+    try:
+        yield
+    finally:
+        ASKER_PROOF.reset(token)
 
 
 log = logging.getLogger(__name__)
@@ -530,6 +541,8 @@ def local_create(rec_without_id, media=None):
     """Check continuity wherever the hub creates a card, before it can get a number or a Slack post."""
     target = _decision_target(rec_without_id)
     held = record()
+    if ASKER_PROOF.get() and not held:
+        raise Refused("This approvals hub does not keep cards in Pod Base.")
     if not target:
         _check_new_ask(rec_without_id, None, ())
         if held:
@@ -563,6 +576,8 @@ def local_put(rec, rev=None, media=None):
     revision, or None when it changed."""
     if record():
         return record().put(rec, rev, media)
+    if ASKER_PROOF.get():
+        raise Refused("This approvals hub does not keep cards in Pod Base.")
     with locked():
         if rev is not None:
             try:
@@ -795,6 +810,9 @@ class Record:
         req = urllib.request.Request(self.url + path, data=data, method=method,
                                      headers={"X-Hub-Token": self.token, "Content-Type": "application/json",
                                               "User-Agent": "agent-approvals/1.0"})
+        if proof := ASKER_PROOF.get():
+            if (method == "POST" and path == "/api/cards") or (method == "PUT" and path.startswith("/api/cards/")):
+                req.add_unredirected_header(ASKER_HEADER, proof)
         delays = RECORD_CONNECT_DELAYS if timeout > 2 else ()
         for attempt in range(len(delays) + 1):
             try:
