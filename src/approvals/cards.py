@@ -514,6 +514,59 @@ def continues_text(prior):
     return f"Continues {link}"
 
 
+_REVIEW_ID_NUM = re.compile(r"[0-9]{1,12}", re.ASCII)
+
+
+def review_url(rec):
+    """Direct authenticated dashboard URL for this approval when opted in and matching instance prefix + ID."""
+    rid = rec.get("id")
+    if not isinstance(rid, str) or not rid:
+        return None
+    settings = config.file_settings()
+    if settings.get("dashboard_review_links") is not True:
+        return None
+    url = (settings.get("public_record_url") or "").strip().rstrip("/")
+    if not url.startswith("https://"):
+        return None
+    prefix = (settings.get("id_prefix") or "").strip()
+    if not prefix or not rid.startswith(f"{prefix}-"):
+        return None
+    if not _REVIEW_ID_NUM.fullmatch(rid[len(prefix) + 1:]):
+        return None
+    return f"{url}/thing/{rid}"
+
+
+def review_link(rec):
+    url = review_url(rec)
+    return f"<{url}|Open on dashboard>" if url else None
+
+
+def _attach_review_link(blocks, frame, rec):
+    link = review_link(rec)
+    if not link:
+        return
+    if frame is not None:
+        frame["elements"][0]["text"] += f" · {link}"
+    else:
+        blocks.append(ctx(link))
+
+
+def _fold_standalone_review_link(blocks, rec):
+    """If a no-frame card hit the Slack block cap, fold the standalone top review link into the footer."""
+    link = review_link(rec)
+    if not link or len(blocks) < 2:
+        return blocks
+    idx = next((i for i, b in enumerate(blocks)
+                if b.get("type") == "context" and len(b.get("elements") or []) == 1
+                and b["elements"][0].get("text") == link), None)
+    if idx is None or idx == len(blocks) - 1:
+        return blocks
+    out = [b for i, b in enumerate(blocks) if i != idx]
+    if out and out[-1].get("type") == "context" and out[-1].get("elements"):
+        out[-1] = {**out[-1], "elements": [{**out[-1]["elements"][0], "text": out[-1]["elements"][0]["text"] + f" · {link}"}, *out[-1]["elements"][1:]]}
+    return out
+
+
 def _validate_recipients(card):
     """An email or reply card says whom it goes to; any card that says so says it in the places' shapes. Each refusal
     says what to write instead, so the asker fixes the card in one more try."""
@@ -1237,6 +1290,8 @@ def card_blocks(rec, n, mode="open"):
     if len(blocks) > limit and (card.get("parts") or card.get("meta_audit") or group_button(rec, n)
                                 or (mode in ("open", "handed") and also_on(rec, n))):
         blocks = [b for b in blocks if b["type"] != "divider"]
+    if len(blocks) > limit:
+        blocks = _fold_standalone_review_link(blocks, rec)
     return blocks
 
 
@@ -1254,6 +1309,8 @@ def _card_blocks(rec, n, mode, compact=False, origin=True, deputy=True):
     frame = frame_line(rec, card)
     if frame:
         blocks.append(frame)
+    if mode != "view":
+        _attach_review_link(blocks, frame, rec)
     if prior := continues(rec["versions"][n - 1]):
         blocks.append(ctx(continues_text(prior)))
     if yes := yes_line(rec, card):
@@ -1433,8 +1490,10 @@ def small_blocks(rec):
     card = rec["versions"][-1]["card"]
     status = rec.get("status")
     blocks = []
+    rlink = review_link(rec)
+    rlink_suffix = f" · {rlink}" if rlink else ""
     if status in ("pending", "question"):
-        blocks += [ctx("Needs your approval"), md(f"*{esc(card['title'])}*")]
+        blocks += [ctx(f"Needs your approval{rlink_suffix}"), md(f"*{esc(card['title'])}*")]
         quotes = card.get("quotes") or [q for part in card.get("parts") or [] for q in part.get("quotes") or []]
         quote = next((q for q in quotes if q.get("edit")), None) or (quotes[0] if quotes else None)
         if quote:
@@ -1448,9 +1507,9 @@ def small_blocks(rec):
                 blocks.append({"type": "actions", "block_id": f"ap|{rec['id']}|{n}|small", "elements": row})
     elif status == "revising":
         line = _small_state(rec) if teammate(rec, last_reply(rec)) else f"{esc(rec['agent'])} is changing it"
-        blocks += [md(f"*{esc(card['title'])}*"), ctx(_small_trim(line))]
+        blocks += [md(f"*{esc(card['title'])}*"), ctx(_small_trim(line) + rlink_suffix)]
     else:
-        blocks += [md(f"*{esc(card['title'])}*"), ctx(_small_trim(_small_state(rec)))]
+        blocks += [md(f"*{esc(card['title'])}*"), ctx(_small_trim(_small_state(rec)) + rlink_suffix)]
         updates = [e for e in rec.get("timeline") or [] if e.get("text")]
         if rec.get("done"):
             updates.append(dict(rec["done"], kind="done"))
@@ -1528,7 +1587,8 @@ def hand_warning_blocks(entries):
 def also_blocks(rec, send):
     n = send["version"]
     approver = esc(config.card_target(rec)["approver_name"])
-    link = ctx(f"<{rec['link']}|Open it in #approvals>")
+    rlink = review_link(rec)
+    link = ctx(f"<{rec['link']}|Open it in #approvals>" + (f" · {rlink}" if rlink else ""))
     if send.get("closed_at"):
         name = esc(send["closed_for"])
         state = (f"{approver} handed this card to you: it comes as a new message." if send["closed_for"] == send["name"]
@@ -1571,6 +1631,8 @@ def also_blocks(rec, send):
         if len(blocks) > room:
             blocks = [b for b in blocks if b["type"] != "divider"]
         if len(blocks) > room:
+            blocks = _fold_standalone_review_link(blocks, rec)
+        if len(blocks) > room:
             footer = blocks.pop()["elements"][0]["text"]
             end[-1]["elements"][0]["text"] = footer + "\n" + end[-1]["elements"][0]["text"]
         if len(blocks) > room and not send.get("handed"):
@@ -1589,6 +1651,8 @@ def _replaced_blocks(rec, n):
     v = rec["versions"][n - 1]
     text = (_settled_receipt(v) if v.get("settled_status") else
             f"{version_label(n)}, replaced by {version_label(len(rec['versions']))} {where}.")
+    if rlink := review_link(rec):
+        text += f" · {rlink}"
     line = md(text)
     line["accessory"] = button(f"See {version_label(n)}", f"{rec['id']}|{n}|see")
     return blocks + [line]
@@ -2018,6 +2082,7 @@ def _final_blocks(rec, n):
     frame = frame_line(rec, card)
     if frame:
         blocks.append(frame)
+    _attach_review_link(blocks, frame, rec)
     if prior := continues(rec["versions"][n - 1]):
         blocks.append(ctx(continues_text(prior)))
     if yes := yes_line(rec, card):
