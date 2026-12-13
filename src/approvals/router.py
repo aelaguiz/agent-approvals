@@ -19,7 +19,9 @@ IDENTITY_ENV = (
 
 
 class HerdrError(RuntimeError):
-    pass
+    def __init__(self, reason, *, code=None):
+        super().__init__(reason)
+        self.code = code
 
 
 class Herdr:
@@ -38,7 +40,11 @@ class Herdr:
             # "its session isn't running", which tells nobody (one Mac, November 12 to 15, 2026).
             raise RuntimeError(f"herdr isn't on this service's PATH on {config.machine()}") from e
         if r.returncode != 0:
-            raise HerdrError((r.stderr or r.stdout or "").strip()[:400])
+            try:
+                code = json.loads(r.stderr)["error"]["code"]
+            except (ValueError, KeyError, TypeError):
+                code = None
+            raise HerdrError((r.stderr or r.stdout or "").strip()[:400], code=code)
         out = (r.stdout or "").strip()
         try:
             return json.loads(out) if out else {}
@@ -301,7 +307,14 @@ def job_decision_sender(target):
             def send(text, authorized):
                 if not matches(h) or not authorized():
                     return False
-                receipt = h.call("agent", "prompt", pane, text, timeout=5).get("result", {})
+                try:
+                    receipt = h.call("agent", "prompt", pane, text, timeout=5).get("result", {})
+                except HerdrError as error:
+                    # Herdr rejects these before writing to the pane. A
+                    # different lead may take the untouched outbox item.
+                    if error.code in ("agent_blocked", "agent_not_found", "agent_not_ready", "empty_agent_prompt"):
+                        return False
+                    raise
                 if receipt.get("type") != "agent_prompted":
                     raise HerdrError("Job approval prompt did not return a receipt")
                 agent = receipt.get("agent", {})
