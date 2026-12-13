@@ -1150,14 +1150,17 @@ def cmd_ack(a):
     blocks = [cards.md(f"🤖 *{cards.esc(name)}:* {cards.esc(a.text)}"),
               cards.ctx(f"Acknowledged by the agent · {rec['id']} · {cards.when(store.now())}")]
     text = f"{name}: {a.text}"
-    ts = slackapi.post(blocks, text, thread_ts=rec["thread_ts"], **config.channel_args(rec))
+    ts = None
+    if rec.get("thread_ts"):
+        ts = slackapi.post(blocks, text, thread_ts=rec["thread_ts"], **config.channel_args(rec))
 
     def fn(r):
         _refresh_owner(r, me)
         return core.acknowledge(r, a.text, ts), core.conversation_send(r)
     kinds, send = store.update(a.id, fn)
     core.post_to_teammate(a.id, send, text, blocks)
-    print(f"Acknowledged in the thread of {a.id}" + (f" ({', '.join(kinds)})." if kinds else "."))
+    message = f"Acknowledged in the thread of {a.id}" if ts else f"Acknowledged on {a.id}"
+    print(message + (f" ({', '.join(kinds)})." if kinds else "."))
 
 
 def cmd_done(a):
@@ -1233,15 +1236,18 @@ def _assign(rec, dest, reason):
     previous_revision = rec.get("owner_revision", 0)
     rec["owner_revision"] = previous_revision + 1
     for item in rec.get("outbox", []):
-        if not item.get("to") and not (item.get("delivered_at") or item.get("seen_by_agent") or item.get("acked_at")):
-            if item.get("job_decision_target"):
-                continue
-            if item.get("sent_at") or item.get("typed_at"):
-                # The old session may have received it while the card changed hands.
-                item.setdefault("return_owner_revision", previous_revision)
-                item.setdefault("return_receipt", core.return_receipt(old))
-            else:
-                core.requeue_return(item)
+        if item.get("to") or item.get("job_decision_target"):
+            continue
+        if item.get("delivered_at") or item.get("seen_by_agent") or item.get("acked_at"):
+            # Keep the original recipient of a reply without rewriting older expiry notices.
+            if item.get("kind") in core.REPLIES:
+                item.setdefault("delivered_owner_revision", previous_revision)
+        elif item.get("sent_at") or item.get("typed_at"):
+            # The old session may have received it while the card changed hands.
+            item.setdefault("return_owner_revision", previous_revision)
+            item.setdefault("return_receipt", core.return_receipt(old))
+        else:
+            core.requeue_return(item)
     line = f"Transferred from {before} to {after}" + (f": {reason}" if reason else "")
     detail = {"from_agent": before, "from_seat": from_seat, "to_agent": after, "reason": reason}
     rec.setdefault("timeline", []).append(dict(detail, kind="transfer", text=line, at=store.iso()))
@@ -1409,7 +1415,9 @@ def cmd_answer(a):
         _die(f"{a.id} was reopened for a new version. Use `approvals revise {a.id} <card.json>`.")
     blocks = cards.answer_blocks(rec, a.text, store.now())
     text = f"{rec['agent']}: {a.text}"
-    ts = slackapi.post(blocks, text, thread_ts=rec["thread_ts"], **config.channel_args(rec))
+    ts = None
+    if rec.get("thread_ts"):
+        ts = slackapi.post(blocks, text, thread_ts=rec["thread_ts"], **config.channel_args(rec))
 
     def fn(r):
         send = core.conversation_send(r)
@@ -1423,7 +1431,7 @@ def cmd_answer(a):
         return back, back and cards.handed(r), send
     back, handed, send = store.update(a.id, fn)
     core.post_to_teammate(a.id, send, text, blocks)
-    message = f"Answered in the thread of {a.id}"
+    message = f"Answered in the thread of {a.id}" if ts else f"Answered on {a.id}"
     if back:
         core.refresh_and_clear(a.id)
         message += (". The card stays with the teammate" if handed else "; the card is back with the approver as it stands")
@@ -1805,7 +1813,9 @@ def _reconcile_inbox_return(rid):
                     or matches[ref] != (item.get("return_owner_revision"), item.get("return_receipt"))):
                 continue
             item["delivered_at"] = store.iso()
-            item.pop("return_owner_revision")
+            owner = item.pop("return_owner_revision")
+            if owner != doc.get("owner_revision", 0):
+                item["delivered_owner_revision"] = owner
             item.pop("return_receipt")
             store.event(doc, "delivered", ref=ref, source="original session transcript")
             confirmed.append(ref)

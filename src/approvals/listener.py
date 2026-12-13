@@ -187,7 +187,10 @@ class Listener:
             if ev.get("type") != "message" or not ev.get("thread_ts") or not who:
                 return
             targets = config.targets().values()
-            if ev.get("channel") not in {t["channel"] for t in targets}:
+            channel = ev.get("channel")
+            # A partner may be replying in the direct thread of a current handoff.
+            # poll_once matches the exact channel and thread to the active card version.
+            if not channel or (channel not in {t["channel"] for t in targets} and not channel.startswith("D")):
                 return
             people = {t["approver"] for t in targets} | {config.test_approver()}
             people.update(p["user"] for p in config.settings()["team"].values())
@@ -614,31 +617,52 @@ class Listener:
 
     # ----- thread replies -----
 
-    def watched(self):
-        """The cards whose threads are watched, the most recently active first."""
+    @staticmethod
+    def _delegated_thread(rec):
+        send = cards.also_on(rec, len(rec["versions"]))
+        if (send and send.get("sent_at") and send.get("channel") and send.get("ts")
+                and not send.get("skipped") and not send.get("handed_back_at")
+                and not rec.get("reopened") and rec["status"] not in core.FINAL):
+            return send
+
+    def watched(self, signalled=None):
+        """The active rotation, newest first. Match one-off thread signals in the same read."""
         cutoff = store.now() - timedelta(days=WATCH_DAYS)
         out = []
+        roots = {ts for _, ts in signalled or ()}
         for rec in store.all_records(shared=True):
             if not rec.get("thread_ts"):
                 continue
             last = max(datetime.fromisoformat(e["at"]) for e in rec.get("events") or [{"at": rec["created"]}])
             if last >= cutoff:
                 out.append((last, rec))
+            elif signalled:
+                # A real new line still belongs to this card after routine polling ends.
+                if rec["thread_ts"] in roots:
+                    key = (config.card_target(rec)["channel"], rec["thread_ts"])
+                    if key in signalled:
+                        signalled[key] = (rec, None)
+                if rec.get("also") and (send := self._delegated_thread(rec)):
+                    key = (send["channel"], send["ts"])
+                    if key in signalled:
+                        signalled[key] = (rec, send)
         return [rec for last, rec in sorted(out, key=lambda pair: pair[0], reverse=True)]
 
     def poll_once(self):
+        with self.poke_lock:
+            poked = dict.fromkeys(self.poke)
         recs = {}
-        for rec in self.watched():
+        for rec in self.watched(poked):
             recs[config.card_target(rec)["channel"], rec["thread_ts"]] = (rec, None)
-            send = cards.also_on(rec, len(rec["versions"]))
-            if send and send.get("sent_at") and not send.get("handed_back_at") and not rec.get("reopened") and rec["status"] not in core.FINAL:
+            if send := self._delegated_thread(rec):
                 recs[send["channel"], send["ts"]] = (rec, send)
+        recs.update((key, match) for key, match in poked.items() if match is not None)
+        with self.poke_lock:
+            # A signal that arrived during the read is for the next pass.
+            self.poke.difference_update(poked.keys() - recs.keys())
         if not recs:
             return
         now = time.monotonic()
-        with self.poke_lock:
-            self.poke &= set(recs)
-            poked = set(self.poke)
         interval = max(15.0, len(recs) * 60.0 / POLL_BUDGET_PER_MIN)
         due = [ts for ts in recs if ts in poked or self.next_poll.get(ts, 0) <= now]
         # Message events and due direct messages go ahead of the overdue rotation. The sort keeps watched()'s order
@@ -657,6 +681,11 @@ class Listener:
                 else:
                     self.poll_thread(rec)
             except Exception:
+                if poked.get(ts) is not None:
+                    # This exact thread is outside the regular rotation. Its
+                    # unconsumed signal is the only way to finish the read.
+                    with self.poke_lock:
+                        self.poke.add(ts)
                 log.exception("polling %s failed", rec["id"])
 
     def poll_thread(self, rec, send=None):
@@ -670,8 +699,8 @@ class Listener:
 
         def apply(r):
             if send:
-                seen = cards.also_on(r, len(r["versions"]))
-                if not seen or seen.get("ts") != thread or seen.get("handed_back_at") or r.get("reopened") or r["status"] in core.FINAL:
+                seen = self._delegated_thread(r)
+                if not seen or any(seen.get(k) != send.get(k) for k in ("version", "channel", "ts", "user")):
                     return []
             else:
                 seen = r
@@ -927,12 +956,12 @@ class Listener:
         """On the hub, every few seconds: what's due for this machine's sessions, and ⏳ kept true on the cards."""
         records = store.all_records(shared=True)
         routes = store.decision_routes(core.decision_candidates(records))
-        job_cards = {key.split(":", 1)[0] for key in routes}
-        recs = [r for r in records if r.get("thread_ts") or r["id"] in job_cards]
-        due, strays = core.to_deliver(recs, self.me, store.reviewer(), store.deputy(), routes)
+        # A dashboard answer is deliverable even when its card has no Slack post.
+        # to_deliver itself skips unposted cards without an outbox.
+        due, strays = core.to_deliver(records, self.me, store.reviewer(), store.deputy(), routes)
         self.queue(due)
         self.take_strays(strays)
-        self.show_waiting(recs, core.held(recs, routes))
+        self.show_waiting([r for r in records if r.get("thread_ts")], core.held(records, routes))
 
     def show_waiting(self, recs, hold):
         """⏳ on a card while one of its decisions waits for the agent to catch up; gone once none does."""
@@ -1259,7 +1288,7 @@ class Listener:
                 slackapi.react(item["react_ts"], "incoming_envelope", **config.channel_args(rec))
             except Exception as e:
                 log.warning("reaction failed: %s", e)
-        if note and not item.get("to"):   # the approver's thread isn't told about the reviewer's or deputy's deliveries
+        if note and rec.get("thread_ts") and not item.get("to"):
             try:
                 slackapi.note(rec["thread_ts"], note, **config.channel_args(rec))
             except Exception as e:
@@ -1294,6 +1323,7 @@ class Listener:
                 del item["return_owner_revision"]
                 item.pop("return_receipt", None)
                 if previous:
+                    item["delivered_owner_revision"] = owner
                     res = router.Result("delivered", res.reason)
             elif res.status in ("waiting", "inbox") or not item.get("typed_at"):
                 if previous:
@@ -1531,6 +1561,11 @@ class Listener:
         sent to Slack as the hub's own files, and shown in the same post under his words; the asker is told to open each
         one with `pd picture <name>` with his reply."""
         rid = rec["id"]
+        if not rec.get("thread_ts") and core.VIA.get() == "dashboard":
+            # The record already holds the answer and pictures. There is no
+            # provider message to post, identify, react to, or copy back.
+            store.update(rid, lambda r: core.take_replies(r, [(None, words)], by=user, pictures=pictures))
+            return "ok", self.refresh_list
         name = core.answerer(rec, {"by": user, "version": len(rec["versions"])})
         images = [p for p in pictures if not cards.is_video(p)]
         videos = [p for p in pictures if cards.is_video(p)]
