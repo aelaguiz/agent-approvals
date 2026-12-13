@@ -1230,12 +1230,18 @@ def _assign(rec, dest, reason):
     rec["agent"] = after
     rec["reach"] = dict(dest, agent=after, earlier_ids=[])
     rec["transferred_from"] = before
-    rec["owner_revision"] = rec.get("owner_revision", 0) + 1
+    previous_revision = rec.get("owner_revision", 0)
+    rec["owner_revision"] = previous_revision + 1
     for item in rec.get("outbox", []):
-        if not item.get("to") and not (item.get("delivered_at") or item.get("seen_by_agent")):
-            for k in ("sent_at", "typed_at", "inbox_only", "stray", "noted_failure", "waiting_for_agent"):
-                item.pop(k, None)
-            item.update(attempts=0, next_try=store.iso())
+        if not item.get("to") and not (item.get("delivered_at") or item.get("seen_by_agent") or item.get("acked_at")):
+            if item.get("job_decision_target"):
+                continue
+            if item.get("sent_at") or item.get("typed_at"):
+                # The old session may have received it while the card changed hands.
+                item.setdefault("return_owner_revision", previous_revision)
+                item.setdefault("return_receipt", core.return_receipt(old))
+            else:
+                core.requeue_return(item)
     line = f"Transferred from {before} to {after}" + (f": {reason}" if reason else "")
     detail = {"from_agent": before, "from_seat": from_seat, "to_agent": after, "reason": reason}
     rec.setdefault("timeline", []).append(dict(detail, kind="transfer", text=line, at=store.iso()))
@@ -1249,14 +1255,23 @@ def _post_transfer(rec, line):
         slackapi.note(rec["thread_ts"], cards.esc(line), **config.channel_args(rec))
 
 
+def _transferable(rec):
+    return rec["status"] in store.IN_PROGRESS or (
+        rec["status"] == "expired"
+        and any(item["kind"] == "expired" and not item.get("to")
+                and not (item.get("delivered_at") or item.get("seen_by_agent") or item.get("acked_at"))
+                for item in rec.get("outbox", []))
+    )
+
+
 def cmd_transfer(a):
     me = reach.capture()
     rec = store.load(a.id)
-    dest = _destination(a.to_agent, me, rec) if rec["status"] in store.IN_PROGRESS else None
+    dest = _destination(a.to_agent, me, rec) if _transferable(rec) else None
 
     def transfer(r):
-        if r["status"] not in store.IN_PROGRESS:
-            raise store.Refused(f"{a.id} is {r['status']}. Only an open card can change owners.")
+        if not _transferable(r):
+            raise store.Refused(f"{a.id} is {r['status']}. A transfer needs an open card or an unread expiry notice.")
         if dest is None:
             raise store.Refused(f"{a.id} changed while finding its new owner. Try the transfer again.")
         mine = bool(me.get("session_id") and pods.name(me.get("seat")) == a.to_agent)
@@ -1771,6 +1786,38 @@ def cmd_fork(a):
         print("No forks registered.")
 
 
+def _reconcile_inbox_return(rid):
+    rec = store.load(rid)
+    matches = {}
+    for item in rec.get("outbox", []):
+        target = item.get("return_receipt") or {}
+        if ("return_owner_revision" not in item or item.get("delivered_at") or item.get("acked_at")
+                or target.get("machine") != config.machine() or not target.get("session_id")):
+            continue
+        if transcripts.typed(transcripts.transcript(target.get("runtime"), target["session_id"]), item["ref"]):
+            matches[item["ref"]] = (item["return_owner_revision"], target)
+
+    def confirm(doc):
+        confirmed = []
+        for item in doc.get("outbox", []):
+            ref = item["ref"]
+            if (item.get("delivered_at") or item.get("acked_at") or ref not in matches
+                    or matches[ref] != (item.get("return_owner_revision"), item.get("return_receipt"))):
+                continue
+            item["delivered_at"] = store.iso()
+            item.pop("return_owner_revision")
+            item.pop("return_receipt")
+            store.event(doc, "delivered", ref=ref, source="original session transcript")
+            confirmed.append(ref)
+        return confirmed
+
+    confirmed = store.update(rid, confirm) if matches else []
+    for ref in confirmed:
+        print(f"{rid}: confirmed delivery in the recorded session (ref {ref}).")
+    if not confirmed:
+        print(f"{rid}: no new delivery receipt in the recorded session on this machine.")
+
+
 def cmd_inbox(a):
     """Answers not typed into their asker's session: ones that came while it wasn't running, and ones the
     service can't type in. Each answer goes to exactly one session: the asker gets anything not yet delivered;
@@ -1779,12 +1826,14 @@ def cmd_inbox(a):
     if getattr(a, "peek", False):
         print(store.inbox_count(a.session))
         return
+    if getattr(a, "reconcile", None):
+        return _reconcile_inbox_return(a.reconcile)
     me = reach.capture(a.agent)
     shown = 0
     roles = {to: bool(role and me.get("session_id")) and _holds(role, me, put)
              for to, role, put in (("reviewer", store.reviewer(), store.set_reviewer), ("deputy", store.deputy(), store.set_deputy))}
 
-    def take(rec, own, theirs):
+    def take(rec, own, theirs, ordinary_decisions):
         """The answers taken; printed once the record is saved, since a change can be made more than once. The
         reviewer's messages go only to the reviewer, the deputy's only to the deputy, and an asker's only to its
         asker's side (theirs)."""
@@ -1794,7 +1843,13 @@ def cmd_inbox(a):
             if own:
                 reach.refresh(rec, me)
         for item in rec.get("outbox", []):
-            if item.get("delivered_at") or item.get("seen_by_agent"):
+            if (item.get("delivered_at") or item.get("seen_by_agent") or item.get("acked_at")
+                    or item.get("job_decision_obsolete_at")):
+                continue
+            if "return_owner_revision" in item:
+                continue
+            if item.get("job_decision_target") or (
+                    core.needs_job_route(rec, item) and item["ref"] not in ordinary_decisions):
                 continue
             if item.get("to") and not roles[item["to"]]:
                 continue
@@ -1818,7 +1873,12 @@ def cmd_inbox(a):
         if rec.get("transferred_from") and not a.all:
             own = theirs = _owns_card(rec, me)
         if theirs or any(roles.values()):
-            taken = store.update(rec["id"], lambda x, own=own, theirs=theirs: take(x, own or a.all, theirs))
+            candidates = [{"card": rec["id"], "ref": item["ref"]} for item in rec.get("outbox", [])
+                          if theirs and core.needs_job_route(rec, item)
+                          and not item.get("delivered_at") and not item.get("seen_by_agent")]
+            routes = store.decision_routes(candidates)
+            ordinary = {item["ref"] for item in candidates if f"{rec['id']}:{item['ref']}" not in routes}
+            taken = store.update(rec["id"], lambda x: take(x, own or a.all, theirs, ordinary))
             for text, react_ts in taken:
                 print(text)
                 shown += 1
@@ -2102,7 +2162,9 @@ def main(argv=None):
     s = sub.add_parser("inbox", help="answers waiting for you")
     s.add_argument("--agent")
     s.add_argument("--all", action="store_true")
-    s.add_argument("--peek", action="store_true", help="print only the count, without handing answers out; requires --session")
+    mode = s.add_mutually_exclusive_group()
+    mode.add_argument("--peek", action="store_true", help="print only the count, without handing answers out; requires --session")
+    mode.add_argument("--reconcile", metavar="CARD", help="record confirmed inbox delivery from the saved session transcript on this machine")
     s.add_argument("--session", help="the session whose waiting answers to count, with --peek")
     s.set_defaults(fn=cmd_inbox)
 
@@ -2233,7 +2295,7 @@ def main(argv=None):
                 f"Pass them quoted, approvals {a.cmd} {a.id} '<your line>', or from a file, "
                 f"approvals {a.cmd} {a.id} \"$(cat FILE)\"")
     if not os.environ.get("APPROVALS_HOME"):   # the services and tests name their folder
-        rid = getattr(a, "id", None) or (getattr(a, "only", None) or [None])[0]
+        rid = getattr(a, "id", None) or getattr(a, "reconcile", None) or (getattr(a, "only", None) or [None])[0]
         try:
             config.use(config.choose(rid))
         except config.ConfigError as e:

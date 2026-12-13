@@ -19,7 +19,9 @@ IDENTITY_ENV = (
 
 
 class HerdrError(RuntimeError):
-    pass
+    def __init__(self, reason, *, code=None):
+        super().__init__(reason)
+        self.code = code
 
 
 class Herdr:
@@ -38,7 +40,11 @@ class Herdr:
             # "its session isn't running", which tells nobody (one Mac, November 12 to 15, 2026).
             raise RuntimeError(f"herdr isn't on this service's PATH on {config.machine()}") from e
         if r.returncode != 0:
-            raise HerdrError((r.stderr or r.stdout or "").strip()[:400])
+            try:
+                code = json.loads(r.stderr)["error"]["code"]
+            except (ValueError, KeyError, TypeError):
+                code = None
+            raise HerdrError((r.stderr or r.stdout or "").strip()[:400], code=code)
         out = (r.stdout or "").strip()
         try:
             return json.loads(out) if out else {}
@@ -266,6 +272,61 @@ def already_delivered(reach, ref, needle=None):
         if rt and _seen(transcripts.transcript(rt, i), ref, needle):
             return True
     return False
+
+
+def job_decision_seen(target, ref):
+    sid = target["provider_session"]
+    runtime = resolve_runtime(None, sid)
+    return bool(runtime and transcripts.typed(transcripts.transcript(runtime, sid), ref))
+
+
+def job_decision_sender(target):
+    """Find the exact registered pane and runtime, without any seat or session fallback."""
+    pane = target["pane"]
+    sid = target["provider_session"]
+
+    def matches(h):
+        try:
+            agent = h.call("agent", "get", pane, timeout=3)["result"]["agent"]
+        except (HerdrError, KeyError):
+            return False
+        if (agent.get("name"), agent.get("pane_id"), agent.get("terminal_id")) != (
+                target["seat"], pane, target["terminal"]):
+            return False
+        runtime = agent.get("agent")
+        if runtime == "antigravity":
+            runtime = "agy"
+        if agent.get("launch_pending") or runtime not in RUNTIMES:
+            return False
+        provider = (agent.get("agent_session") or {}).get("value") or session_in_pane(h, pane, runtime)
+        return provider == sid
+
+    for session in herdr_sessions():
+        h = Herdr(session)
+        if matches(h):
+            def send(text, authorized):
+                if not matches(h) or not authorized():
+                    return False
+                try:
+                    receipt = h.call("agent", "prompt", pane, text, timeout=5).get("result", {})
+                except HerdrError as error:
+                    # Herdr rejects these before writing to the pane. A
+                    # different lead may take the untouched outbox item.
+                    if error.code in ("agent_blocked", "agent_not_found", "agent_not_ready", "empty_agent_prompt"):
+                        return False
+                    raise
+                if receipt.get("type") != "agent_prompted":
+                    raise HerdrError("Job approval prompt did not return a receipt")
+                agent = receipt.get("agent", {})
+                if (agent.get("name"), agent.get("pane_id"), agent.get("terminal_id")) != (
+                        target["seat"], pane, target["terminal"]):
+                    raise HerdrError("Job approval prompt returned a different terminal")
+                provider = (agent.get("agent_session") or {}).get("value")
+                if provider and provider != sid:
+                    raise HerdrError("Job approval prompt returned a different runtime session")
+                return True
+            return send
+    return None
 
 
 def live_askers(reach, request_id, run=subprocess.run):

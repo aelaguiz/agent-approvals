@@ -127,7 +127,7 @@ def one_line(s):
     return " / ".join(part.strip() for part in str(s).splitlines() if part.strip())
 
 
-def enqueue(rec, kind, text, react_ts=None, to=None, member=None, by=None):
+def enqueue(rec, kind, text, react_ts=None, to=None, member=None, by=None, decision_event=None):
     """A message for the agent that asked, or with to="reviewer" for the session reviewing the card's type, or
     to="deputy" for the deputy."""
     ref = secrets.token_hex(3)
@@ -145,6 +145,7 @@ def enqueue(rec, kind, text, react_ts=None, to=None, member=None, by=None):
         for existing in rec.get("outbox", []):
             if (not existing.get("delivered_at") and not existing.get("seen_by_agent")
                     and existing.get("kind") == kind and existing.get("to") == to
+                    and existing.get("decision_event") == decision_event
                     and existing.get("text", "").rsplit(" (ref ", 1)[0] == text):
                 return existing["ref"]
     rec.setdefault("outbox", []).append({
@@ -155,6 +156,7 @@ def enqueue(rec, kind, text, react_ts=None, to=None, member=None, by=None):
         **({"asks_again": True} if kind in REPLIES and not to else {}),
         **({"to": to} if to else {}),
         **({"answerer": member} if member else {}),
+        **({"decision_event": decision_event} if decision_event is not None else {}),
     })
     return ref
 
@@ -256,6 +258,8 @@ def mark_acked(rec):
     kinds = []
     now = store.iso()
     for item in rec.get("outbox", []):
+        if item.get("return_owner_revision", rec.get("owner_revision", 0)) != rec.get("owner_revision", 0):
+            continue
         unsent_bounce = item.get("kind") == "bounced" and rec.get("status") == "bounced"
         if item.get("needs_ack") and not item.get("acked_at") and (sent(item) or unsent_bounce):
             item["acked_at"] = now
@@ -510,7 +514,7 @@ def decide(rec, n, verdict, by, where="button", words=None, choice=None, items=N
         how = (f"button {said_in()}" if where == "button" else
                f"picked in a pop-up {said_in()}" if items is not None else f"Edit the words {said_in()}")
         enqueue(rec, "decision", msg_decision(rec, verdict, how, choice, items, edited, member),
-                react_ts=card_ts(rec), member=member, by=by)
+                react_ts=card_ts(rec), member=member, by=by, decision_event=len(rec["events"]) - 1)
     edited_words = f"{member}'s edited words" if member else "his own edited words"
     what = (f"picked {choice}" if choice is not None else
             f'approved items {", ".join(map(str, items))} of {len(card(rec)["items"])}' if items is not None else
@@ -555,7 +559,8 @@ def answer_part(rec, n, j, verdict, by, where="button", words=None, choice=None,
                 **({"by": by} if member else {}))
     if tell:
         kind = "feedback" if verdict == "change" else "decision"
-        enqueue(rec, kind, msg_part(rec, j, a), react_ts=card_ts(rec), member=member, by=by)
+        enqueue(rec, kind, msg_part(rec, j, a), react_ts=card_ts(rec), member=member, by=by,
+                decision_event=len(rec["events"]) - 1)
     if review:
         what = {"approved": "approved", "declined": "declined", "chose": f'chose "{choice}" for',
                 "change": "asked for a change to"}[verdict]
@@ -578,7 +583,8 @@ def approve_all(rec, n, by):
     for j, _ in rows:
         answer_part(rec, n, j, "approved", by, where="Approve all", tell=False, review=False)
     member = cards.teammate(rec, {"by": by, "version": n})
-    enqueue(rec, "decision", msg_all(rec, [j for j, _ in rows], member), react_ts=card_ts(rec), member=member, by=by)
+    enqueue(rec, "decision", msg_all(rec, [j for j, _ in rows], member), react_ts=card_ts(rec), member=member, by=by,
+            decision_event=len(rec["events"]) - 1)
     news = f'{member or who(rec)} approved parts {", ".join(str(j) for j, _ in rows)} (Approve all in Slack).'
     tell_reviewer(rec, news)
     if member:
@@ -1460,7 +1466,9 @@ def take_replies(rec, replies, react_ts=None, by=None, pictures=()):
     end_sleep(rec)
     via = "dashboard" if VIA.get() == "dashboard" else "slack"
     for ts, t in replies:
-        store.event(rec, kind, text=t, ts=ts, via=via, **({"by": by, "version": n} if member else {}))
+        store.event(rec, kind, text=t, ts=ts, via=via, version=n,
+                    **({"actor": by} if by else {}), **({"by": by} if member else {}),
+                    **({"pictures": list(pictures)} if pictures else {}))
     if kind != "comment":
         if rec["status"] == "expired":
             rec["decision"] = None
@@ -1476,7 +1484,8 @@ def take_replies(rec, replies, react_ts=None, by=None, pictures=()):
     if pictures:
         cmds = ", ".join(f"open with `pd picture {p.rsplit('/', 1)[-1]}`" for p in pictures)
         message += f" With it, {len(pictures)} picture{'s' if len(pictures) > 1 else ''} of his: {cmds}"
-    enqueue(rec, kind, message, react_ts=last_ts, member=member, by=by)
+    enqueue(rec, kind, message, react_ts=last_ts, member=member, by=by,
+            decision_event=len(rec["events"]) - 1)
     said = " / ".join(f'"{one_line(x)}"' for x in texts)
     tell_reviewer(rec, f"{name} replied in the thread: {said}.")
     tell_deputy(rec, f"{name} replied in the thread" + (" after the decision" if member and kind == "comment"
@@ -1668,6 +1677,21 @@ def just_typed(item):
     return bool(at) and store.now() - datetime.fromisoformat(at) < timedelta(seconds=TYPED_SECONDS + 30)
 
 
+def requeue_return(item):
+    for key in ("return_owner_revision", "return_receipt", "sent_at", "typed_at", "inbox_only", "stray",
+                "noted_failure", "waiting_for_agent"):
+        item.pop(key, None)
+    item.update(attempts=0, next_try=store.iso())
+
+
+def return_receipt(reach):
+    return {key: reach.get(key) for key in ("machine", "runtime", "session_id")}
+
+
+def suppressed_for_asker(rec, item):
+    return not item.get("to") and item["kind"] in SKIP_ON_DONE and rec.get("status") in ("done", "withdrawn")
+
+
 def next_item(rec, to=None):
     """A request's first message for its asker (to="reviewer": for its reviewer; to="deputy": for the deputy) not
     yet delivered or left in the inbox. Its later ones wait for it, so they arrive in order. One just typed in doesn't
@@ -1675,13 +1699,15 @@ def next_item(rec, to=None):
     reads both at once, rather than acting on a yes for a few seconds before the "wait, don't send" behind it. The
     asker's, the reviewer's and the deputy's messages never wait on each other."""
     return next((i for i in rec.get("outbox", []) if i.get("to") == to and not i.get("delivered_at")
-                 and not i.get("inbox_only") and not just_typed(i)), None)
+                 and not i.get("inbox_only") and not i.get("job_decision_obsolete_at")
+                 and "return_owner_revision" not in i and not just_typed(i)
+                 and not suppressed_for_asker(rec, i)), None)
 
 
 PACE_SECONDS = 120   # the longest a decision waits for its agent to acknowledge the answer before it
 
 
-def held(records):
+def held(records, decision_routes=None):
     """Decisions waiting for their agent to catch up, as {(request id, ref)}. Approvals pressed in a row would
     otherwise land in the agent within seconds of each other, before it has reacted to the first. So an agent (the
     session that asked) gets one decision at a time, oldest first, once it has acknowledged what it was sent last,
@@ -1689,20 +1715,28 @@ def held(records):
     should reach the agent at once, even mid-task."""
     cutoff = store.now() - timedelta(seconds=PACE_SECONDS)
     busy, waiting = set(), {}
+    decision_routes = decision_routes or {}
     for rec in records:
         sid = (rec.get("reach") or {}).get("session_id")
-        if not sid or not rec.get("thread_ts"):
+        if not rec.get("thread_ts"):
             continue
         for i in rec.get("outbox", []):
             at = i.get("sent_at") or i.get("delivered_at")
-            if i.get("needs_ack") and not i.get("acked_at") and at and datetime.fromisoformat(at) >= cutoff:
-                busy.add(sid)
+            session = (i.get("job_decision_target") or {}).get("provider_session") or sid
+            if session and i.get("needs_ack") and not i.get("acked_at") and at and datetime.fromisoformat(at) >= cutoff:
+                busy.add(session)
         item = next_item(rec)
         if item and item["kind"] == "decision" and due(item) and not item.get("sent_at"):
+            target = decision_routes.get(f"{rec['id']}:{item['ref']}")
+            session = sid
+            if target is not None:
+                session = target.get("provider_session") if target.get("machine") else None
+            if not session:
+                continue
             behind = rec["outbox"][rec["outbox"].index(item) + 1:]
             if any(i["kind"] != "decision" and not i.get("to") and not i.get("delivered_at") for i in behind):
                 continue   # he's replying on this card ("wait, don't send"): the reply can't wait, so the yes before it goes now
-            waiting.setdefault(sid, []).append((item["created"], rec["id"], item["ref"]))
+            waiting.setdefault(session, []).append((item["created"], rec["id"], item["ref"]))
     out = set()
     for sid, items in waiting.items():
         items.sort()
@@ -1747,7 +1781,7 @@ def overdue(records, now):
         paced = bool(head) and (rec["id"], head["ref"]) in hold
         for item in rec.get("outbox", []):
             if (item.get("to") or item.get("delivered_at") or item.get("seen_by_agent") or item.get("acked_at")
-                    or item.get("waiting_for_agent") or item.get("alarmed_at")
+                    or item.get("waiting_for_agent") or item.get("alarmed_at") or item.get("job_decision_obsolete_at")
                     or (rec["id"], item["ref"]) in hold
                     or (paced and not item.get("inbox_only"))
                     or now - store.parse(item["created"]) < timedelta(seconds=ALARM_SECONDS)):
@@ -1767,7 +1801,26 @@ def overdue(records, now):
     return out
 
 
-def to_deliver(records, machine, reviewer=None, deputy=None):
+def needs_job_route(rec, item):
+    return ((item["kind"] == "decision" or item["kind"] in REPLIES)
+            and not item.get("to") and store._decision_target(rec) is not None)
+
+
+def decision_candidates(records):
+    """Look up decision notices and replies the hub might schedule on this pass."""
+    candidates = []
+    for rec in records:
+        head = next_item(rec)
+        for item in rec.get("outbox", []):
+            if suppressed_for_asker(rec, item):
+                continue
+            if (needs_job_route(rec, item) and not item.get("delivered_at")
+                    and not item.get("job_decision_obsolete_at") and (item.get("stray") or item is head and due(item))):
+                candidates.append({"card": rec["id"], "ref": item["ref"]})
+    return candidates
+
+
+def to_deliver(records, machine, reviewer=None, deputy=None, decision_routes=None):
     """What one machine delivers now: [request id, ref] of each request's next message that is due, for sessions
     on that machine, except decisions held for their agent to catch up, and its next message for the reviewer (and
     for the deputy) when that session is on that machine; and [request id, ref, reach] of strays, messages the machine
@@ -1776,22 +1829,43 @@ def to_deliver(records, machine, reviewer=None, deputy=None):
     due_now, strays = [], []
     cutoff = store.now() - timedelta(days=STRAY_DAYS)
     one_machine = not config.settings().get("hub")   # every card is this machine's, whatever name it gave then
-    hold = held(records)
+    decision_routes = decision_routes or {}
+    hold = held(records, decision_routes)
     for rec in records:
         if not rec.get("thread_ts") and not rec.get("outbox"):
             continue
         item = next_item(rec)
-        if item and item["kind"] in SKIP_ON_DONE and rec.get("status") in ("done", "withdrawn"):
-            item = None
         has_route = not rec.get("transferred_from") or (rec.get("reach") or {}).get("session_id")
-        if has_route and item and due(item) and (rec["id"], item["ref"]) not in hold and (one_machine or machine_of(rec) == machine):
-            due_now.append([rec["id"], item["ref"]])
+        if item and due(item) and (rec["id"], item["ref"]) not in hold:
+            route = decision_routes.get(f"{rec['id']}:{item['ref']}")
+            target = item.get("job_decision_target") or route
+            if route and route.get("obsolete"):
+                destination = config.hub()
+            elif target is not None:
+                destination = target.get("machine")
+            else:
+                destination = machine if one_machine else machine_of(rec)
+                if not has_route:
+                    destination = None
+            if destination == machine:
+                due_now.append([rec["id"], item["ref"]])
         for to, role in (("reviewer", reviewer), ("deputy", deputy if rec.get("target") is None else None)):
             item = next_item(rec, to)
             if role and item and due(item) and (one_machine or role["reach"].get("machine") == machine):
                 due_now.append([rec["id"], item["ref"]])
         for i in rec.get("outbox", []):
-            if (i.get("stray") and not i.get("to") and not i.get("delivered_at") and not i.get("seen_by_agent")
+            # The listener's in-memory confirmation may have timed out or restarted.
+            # Only the original machine can check the receipt. Never type a second copy.
+            session = i.get("return_receipt")
+            if session and not i.get("delivered_at") and (one_machine or (session["machine"] or config.hub()) == machine):
+                if i.get("typed_at") or store.now() - store.parse(i["sent_at"]) >= timedelta(seconds=TYPED_SECONDS):
+                    due_now.append([rec["id"], i["ref"]])
+                continue
+            if (f"{rec['id']}:{i['ref']}" not in decision_routes and i.get("stray")
+                    and not i.get("job_decision_target") and not i.get("job_decision_obsolete_at")
+                    and "return_owner_revision" not in i
+                    and not i.get("to") and not i.get("delivered_at") and not i.get("seen_by_agent")
+                    and not suppressed_for_asker(rec, i)
                     and datetime.fromisoformat(i["created"]) >= cutoff):
                 strays.append([rec["id"], i["ref"], rec.get("reach") or {}])
     return due_now, strays
@@ -1801,7 +1875,8 @@ def claim(rec, ref, machine):
     """This machine has the stray's session, so the card's answers go to it from now on. False if another
     machine took it first."""
     item = next((i for i in rec.get("outbox", []) if i["ref"] == ref), None)
-    if not item or not item.get("stray") or item.get("delivered_at") or item.get("seen_by_agent"):
+    if (not item or not item.get("stray") or item.get("delivered_at") or item.get("seen_by_agent")
+            or "return_owner_revision" in item):
         return False
     item.update(stray=False, inbox_only=False, next_try=store.iso())
     rec["reach"] = dict(rec.get("reach") or {}, machine=machine)
