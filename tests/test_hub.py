@@ -253,7 +253,7 @@ def test_a_card_from_a_shell_with_no_session_is_refused(hubbox, monkeypatch, tmp
     monkeypatch.delenv("CODEX_THREAD_ID", raising=False)
     monkeypatch.delenv("ANTIGRAVITY_CONVERSATION_ID", raising=False)
     card = tmp_path / "card.json"
-    card.write_text(json.dumps(SAMPLES["money"]))
+    card.write_text(json.dumps(dict(SAMPLES["money"], about="ST-980")))
     with pytest.raises(SystemExit):
         cli.main(["submit", str(card)])
     assert "own session" in capsys.readouterr().err and store.all_records() == []
