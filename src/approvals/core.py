@@ -1786,9 +1786,7 @@ def overdue(records, now):
 
 
 def needs_job_route(rec, item):
-    # A native job card decides one record. Upkeep and standalone approvals have no job binding.
-    about = card(rec).get("about") or ""
-    return item["kind"] == "decision" and not item.get("to") and bool(store.RECORD_TARGET.fullmatch(about))
+    return item["kind"] == "decision" and not item.get("to") and store._decision_target(rec) is not None
 
 
 def decision_candidates(records):
