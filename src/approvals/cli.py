@@ -1230,12 +1230,17 @@ def _assign(rec, dest, reason):
     rec["agent"] = after
     rec["reach"] = dict(dest, agent=after, earlier_ids=[])
     rec["transferred_from"] = before
-    rec["owner_revision"] = rec.get("owner_revision", 0) + 1
+    previous_revision = rec.get("owner_revision", 0)
+    rec["owner_revision"] = previous_revision + 1
     for item in rec.get("outbox", []):
         if not item.get("to") and not (item.get("delivered_at") or item.get("seen_by_agent")):
-            for k in ("sent_at", "typed_at", "inbox_only", "stray", "noted_failure", "waiting_for_agent"):
-                item.pop(k, None)
-            item.update(attempts=0, next_try=store.iso())
+            if item.get("job_decision_target"):
+                continue
+            if item.get("sent_at") or item.get("typed_at"):
+                # The old session may have received it while the card changed hands.
+                item.setdefault("return_owner_revision", previous_revision)
+            else:
+                core.requeue_return(item)
     line = f"Transferred from {before} to {after}" + (f": {reason}" if reason else "")
     detail = {"from_agent": before, "from_seat": from_seat, "to_agent": after, "reason": reason}
     rec.setdefault("timeline", []).append(dict(detail, kind="transfer", text=line, at=store.iso()))
@@ -1249,14 +1254,23 @@ def _post_transfer(rec, line):
         slackapi.note(rec["thread_ts"], cards.esc(line), **config.channel_args(rec))
 
 
+def _transferable(rec):
+    return rec["status"] in store.IN_PROGRESS or (
+        rec["status"] == "expired"
+        and any(item["kind"] == "expired" and not item.get("to")
+                and not (item.get("delivered_at") or item.get("seen_by_agent") or item.get("acked_at"))
+                for item in rec.get("outbox", []))
+    )
+
+
 def cmd_transfer(a):
     me = reach.capture()
     rec = store.load(a.id)
-    dest = _destination(a.to_agent, me, rec) if rec["status"] in store.IN_PROGRESS else None
+    dest = _destination(a.to_agent, me, rec) if _transferable(rec) else None
 
     def transfer(r):
-        if r["status"] not in store.IN_PROGRESS:
-            raise store.Refused(f"{a.id} is {r['status']}. Only an open card can change owners.")
+        if not _transferable(r):
+            raise store.Refused(f"{a.id} is {r['status']}. A transfer needs an open card or an unread expiry notice.")
         if dest is None:
             raise store.Refused(f"{a.id} changed while finding its new owner. Try the transfer again.")
         mine = bool(me.get("session_id") and pods.name(me.get("seat")) == a.to_agent)
@@ -1784,7 +1798,7 @@ def cmd_inbox(a):
     roles = {to: bool(role and me.get("session_id")) and _holds(role, me, put)
              for to, role, put in (("reviewer", store.reviewer(), store.set_reviewer), ("deputy", store.deputy(), store.set_deputy))}
 
-    def take(rec, own, theirs):
+    def take(rec, own, theirs, ordinary_decisions):
         """The answers taken; printed once the record is saved, since a change can be made more than once. The
         reviewer's messages go only to the reviewer, the deputy's only to the deputy, and an asker's only to its
         asker's side (theirs)."""
@@ -1794,7 +1808,12 @@ def cmd_inbox(a):
             if own:
                 reach.refresh(rec, me)
         for item in rec.get("outbox", []):
-            if item.get("delivered_at") or item.get("seen_by_agent"):
+            if item.get("delivered_at") or item.get("seen_by_agent") or item.get("job_decision_obsolete_at"):
+                continue
+            if "return_owner_revision" in item:
+                continue
+            if item.get("job_decision_target") or (
+                    core.needs_job_route(rec, item) and item["ref"] not in ordinary_decisions):
                 continue
             if item.get("to") and not roles[item["to"]]:
                 continue
@@ -1818,7 +1837,12 @@ def cmd_inbox(a):
         if rec.get("transferred_from") and not a.all:
             own = theirs = _owns_card(rec, me)
         if theirs or any(roles.values()):
-            taken = store.update(rec["id"], lambda x, own=own, theirs=theirs: take(x, own or a.all, theirs))
+            candidates = [{"card": rec["id"], "ref": item["ref"]} for item in rec.get("outbox", [])
+                          if theirs and core.needs_job_route(rec, item)
+                          and not item.get("delivered_at") and not item.get("seen_by_agent")]
+            routes = store.decision_routes(candidates)
+            ordinary = {item["ref"] for item in candidates if f"{rec['id']}:{item['ref']}" not in routes}
+            taken = store.update(rec["id"], lambda x: take(x, own or a.all, theirs, ordinary))
             for text, react_ts in taken:
                 print(text)
                 shown += 1

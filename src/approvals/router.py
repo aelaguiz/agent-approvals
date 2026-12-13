@@ -268,6 +268,54 @@ def already_delivered(reach, ref, needle=None):
     return False
 
 
+def job_decision_seen(target, ref):
+    sid = target["provider_session"]
+    runtime = resolve_runtime(None, sid)
+    return bool(runtime and transcripts.typed(transcripts.transcript(runtime, sid), ref))
+
+
+def job_decision_sender(target):
+    """Find the exact registered pane and runtime, without any seat or session fallback."""
+    pane = target["pane"]
+    sid = target["provider_session"]
+
+    def matches(h):
+        try:
+            agent = h.call("agent", "get", pane, timeout=3)["result"]["agent"]
+        except (HerdrError, KeyError):
+            return False
+        if (agent.get("name"), agent.get("pane_id"), agent.get("terminal_id")) != (
+                target["seat"], pane, target["terminal"]):
+            return False
+        runtime = agent.get("agent")
+        if runtime == "antigravity":
+            runtime = "agy"
+        if agent.get("launch_pending") or runtime not in RUNTIMES:
+            return False
+        provider = (agent.get("agent_session") or {}).get("value") or session_in_pane(h, pane, runtime)
+        return provider == sid
+
+    for session in herdr_sessions():
+        h = Herdr(session)
+        if matches(h):
+            def send(text, authorized):
+                if not matches(h) or not authorized():
+                    return False
+                receipt = h.call("agent", "prompt", pane, text, timeout=5).get("result", {})
+                if receipt.get("type") != "agent_prompted":
+                    raise HerdrError("Job approval prompt did not return a receipt")
+                agent = receipt.get("agent", {})
+                if (agent.get("name"), agent.get("pane_id"), agent.get("terminal_id")) != (
+                        target["seat"], pane, target["terminal"]):
+                    raise HerdrError("Job approval prompt returned a different terminal")
+                provider = (agent.get("agent_session") or {}).get("value")
+                if provider and provider != sid:
+                    raise HerdrError("Job approval prompt returned a different runtime session")
+                return True
+            return send
+    return None
+
+
 def live_askers(reach, request_id, run=subprocess.run):
     """Every running session that is the asker under some id (itself, a moved copy, or a session that
     continues it), as (session id, Herdr session, pane); the recorded pane first. Herdr session and pane

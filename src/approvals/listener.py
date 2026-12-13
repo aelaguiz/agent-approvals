@@ -925,11 +925,14 @@ class Listener:
 
     def deliver_due(self):
         """On the hub, every few seconds: what's due for this machine's sessions, and ⏳ kept true on the cards."""
-        recs = [r for r in store.all_records(shared=True) if r.get("thread_ts")]
-        due, strays = core.to_deliver(recs, self.me, store.reviewer(), store.deputy())
+        records = store.all_records(shared=True)
+        routes = store.decision_routes(core.decision_candidates(records))
+        job_cards = {key.split(":", 1)[0] for key in routes}
+        recs = [r for r in records if r.get("thread_ts") or r["id"] in job_cards]
+        due, strays = core.to_deliver(recs, self.me, store.reviewer(), store.deputy(), routes)
         self.queue(due)
         self.take_strays(strays)
-        self.show_waiting(recs, core.held(recs))
+        self.show_waiting(recs, core.held(recs, routes))
 
     def show_waiting(self, recs, hold):
         """⏳ on a card while one of its decisions waits for the agent to catch up; gone once none does."""
@@ -977,7 +980,7 @@ class Listener:
     def warn_unacknowledged(self, rec):
         """Delivery only means the message was typed into the session. Say so when the agent never confirms it."""
         late = [i for i in rec.get("outbox", []) if i.get("needs_ack") and i.get("delivered_at") and not i.get("acked_at")
-                and not i.get("ack_warned")
+                and not i.get("ack_warned") and not i.get("job_decision_target")
                 and store.now() - datetime.fromisoformat(i["delivered_at"]) >= timedelta(minutes=ACK_MINUTES)]
         if not late:
             return
@@ -1057,6 +1060,11 @@ class Listener:
     def deliver_one(self, rid, ref):
         rec = store.load(rid)
         item = next(i for i in rec["outbox"] if i["ref"] == ref)
+        if item["kind"] == "decision" and not item.get("to") and not item.get("delivered_at"):
+            route = self.job_decision_route(rid, ref) if core.needs_job_route(rec, item) else None
+            if route is not None or item.get("job_decision_target") or item.get("job_decision_obsolete_at"):
+                self.deliver_job_decision(rec, item, route or {})
+                return
         if not item.get("delivered_at") and (item.get("acked_at") or item.get("seen_by_agent")):
             # The agent answered it or read it from its inbox, so it reached the agent even if the transcript check
             # missed it. Left undelivered, the hub kept offering it, this skipped it, and the asker's next answer
@@ -1105,6 +1113,66 @@ class Listener:
             if nxt and nxt["kind"] != "decision" and core.due(nxt):
                 self.queue([[rid, nxt["ref"]]])
 
+    @staticmethod
+    def job_decision_route(rid, ref):
+        return store.decision_routes([{"card": rid, "ref": ref}]).get(f"{rid}:{ref}")
+
+    def deliver_job_decision(self, rec, item, route):
+        rid, ref = rec["id"], item["ref"]
+        if item.get("job_decision_obsolete_at") or rec.get("status") in ("done", "withdrawn"):
+            return
+        if route.get("obsolete"):
+            def retire(doc):
+                current = next(i for i in doc["outbox"] if i["ref"] == ref)
+                if not current.get("delivered_at"):
+                    current.setdefault("job_decision_obsolete_at", store.iso())
+            store.update(rid, retire)
+            return
+        pinned = item.get("job_decision_target")
+        target = pinned or route
+        if target.get("machine") != self.me:
+            return
+        if pinned:
+            if router.job_decision_seen(target, ref):
+                self.record(rid, ref, router.Result("delivered", "seen in the routed session's transcript"))
+            return
+        # A possible earlier write stays with its original route. Only an
+        # untouched outbox row can be claimed for a different recipient.
+        if item.get("sent_at") or item.get("seen_by_agent"):
+            return
+        sender = router.job_decision_sender(target)
+        if not sender:
+            return
+
+        def claim(doc):
+            current = core.next_item(doc)
+            if (not current or current["ref"] != ref or current.get("sent_at") or current.get("job_decision_target")
+                    or current.get("seen_by_agent") or doc.get("status") in ("done", "withdrawn")):
+                return False
+            current.update(job_decision_target=target, sent_at=store.iso())
+            return True
+
+        if not store.update(rid, claim):
+            return
+
+        def release(doc):
+            current = next(i for i in doc["outbox"] if i["ref"] == ref)
+            if current.get("job_decision_target") == target:
+                current.pop("job_decision_target")
+                current.pop("sent_at")
+
+        text = (f"[Approvals] {rid} v{target['version']}: {target['signer']} {target['verdict']} this version. "
+                f"You lead {target['work']}. Read the signed decision and its scope on the original card. (ref {ref})")
+        try:
+            sent = sender(text, lambda: self.job_decision_route(rid, ref) == target)
+        except store.StoreError:
+            store.update(rid, release)
+            raise
+        if not sent:
+            store.update(rid, release)
+            return
+        self.record(rid, ref, router.Result("delivered", "prompt written to the recorded job lead's session"))
+
     def follow(self, rec, ref):
         """The session that asked isn't running. If the same agent has been seen in a newer session (it was started
         again, or its pod moved to another machine), every open card of the old session goes to that one, and this
@@ -1121,7 +1189,7 @@ class Listener:
                 return False
             for i in r.get("outbox", []):
                 if i["ref"] == ref:
-                    i.pop("sent_at", None)   # nothing was typed
+                    core.requeue_return(i)   # nothing was typed
             return True
         moved = [r["id"] for r in records if (r["id"] == rec["id"] or r["status"] in store.OPEN)
                  and (r.get("reach") or {}).get("session_id") == old and store.update(r["id"], move)]
@@ -1145,8 +1213,7 @@ class Listener:
 
     def record(self, rid, ref, res, owner=None):
         """Save what happened to one message, then 📨 it if it landed, or post the note a failure calls for."""
-        saved, note = store.update(rid, lambda r: (False, None) if owner is not None and r.get("owner_revision", 0) != owner
-                                   else (True, self._after(r, ref, res)))
+        saved, note = store.update(rid, lambda r: self._return_result(r, ref, res, owner))
         if not saved:
             return
         rec = store.load(rid)
@@ -1166,8 +1233,39 @@ class Listener:
     def _sending(r, ref, owner):
         if owner is not None and r.get("owner_revision", 0) != owner:
             return False
-        next(i for i in r["outbox"] if i["ref"] == ref)["sent_at"] = store.iso()
+        item = next(i for i in r["outbox"] if i["ref"] == ref)
+        if ("return_owner_revision" in item
+                or item.get("delivered_at") or item.get("seen_by_agent") or item.get("acked_at")):
+            return False
+        item["sent_at"] = store.iso()
+        if owner is not None and r.get("transferred_from"):
+            item["return_owner_revision"] = owner
         return True
+
+    def _return_result(self, r, ref, res, owner):
+        item = next(i for i in r["outbox"] if i["ref"] == ref)
+        if item.get("return_owner_revision") == owner and "return_owner_revision" in item:
+            previous = r.get("owner_revision", 0) != owner
+            if res.status == "sent":
+                item["typed_at"] = store.iso()
+                if previous:
+                    return False, None
+            elif res.status == "delivered":
+                del item["return_owner_revision"]
+                if previous:
+                    res = router.Result("delivered", res.reason)
+            elif res.status in ("waiting", "inbox") or not item.get("typed_at"):
+                if previous:
+                    core.requeue_return(item)
+                    return False, None
+                del item["return_owner_revision"]
+                item.pop("sent_at", None)
+            else:
+                # A transcript check that timed out cannot prove the prompt was never typed.
+                return False, None
+        elif owner is not None and r.get("owner_revision", 0) != owner:
+            return False, None
+        return True, self._after(r, ref, res)
 
     @staticmethod
     def _after(r, ref, res):

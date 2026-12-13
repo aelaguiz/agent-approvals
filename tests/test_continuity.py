@@ -261,6 +261,78 @@ def test_transfer_clears_the_old_route_when_the_new_seats_session_is_unknown(sla
     assert store.load(RID)["status"] == "withdrawn"
 
 
+def test_transfer_carries_only_unread_expiry_and_keeps_original_thread(slack, tmp_path, capsys):
+    submit(tmp_path, about="F-72")
+    store.update(RID, core.expire)
+    store.update(RID, lambda rec: rec["outbox"][-1].update(delivered_at=store.iso()))
+    revise(tmp_path)
+    store.update(RID, core.expire)
+
+    def waiting(rec):
+        rec["outbox"][-1].update(inbox_only=True, waiting_for_agent=True,
+                                  next_try=store.iso(store.now() + timedelta(days=3650)))
+    store.update(RID, waiting)
+    before = store.load(RID)
+    slack[0].update(where("editor"))
+    cli.main(["transfer", RID, "--to-agent", "research-editor"])
+    rec = store.load(RID)
+    assert rec["status"] == "expired"
+    assert all(rec[key] == before[key] for key in ("decision", "thread_ts", "versions"))
+    assert core.to_deliver([rec], "testbox")[0] == [[RID, before["outbox"][-1]["ref"]]]
+    assert rec["outbox"][-2] == before["outbox"][-2]
+    assert rec["events"][:-1] == before["events"]
+
+    store.update(RID, lambda r: core.take_replies(r, [("12.1", "Please answer on this thread.")]))
+    slack[0].update(where("writer", agent="Research pod · Writer"))
+    capsys.readouterr()
+    cli.main(["inbox"])
+    assert "No approval answers waiting" in capsys.readouterr().out
+
+    slack[0].update(where("editor"))
+    cli.main(["inbox"])
+    output = capsys.readouterr().out
+    assert output.count("No answer by the deadline") == 1
+    assert output.count("Please answer on this thread.") == 1
+    cli.main(["inbox"])
+    assert "No approval answers waiting" in capsys.readouterr().out
+    returned = store.load(RID)
+    assert returned["thread_ts"] == before["thread_ts"]
+    assert returned["outbox"][-2]["claimed_by"] == returned["outbox"][-1]["claimed_by"] == "sid-editor"
+
+
+@pytest.mark.parametrize("outcome", ["delivered", "waiting"])
+def test_in_flight_transfer_preserves_original_claim_until_definite_receipt(slack, tmp_path, capsys, outcome):
+    submit(tmp_path, about="F-72")
+    store.update(RID, lambda r: core.take_replies(r, [("12.1", "Please check this before sending.")]))
+    before = store.load(RID)
+    ref = before["outbox"][-1]["ref"]
+    worker = listener.Listener.__new__(listener.Listener)
+    assert store.update(RID, lambda r: worker._sending(r, ref, 0))
+    slack[0].update(where("editor"))
+    cli.main(["transfer", RID, "--to-agent", "research-editor"])
+    assert core.to_deliver([store.load(RID)], "testbox")[0] == []
+    capsys.readouterr()
+    cli.main(["inbox"])
+    assert "No approval answers waiting" in capsys.readouterr().out
+
+    worker.record(RID, ref, router.Result(outcome, reach=where("writer")), 0)
+    rec = store.load(RID)
+    assert rec["reach"]["session_id"] == "sid-editor"
+    assert rec["thread_ts"] == before["thread_ts"]
+    if outcome == "waiting":
+        assert core.to_deliver([rec], "testbox")[0] == [[RID, ref]]
+        assert store.update(RID, lambda r: worker._sending(r, ref, 1))
+        cli.main(["inbox"])
+        assert "No approval answers waiting" in capsys.readouterr().out
+        worker.record(RID, ref, router.Result("sent"), 1)
+        worker.record(RID, ref, router.Result("retry", "sent, but not seen in the transcript yet"), 1)
+        assert core.to_deliver([store.load(RID)], "testbox")[0] == []
+        worker.record(RID, ref, router.Result("delivered"), 1)
+    assert store.load(RID)["outbox"][-1]["delivered_at"]
+    cli.main(["inbox"])
+    assert "No approval answers waiting" in capsys.readouterr().out
+
+
 @pytest.mark.parametrize("state,kind", SETTLED)
 def test_reopen_archives_the_settled_version_and_requires_a_new_one(slack, tmp_path, monkeypatch, state, kind):
     submit(tmp_path, about="F-72")

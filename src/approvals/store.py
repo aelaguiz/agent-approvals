@@ -10,6 +10,7 @@ import fcntl
 import hashlib
 import http.client
 import json
+import logging
 import marshal
 import os
 import http.client
@@ -88,6 +89,8 @@ ACTOR = contextvars.ContextVar("actor", default=None)
 # marks that answer carried out in the same write, and only once.
 ANSWER = contextvars.ContextVar("answer", default=None)
 
+
+log = logging.getLogger(__name__)
 
 class StoreError(RuntimeError):
     """The hub that holds the records didn't answer, or refused."""
@@ -170,6 +173,24 @@ def update(rid, fn, media=None):
 def all_records(shared=False):
     h = hub_client()
     return h.records() if h else local_all(shared)
+
+
+def decision_routes(items):
+    """Unknown routes hold these direct decisions while other deliveries keep moving."""
+    if not items:
+        return {}
+    source = hub_client() or record()
+    if not source:
+        return {}
+    routes = {}
+    for i in range(0, len(items), 200):
+        batch = items[i:i + 200]
+        try:
+            routes.update(source.decision_routes(batch))
+        except (StoreError, ValueError) as error:
+            log.warning("Approval decision routing unavailable: %s", error)
+            routes.update({f"{item['card']}:{item['ref']}": {} for item in batch})
+    return routes
 
 
 def open_records(session_id=None):
@@ -396,7 +417,8 @@ def inbox_count(session_id):
 
 
 def waiting(rec):
-    return any(not i.get("delivered_at") and not i.get("seen_by_agent") for i in rec.get("outbox", []))
+    return any(not i.get("delivered_at") and not i.get("seen_by_agent") and not i.get("job_decision_obsolete_at")
+               for i in rec.get("outbox", []))
 
 
 def event(rec, kind, **data):
@@ -766,7 +788,7 @@ class Record:
     def call(self, method, path, body=None, *, timeout=30):
         """(HTTP status, JSON body). A missing card (404) and a changed one (409) are answers; a write the record's
         rules refuse (422) raises Refused with its words; anything else that isn't 200 is an error."""
-        if method != "GET" and path not in ("/api/cards/read", "/api/cards/prep-runs"):
+        if method != "GET" and path not in ("/api/cards/read", "/api/cards/prep-runs", "/api/cards/decision-routes"):
             self.writes += 1
             self.fresh = None
         data = json.dumps(body, ensure_ascii=False).encode() if body is not None else None
@@ -838,6 +860,12 @@ class Record:
         if code == 404:
             raise FileNotFoundError(f"no request {rid}")
         return self.came_from(body), body["rev"]
+
+    def decision_routes(self, items):
+        status, body = self.call("POST", "/api/cards/decision-routes", {"items": items}, timeout=2)
+        if status != 200 or not isinstance(body.get("routes"), dict):
+            raise StoreError(f"the record did not provide approval decision routes ({status})")
+        return body["routes"]
 
     def put(self, rec, rev=None, media=None):
         """The new revision, or None when the card changed since rev. Without rev, written over what is there."""
