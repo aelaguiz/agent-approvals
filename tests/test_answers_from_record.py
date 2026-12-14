@@ -826,6 +826,8 @@ def test_record_picture_sends_hub_token_header(monkeypatch):
     seen = []
 
     class FakeResp(io.BytesIO):
+        headers = {"Content-Type": "image/png"}
+
         def __enter__(self):
             return self
         def __exit__(self, *a):
@@ -840,7 +842,7 @@ def test_record_picture_sends_hub_token_header(monkeypatch):
     assert rec.picture("abc.png") == b"png-bytes"
     assert len(seen) == 1
     url, headers, _ = seen[0]
-    assert url == "http://record.internal/pictures/abc.png"
+    assert url == "http://record.internal/api/cards/files/abc.png"
     assert headers.get("X-hub-token") == "secret-hub-tok"
 
 
@@ -928,7 +930,7 @@ def test_alarm_with_record_url_and_no_via_stays_on_local_subprocess_wake(monkeyp
     core.enqueue(rec, "feedback", "answer")
     rec["outbox"][0].update(created=store.iso(now - timedelta(seconds=75)), last_error="Herdr down")
     stored = {rec["id"]: rec}
-    monkeypatch.setattr(store, "all_records", lambda: [stored[rec["id"]]])
+    monkeypatch.setattr(store, "all_records", lambda *, shared=False: [stored[rec["id"]]])
     monkeypatch.setattr(store, "update", lambda rid, fn: fn(stored[rid]))
 
     slack_posts, sub_wakes = [], []
@@ -968,7 +970,7 @@ def test_alarm_via_record_posts_to_record_and_raises_on_http_error(monkeypatch, 
         core.enqueue(rec, "feedback", "answer")
         rec["outbox"][0].update(created=store.iso(now - timedelta(seconds=90)), last_error="Pane closed")
         stored = {rid: rec}
-        monkeypatch.setattr(store, "all_records", lambda: [stored[rid]])
+        monkeypatch.setattr(store, "all_records", lambda *, shared=False: [stored[rid]])
         monkeypatch.setattr(store, "update", lambda r_id, fn: fn(stored[r_id]))
         return rec
 
