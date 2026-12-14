@@ -144,6 +144,30 @@ def test_process_origin_stays_on_ordinary_delivery_when_the_record_omits_process
     assert core.to_deliver([rec], "old", decision_routes={f"{rec['id']}:{ref}": {}}) == ([], [])
 
 
+@pytest.mark.parametrize("status, kind", [("approved", "decision"), ("pending", "feedback"), ("done", "comment")])
+def test_legacy_session_checks_ownership_without_an_approval_subject(status, kind):
+    card = dict(SAMPLES["reply"])
+    card.pop("about", None)
+    rec = make_rec(card, status=status, reach={"machine": "old", "session_id": "old-session"})
+    if kind == "decision":
+        ref = core.enqueue(rec, kind, "Existing approval")
+    else:
+        assert core.take_replies(rec, [("1.2", "What happens next?")], by="UAPPROVER") == kind
+        ref = rec["outbox"][0]["ref"]
+
+    assert core.decision_candidates([rec]) == [{"card": rec["id"], "ref": ref}]
+    assert core.to_deliver([rec], "old", decision_routes={}) == ([[rec["id"], ref]], [])
+    key = f"{rec['id']}:{ref}"
+    assert core.to_deliver([rec], "old", decision_routes={key: {}}) == ([], [])
+    assert core.to_deliver([rec], "old", decision_routes={
+        key: {"continuing": True, "state": "ready", "member": "M-7"},
+    }) == ([], [])
+
+    rec["reach"]["record_only"] = True
+    assert core.decision_candidates([rec]) == []
+    assert core.to_deliver([rec], "old", decision_routes={}) == ([], [])
+
+
 @pytest.mark.parametrize("job_first", [False, True])
 def test_job_and_process_receive_the_same_original_reply_independently(monkeypatch, job_first):
     rec = make_rec(dict(SAMPLES["reply"], about="ST-8"), status="approved",
