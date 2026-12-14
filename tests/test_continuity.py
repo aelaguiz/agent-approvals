@@ -644,3 +644,33 @@ def test_backfill_survives_a_record_that_protects_the_proposal_json(slack, tmp_p
     assert saved["versions"][0]["continues"] == "AP-1571"
     assert saved["timeline"][-1]["continues"] == "AP-1571"
     assert "Continues AP-1571" in json.dumps(slack[2][-1][1])
+
+
+def test_transferred_card_follows_its_signed_process_owner(slack, tmp_path, capsys, monkeypatch):
+    submit(tmp_path, about="PL-72")
+    slack[0].update(where("editor-v2"))
+    cli.main(["transfer", RID, "--to-agent", "research-editor-v2"])
+    original = store.load(RID)
+    home = tmp_path / "jobs" / "example" / "homes" / "process-owners" / "M-42"
+    home.mkdir(parents=True)
+    monkeypatch.chdir(home)
+    monkeypatch.setenv("PD_PROCESS", "PV-1")
+    monkeypatch.setenv("PD_OWNER_MEMBER", "M-42")
+    monkeypatch.setenv("PD_OWNER_SEAT", "research-editor-v2")
+    slack[0].update(cwd=str(home), seat=None, session_id="new-session", agent=None)
+    identity = {"member": "M-42", "actor": "research-editor-v2", "agent": "Editor", "proof": "signed"}
+    monkeypatch.setattr(cli, "_approval_asker", lambda **kw: identity if kw.get("terminal") else {})
+    draft = payload(tmp_path / "revision.json", revision=True, about="PL-72")
+    for key, other in [("actor", "research-writer"), ("member", "M-43")]:
+        with monkeypatch.context() as m:
+            m.setitem(identity, key, other)
+            assert "Run this command from that seat" in refuse(["revise", RID, draft], capsys)
+    cli.main(["revise", RID, draft])
+    current = store.load(RID)
+    assert current["reach"]["seat"] == original["reach"]["seat"]
+    assert current["reach"]["session_id"] == "new-session"
+    assert current["thread_ts"] == original["thread_ts"]
+    assert len(current["versions"]) == 2
+    monkeypatch.setattr(pods, "listed", lambda *_: {("research", "reviewer"): (None, "p1")})
+    cli.main(["transfer", RID, "--to-agent", "research-reviewer"])
+    assert store.load(RID)["agent"] == "research-reviewer"

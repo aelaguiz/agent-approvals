@@ -1131,10 +1131,31 @@ def cmd_recover(a):
     return rec
 
 
+def _card_actor(rec):
+    """A process owner works outside the roster. Pod Base identifies its current terminal."""
+    actor = pods.name(pods.here())
+    if actor or not os.environ.get("PD_PROCESS") or not (rec.get("reach") or {}).get("seat"):
+        return actor
+    asker = _approval_asker(terminal=True)
+    if asker.get("member") == os.environ.get("PD_OWNER_MEMBER"):
+        return asker.get("actor")
+    return None
+
+
+def _bind_process_seat(rec, me):
+    old = rec.get("reach") or {}
+    # Keep the exact seat already on the card, including hyphens in either
+    # part of its name. A signed process owner has no legacy pod directory.
+    if (not me.get("seat") and old.get("seat") and os.environ.get("PD_PROCESS")
+            and store.ACTOR.get() == pods.name(old["seat"])):
+        me.update(seat=old["seat"], agent=store.ACTOR.get())
+
+
 def _owns_card(rec, me):
     old = rec.get("reach") or {}
     if old.get("record_only"):
         return me.get("session_id") == old.get("session_id")
+    _bind_process_seat(rec, me)
     if rec.get("transferred_from"):
         return bool(me.get("session_id") and pods.same(old.get("seat"), me.get("seat"))
                     and (not old.get("session_id") or store.same_family(old["session_id"], me["session_id"])))
@@ -1535,6 +1556,7 @@ def _transferable(rec):
 def cmd_transfer(a):
     me = reach.capture()
     rec = store.load(a.id)
+    _bind_process_seat(rec, me)
     dest = _destination(a.to_agent, me, rec) if _transferable(rec) else None
 
     def transfer(r):
@@ -2594,7 +2616,9 @@ def main(argv=None):
         if a.cmd in {"ask", "revise", "answer", "ack", "done", "withdraw", "transfer", "reopen", "record", "status", "note", "show", "pictures"}:
             rec = store.load(a.id)
             config.card_target(rec)
-        acting = store.ACTOR.set(pods.name(pods.here()))   # who acts, as the record knows them: a member by their tab
+        actor = (_card_actor(rec) if a.cmd in {"revise", "answer", "ack", "done", "withdraw", "transfer", "reopen"}
+                 else pods.name(pods.here()))
+        acting = store.ACTOR.set(actor)
         try:
             a.fn(a)
         finally:
