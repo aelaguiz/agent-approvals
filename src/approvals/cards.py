@@ -1301,11 +1301,50 @@ def card_blocks(rec, n, mode="open"):
     if len(blocks) > limit:
         blocks = _card_blocks(rec, n, mode, compact=True, origin=False)
     if len(blocks) > limit and (card.get("parts") or card.get("meta_audit") or group_button(rec, n)
-                                or (mode in ("open", "handed") and also_on(rec, n))):
+                                or (mode in ("open", "handed") and (also_on(rec, n) or call_on(rec, n)))):
         blocks = [b for b in blocks if b["type"] != "divider"]
     if len(blocks) > limit:
         blocks = _fold_standalone_review_link(blocks, rec)
+    if len(blocks) > limit:
+        blocks = _fold_adjacent_context(blocks, limit)
     return blocks
+
+
+def _fold_adjacent_context(blocks, limit):
+    """Merge trailing single-element context blocks when post-submit notes push a valid card over limit."""
+    out = list(blocks)
+    i = len(out) - 1
+    while len(out) > limit and i > 0:
+        if (out[i].get("type") == "context" and out[i - 1].get("type") == "context"
+                and len(out[i].get("elements") or ()) == 1 and len(out[i - 1].get("elements") or ()) == 1):
+            prev_text = out[i - 1]["elements"][0].get("text", "")
+            cur_text = out[i]["elements"][0].get("text", "")
+            if len(prev_text) + 1 + len(cur_text) <= EDIT_MAX:
+                out[i - 1] = ctx(prev_text + "\n" + cur_text)
+                out.pop(i)
+                i -= 1
+                continue
+        i -= 1
+    # If an actions row (such as pol_train) sits between a trailing deputy/handoff context note and the footer
+    # context block, fold that trailing context note into the footer while preserving all text and buttons.
+    if len(out) > limit and out and out[-1].get("type") == "context" and len(out[-1].get("elements") or ()) == 1:
+        actions_idx = max(
+            (idx for idx, b in enumerate(out)
+             if b.get("type") == "actions"
+             and not str(b.get("block_id") or "").endswith(("|pol_train", "|takeback"))),
+            default=None,
+        )
+        if actions_idx is not None:
+            for idx in range(len(out) - 2, actions_idx, -1):
+                if len(out) <= limit:
+                    break
+                if out[idx].get("type") == "context" and len(out[idx].get("elements") or ()) == 1:
+                    note_text = out[idx]["elements"][0].get("text", "")
+                    foot_text = out[-1]["elements"][0].get("text", "")
+                    if len(foot_text) + 1 + len(note_text) <= EDIT_MAX:
+                        out[-1] = ctx(foot_text + "\n" + note_text)
+                        out.pop(idx)
+    return out
 
 
 def _card_blocks(rec, n, mode, compact=False, origin=True, deputy=True):
@@ -1402,7 +1441,7 @@ def _card_blocks(rec, n, mode, compact=False, origin=True, deputy=True):
                 blocks.append(ctx(f"↩️ {name} hadn't answered by {due}, so it's back with you."))
     if mode == "final" and auto_approved(rec):
         blocks.append(take_back_row(rec, n))
-    elif (call_on(rec, n) or {}).get("call") == "his" and rec.get("status") in ("pending", "approved", "done"):
+    elif deputy and (call_on(rec, n) or {}).get("call") == "his" and rec.get("status") in ("pending", "approved", "done"):
         blocks.append(needs_human_train_row(rec, n))
     blocks.append(_footer(rec, n, mode))
     return blocks

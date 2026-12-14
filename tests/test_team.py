@@ -311,7 +311,8 @@ def test_the_open_dm_reuses_the_card_without_the_source_quote_or_deputy_line(tea
     assert "*Why you:* " + WHY in txt(blocks)
     assert "origin" not in txt(blocks) and "left this for you" not in txt(blocks)
     assert "Your yes covers" in txt(blocks) and "image" in [b["type"] for b in blocks]
-    assert set(values(blocks)) == set(values(cards.card_blocks(rec, 1))) | {f"{RID}|1|notmine"}
+    assert f"{RID}|1|pol_train" not in values(blocks)
+    assert set(values(blocks)) == (set(values(cards.card_blocks(rec, 1))) - {f"{RID}|1|pol_train"}) | {f"{RID}|1|notmine"}
     assert blocks == cards.also_blocks(rec, send)
 
 
@@ -343,6 +344,74 @@ def test_a_card_at_slacks_limit_keeps_its_content_in_both_places(team, slack):
         assert all(f"*Section {i}*" in txt(blocks) for i in range(room))
         assert f"{RID}|1|approve" in values(blocks)
     assert f"{RID}|1|notmine" in txt(cards.also_blocks(rec, send))
+
+
+@pytest.mark.parametrize("team_answers_any", [False, True])
+def test_cli_submitted_50_block_card_stays_within_limit_after_deputy_leave_and_handoff(
+    team, slack, tmp_path, monkeypatch, team_answers_any
+):
+    cfg = config.settings()
+    cfg["team_answers_any"] = team_answers_any
+    config.CONFIG.write_text(json.dumps(cfg))
+    monkeypatch.setattr(cli, "_has_local_prep", lambda seat, keys: True)
+    monkeypatch.setattr(slackapi, "permalink", lambda ts, **kw: f"https://slack.test/p{ts}")
+    c = dict(SAMPLES["money"], about="F-72", facts=[["Total", "$250"]], sections=[])
+    room = cards.BLOCKS_MAX - len(cards.card_blocks(cards._stub(c), 1, "open"))
+    c["sections"] = [{"title": f"Section {i}", "lines": ["Detail"]} for i in range(room)]
+    assert cards.validate(c) == []
+    path = tmp_path / "full.json"
+    path.write_text(json.dumps(c))
+    as_session(monkeypatch, "sid-ask", agent="Research pod · Writer")
+    cli.main(["submit", str(path)])
+    rec = store.load(RID)
+    assert len(cards.card_blocks(rec, 1, "open")) == cards.BLOCKS_MAX
+
+    # 1. Deputy leaves without --also, then approver clicks Hand to Riley and Listener sweeps the DM.
+    as_session(monkeypatch, "sid-dep")
+    call(RID, "--his", "--why", "Needs founder call.")
+    click("hand:riley", user=team["approver"], channel=team["channel"])
+    listener.Listener().sweep()
+
+    # Every emitted Slack post (initial card + teammate DM) and update (#approvals + DM) must stay <= 50 blocks.
+    orig_updates = [b for ts, b, _kw in slack.updates if ts == rec["thread_ts"]]
+    assert len(orig_updates) >= 3
+    for _ts, blocks, _kw in slack.updates:
+        assert len(blocks) <= cards.BLOCKS_MAX
+    for _ts, blocks, _kw in slack.posts:
+        assert len(blocks) <= cards.BLOCKS_MAX
+
+    # Verify the first deputy-leave #approvals update preserved all sections, deputy note, footer, and pol_train.
+    first_update = orig_updates[0]
+    assert all(f"*Section {i}*" in txt(first_update) for i in range(room))
+    assert "Needs founder call." in txt(first_update) and f"{RID} · v1" in txt(first_update)
+    assert f"{RID}|1|approve" in values(first_update) and f"{RID}|1|pol_train" in values(first_update)
+
+    # Verify the final handed #approvals update after sweep preserves handoff timing, footer, controls, and content.
+    final_update = orig_updates[-1]
+    assert "You handed this to Riley" in txt(final_update) and "comes back to you" in txt(final_update)
+    assert f"{RID} · v1" in txt(final_update) and f"{RID}|1|mine" in txt(final_update)
+    if team_answers_any:
+        assert all(f"*Section {i}*" in txt(final_update) for i in range(room))
+        assert "Needs founder call." in txt(final_update)
+        assert f"{RID}|1|approve" in values(final_update) and f"{RID}|1|pol_train" in values(final_update)
+    else:
+        assert f"{RID}|1|mine" in values(final_update) and f"{RID}|1|see" in values(final_update)
+
+    # Verify the emitted teammate DM preserved all sections and usable controls without approver-only pol_train.
+    dm_blocks = slack.posts[-1][1]
+    assert all(f"*Section {i}*" in txt(dm_blocks) for i in range(room))
+    assert f"{RID}|1|approve" in values(dm_blocks) and f"{RID}|1|pol_train" not in values(dm_blocks)
+
+    # 2. Handed-back primary card must also stay <= 50 with all sections, deputy note, handback note, and controls.
+    rec = store.load(RID)
+    rec["also"][-1]["handed_back_at"] = store.iso(NOW + timedelta(minutes=10))
+    rec["also"][-1]["return_note"] = "Needs founder decision."
+    cb_handed_back = cards.card_blocks(rec, 1, "open")
+    assert len(cb_handed_back) <= cards.BLOCKS_MAX
+    assert all(f"*Section {i}*" in txt(cb_handed_back) for i in range(room))
+    assert "Needs founder call." in txt(cb_handed_back) and "handed it back" in txt(cb_handed_back)
+    assert f"{RID} · v1" in txt(cb_handed_back)
+    assert f"{RID}|1|approve" in values(cb_handed_back) and f"{RID}|1|pol_train" in values(cb_handed_back)
 
 
 @pytest.mark.parametrize("state,line", [
