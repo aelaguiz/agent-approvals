@@ -10,6 +10,7 @@ carries each out. An answer given on another machine (the deputy's call, one an 
 and is taken and carried out by that service; who may answer comes from the record (`/who`).
 """
 from datetime import timedelta
+import gzip
 import hmac
 import http.client
 import json
@@ -21,6 +22,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+import zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, quote, unquote, urlencode, urlparse
 
@@ -36,7 +38,36 @@ TIMEOUT = 30
 # read timeouts (100s) without guaranteeing completion.
 CREATE_TIMEOUT = 65
 DEFAULT_PORT = 8790
+STREAM_CHUNK_BYTES = 32768
 _CREATE_LOCK = threading.Lock()
+
+
+def _accepts_gzip(header):
+    """Return True iff the HTTP Accept-Encoding header permits gzip (respecting q=0 and identity)."""
+    if not header:
+        return False
+    gzip_q = None
+    star_q = None
+    for raw_part in header.split(","):
+        part = raw_part.strip()
+        if not part:
+            continue
+        tokens = [t.strip() for t in part.split(";")]
+        coding = tokens[0].lower()
+        q = 1.0
+        for param in tokens[1:]:
+            if param.lower().startswith("q="):
+                try:
+                    q = float(param.split("=", 1)[1].strip())
+                except ValueError:
+                    q = 0.0
+        if coding == "gzip":
+            gzip_q = q
+        elif coding == "*":
+            star_q = q
+    if gzip_q is not None:
+        return gzip_q > 0.0
+    return star_q is not None and star_q > 0.0
 
 
 class _BoundedReader:
@@ -89,6 +120,8 @@ class Client:
         data = json.dumps(body, ensure_ascii=False).encode() if body is not None else None
         headers = {"Authorization": f"Bearer {self.token}", "User-Agent": "agent-approvals/1.0",
                    "Content-Type": "application/json"}
+        if method == "GET" and (path == "/records" or path.startswith("/records?")):
+            headers["Accept-Encoding"] = "gzip"
         proof = store.ASKER_PROOF.get() if method in ("POST", "PUT") and path.startswith("/records") else None
         if proof and not self.supports_approval_asker:
             self.supports_approval_asker = self.call("GET", "/health")[1].get("approval_asker")
@@ -100,7 +133,11 @@ class Client:
                 req.add_unredirected_header(store.ASKER_HEADER, proof)
             try:
                 with urllib.request.urlopen(req, timeout=timeout) as r:
-                    return r.status, json.loads(r.read() or b"{}")
+                    raw = r.read()
+                    resp_headers = getattr(r, "headers", None)
+                    if resp_headers and (resp_headers.get("Content-Encoding") or "").strip().lower() == "gzip":
+                        raw = gzip.decompress(raw)
+                    return r.status, json.loads(raw or b"{}")
             except urllib.error.HTTPError as e:
                 text = e.read().decode(errors="replace")
                 if e.code in (404, 409, *answers):
@@ -111,7 +148,7 @@ class Client:
                     time.sleep(RETRY_DELAYS[attempt])
                     continue
                 raise store.StoreError(f"the approvals hub on {config.hub()} refused {method} {path}: {e.code} {text[:200]}")
-            except (urllib.error.URLError, OSError) as e:
+            except (urllib.error.URLError, http.client.HTTPException, EOFError, zlib.error, OSError) as e:
                 if attempt < len(RETRY_DELAYS) and _retryable_hub_url_error(method, e):
                     time.sleep(RETRY_DELAYS[attempt])
                     continue
@@ -280,13 +317,65 @@ class Handler(BaseHTTPRequestHandler):
         if self.close_connection:
             self.send_header("Connection", "close")
         self.end_headers()
+        self._headers_sent = True
         self.wfile.write(data)
+
+    def _write_chunk(self, data):
+        if not data:
+            return
+        self.wfile.write(f"{len(data):x}\r\n".encode("ascii"))
+        self.wfile.write(data)
+        self.wfile.write(b"\r\n")
+
+    def _send_records(self, recs):
+        """Stream {"records":[...]} incrementally with chunked transfer (and optional gzip) so large
+        record lists never materialize a single multi-tens-of-MB JSON string+bytes buffer in RAM."""
+        use_gzip = _accepts_gzip(self.headers.get("Accept-Encoding"))
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Vary", "Accept-Encoding")
+        if use_gzip:
+            self.send_header("Content-Encoding", "gzip")
+        self.send_header("Transfer-Encoding", "chunked")
+        if self.close_connection:
+            self.send_header("Connection", "close")
+        self.end_headers()
+        self._headers_sent = True
+
+        comp = zlib.compressobj(level=6, method=zlib.DEFLATED, wbits=31) if use_gzip else None
+        buf = bytearray()
+
+        def emit(raw):
+            out = comp.compress(raw) if comp is not None else raw
+            if not out:
+                return
+            buf.extend(out)
+            if len(buf) >= STREAM_CHUNK_BYTES:
+                self._write_chunk(bytes(buf))
+                buf.clear()
+
+        emit(b'{"records":[')
+        for i, rec in enumerate(recs):
+            if i:
+                emit(b",")
+            emit(json.dumps(rec, ensure_ascii=False).encode())
+        emit(b"]}")
+        if comp is not None:
+            tail = comp.flush()
+            if tail:
+                buf.extend(tail)
+        if buf:
+            self._write_chunk(bytes(buf))
+            buf.clear()
+        self.wfile.write(b"0\r\n\r\n")
+        self.wfile.flush()
 
     def _body(self):
         n = int(self.headers.get("Content-Length") or 0)
         return json.loads(self.rfile.read(n)) if n else {}
 
     def _handle(self, method):
+        self._headers_sent = False
         url = urlparse(self.path)
         parts = url.path.strip("/").split("/")
         if method == "GET" and parts == ["healthz"]:
@@ -416,7 +505,7 @@ class Handler(BaseHTTPRequestHandler):
                     if q.get("summary"):
                         recs = [{"id": r["id"], "status": r["status"], "versions": len(r["versions"]),
                                  "agent": r["agent"], "title": r["title"]} for r in recs]
-                    return self._send(200, {"records": recs})
+                    return self._send_records(recs)
                 if method == "POST":
                     body = self._body()
                     rec = body["record"]
@@ -451,6 +540,11 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(422, {"refused": str(refused)})
         except Exception as e:
             log.exception("hub %s %s failed", method, self.path)
+            if self._headers_sent:
+                # Headers/body already started: abort the connection without writing a second HTTP
+                # response or a terminating 0-length chunk so clients fail cleanly with IncompleteRead.
+                self.close_connection = True
+                return
             return self._send(500, {"error": str(e)[:300]})
 
     def do_GET(self):
