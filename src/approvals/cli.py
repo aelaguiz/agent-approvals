@@ -29,15 +29,17 @@ def _die(msg):
     sys.exit(1)
 
 
-def _approval_asker(*, required=False):
+def _approval_asker(*, required=False, terminal=False):
     home = Path(os.environ.get("POD_INTERACT_DIR") or "~/pod-interact").expanduser().resolve()
-    if not (required or os.environ.get("POD_INTERACTIVE_OUTBOUND") == "1" or Path.cwd().resolve().is_relative_to(home)):
+    if not (required or terminal or os.environ.get("POD_INTERACTIVE_OUTBOUND") == "1" or Path.cwd().resolve().is_relative_to(home)):
         return {}
     try:
         run = subprocess.run(["pd", "_approval-asker"], capture_output=True, text=True, timeout=30)
         asker = json.loads(run.stdout) if run.returncode == 0 else None
     except (OSError, ValueError, subprocess.TimeoutExpired):
         asker = None
+    if terminal and isinstance(asker, dict) and all(asker.get(k) for k in ("proof", "member", "agent", "actor")):
+        return asker
     if not isinstance(asker, dict) or not all(asker.get(key) for key in ("proof", "member", "agent", "tool", "session")):
         raise store.Refused("Pod Base could not verify the chat asking for this approval. Sign in from this chat and retry.")
     return asker
@@ -759,8 +761,13 @@ def cmd_submit(a):
 
 def _submit_one(card, a, set_pos, thread=None):
     who = reach.capture(card.get("agent") or a.agent)
-    asker = _approval_asker()
-    if asker:
+    # A managed owner can run outside a roster directory. The environment
+    # selects the signed lookup; only the record identifies the member.
+    managed = not who.get("seat") and any(os.environ.get(k) for k in ("PD_OWNER_MEMBER", "PD_OWNER_SEAT", "AGENT_ID"))
+    asker = _approval_asker(terminal=managed)
+    if asker.get("actor"):
+        who.update(agent=asker["agent"])
+    elif asker:
         who.update(agent=asker["agent"], session_id=asker["session"], runtime=asker["tool"], seat=None)
     if not who["session_id"]:
         # A card with no asker can never have its answer typed back: every reply would wait in an inbox. The way
@@ -786,7 +793,8 @@ def _submit_one(card, a, set_pos, thread=None):
     no_funnel_model = card.pop("no_funnel_model", None) or getattr(a, "no_funnel_model", None)
     unlinked_reason = card.pop("unlinked_reason", None) or getattr(a, "unlinked_reason", None)
     model_audit = card.pop("model_audit", None)
-    version = {"n": 1, "card": card, "posted_at": store.iso(), **({"actor": store.ACTOR.get()} if store.ACTOR.get() else {})}
+    actor = asker.get("actor") or store.ACTOR.get()
+    version = {"n": 1, "card": card, "posted_at": store.iso(), **({"actor": actor} if actor else {})}
     media = _media(card, 1, _prepare_media(card, version))
     explicit_key = (getattr(a, "idempotency_key", None) or "").strip()
     submit_key = explicit_key or hashlib.sha256(json.dumps(
