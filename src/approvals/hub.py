@@ -353,7 +353,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, {"corrections": store.local_corrections(unquote(parts[1]))})
             if method == "GET" and parts == ["due"]:
                 recs, machine = store.local_all(shared=True), q.get("machine", [""])[0]
-                routes = store.decision_routes(core.decision_candidates(recs))
+                if self.server.due_routes is None:
+                    routes = store.decision_routes(core.decision_candidates(recs))
+                else:
+                    routes = self.server.due_routes(recs)
                 due, strays = core.to_deliver(recs, machine, store.local_reviewer(), store.local_deputy(), routes)
                 return self._send(200, {"due": due, "strays": strays})
             if method == "POST" and parts == ["due"]:
@@ -468,7 +471,7 @@ def listen_port():
     return DEFAULT_PORT if port is None else port
 
 
-def serve(port=None, carrier=None):
+def serve(port=None, carrier=None, *, due_routes=None):
     """Serve this workspace's records on every interface, at APPROVALS_HUB_PORT, PORT, hub_url's port, or 8790.
     carrier takes and carries out an answer given on another machine, when the record keeps the answers. Returns the
     server."""
@@ -487,6 +490,7 @@ def serve(port=None, carrier=None):
     srv.daemon_threads = True
     srv.token = config.hub_token()
     srv.carrier = carrier
+    srv.due_routes = due_routes
     config.SERVING = True
     threading.Thread(target=srv.serve_forever, daemon=True, name="hub").start()
     log.info("serving records to the other machines on port %s", srv.server_address[1])

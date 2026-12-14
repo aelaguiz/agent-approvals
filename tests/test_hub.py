@@ -42,6 +42,44 @@ def card_rec(machine=None, **kw):
     return store.create(rec)
 
 
+def test_machine_polls_share_swept_routes_but_delivery_checks_the_exact_ref(hubbox, monkeypatch):
+    worker = listener.Listener()
+    hubbox.due_routes = worker.due_routes
+    worker.queue = worker.take_strays = lambda _: None
+    worker.show_waiting = lambda *_: None
+    records = []
+    lookups = []
+    process = {"continuing": True, "state": "pending-owner"}
+    job = {"machine": "laptop", "work": "W-1"}
+
+    def approved(card):
+        rec = make_rec(dict(SAMPLES["reply"], about="ST-1"), id=card,
+                       reach={"machine": "laptop", "session_id": "old"})
+        assert core.decide(rec, 1, "approved", "UAPPROVER") == "ok"
+        records.append(rec)
+        return {"card": card, "ref": rec["outbox"][0]["ref"]}
+
+    def project(items):
+        lookups.append(items)
+        return {f"{item['card']}:{item['ref']}": process if item == first else job for item in items}
+
+    first, second = approved("AP-0001"), approved("AP-0002")
+    monkeypatch.setattr(store, "local_all", lambda **_: records)
+    monkeypatch.setattr(store, "all_records", lambda **_: records)
+    monkeypatch.setattr(store, "decision_routes", project)
+    monkeypatch.setattr(store, "submit_process_notices", lambda _: {})
+    client = hub.Client()
+    assert client.due("laptop") == ([], [])
+    worker.deliver_due()
+    assert client.due("laptop") == ([[second["card"], second["ref"]]], [])
+    assert client.due("desktop") == ([], [])
+    third = approved("AP-0003")
+    assert client.due("laptop") == ([[second["card"], second["ref"]]], [])
+    assert lookups == [[first, second]]
+    assert client.decision_routes([third]) == {f"{third['card']}:{third['ref']}": job}
+    assert lookups == [[first, second], [third]]
+
+
 def test_records_made_on_another_machine_are_kept_on_the_hub(hubbox):
     rec = store.create(make_rec(SAMPLES["money"]) | {"id": None})
     assert rec["id"] == "AP-0001"

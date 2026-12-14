@@ -132,6 +132,7 @@ class Listener:
         self.stop = threading.Event()
         self.me = config.machine()
         self.next_stray_look = 0.0
+        self.swept_routes = {}
         self.carrying = threading.Lock()  # one pass over the record's waiting answers at a time, so each in order
         self.answers_waiting = threading.Event()
         self.outcomes = collections.OrderedDict()   # answer id -> None (carried out) or the refusal's words
@@ -961,11 +962,20 @@ class Listener:
         except Exception:
             log.exception("hand-off return for %s failed", rec["id"])
 
+    def due_routes(self, records):
+        # A new ref has to be classified before a remote machine can take it.
+        # None means a successful sweep found no special route. {} means unknown.
+        swept = self.swept_routes
+        keys = (f"{item['card']}:{item['ref']}" for item in core.decision_candidates(records))
+        return {key: swept.get(key, {}) for key in keys}
+
     def deliver_due(self):
         """On the hub, every few seconds: what's due for this machine's sessions, and ⏳ kept true on the cards."""
         records = store.all_records(shared=True)
         candidates = core.decision_candidates(records)
         routes = store.decision_routes(candidates)
+        keys = (f"{item['card']}:{item['ref']}" for item in candidates)
+        self.swept_routes = {key: routes.get(key) for key in keys}
         process_items = [
             item for item in candidates
             if core.process_route_state(process_notice(routes.get(f"{item['card']}:{item['ref']}")))
@@ -1834,7 +1844,7 @@ class Listener:
             return
         records = store.all_records(shared=True)
         now = store.now()
-        routes = store.decision_routes(core.decision_candidates(records))
+        routes = self.due_routes(records)
         record_failure = None
         for rec, item, reason in core.overdue(records, now, routes):
             if rec.get("test") and not config.is_test_run():
@@ -1951,7 +1961,7 @@ class Listener:
         """The hub of a workspace whose cards the record keeps: no Slack connection; every answer from the record."""
         if config.file_settings().get("hub"):
             from . import hub
-            hub.serve(carrier=self.give)
+            hub.serve(carrier=self.give, due_routes=self.due_routes)
         log.info("hearing answers from the record; not connected to Slack")
         threads = [threading.Thread(target=self.hear, daemon=True), threading.Thread(target=self.carrier, daemon=True),
                    threading.Thread(target=self.keep_views, daemon=True), *self.hub_threads()]
