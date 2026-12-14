@@ -34,13 +34,17 @@ def test_hub_resumes_unposted_submit_key_and_refuses_posted(tmp_path, monkeypatc
             created = json.loads(r1.read())["record"]
         assert created["thread_ts"] is None
 
-        # Retry with same submit_key while thread_ts is still None -> resumes same record (200), no duplicate.
+        # Retry with same submit_key while thread_ts is still None -> refused (422) naming the original ID
+        # so an in-flight, crashed, or failed-receipt submit can never double-post to Slack.
         req2 = urllib.request.Request(f"{base}/records", json.dumps({"record": rec}).encode(), headers, method="POST")
-        with urllib.request.urlopen(req2) as r2:
-            resumed = json.loads(r2.read())["record"]
-        assert resumed["id"] == created["id"]
+        with pytest.raises(urllib.error.HTTPError) as exc_unlinked:
+            urllib.request.urlopen(req2)
+        assert exc_unlinked.value.code == 422
+        body_unlinked = json.loads(exc_unlinked.value.read())
+        assert created["id"] in body_unlinked["refused"]
+        assert f"approvals recover {created['id']}" in body_unlinked["refused"]
 
-        # Once thread_ts is recorded, retry with same submit_key is refused (422).
+        # Once thread_ts is recorded, retry with same submit_key is also refused (422).
         created["thread_ts"] = "1700000001.000100"
         req_put = urllib.request.Request(
             f"{base}/records/{created['id']}", json.dumps({"record": created}).encode(), headers, method="PUT"

@@ -346,7 +346,10 @@ def test_submit_definite_slack_rejection_deletes_undecided_record_but_preserves_
 
     monkeypatch.setattr(slackapi, "post", fake_post_reject_after_deputy)
     with pytest.raises(SlackApiError):
-        cli.main(["submit", "--test", "--unlinked-reason", "Synthetic test for rejection after deputy yes", str(card_path)])
+        cli.main([
+            "submit", "--test", "--idempotency-key", "part-2-deputy-rejection",
+            "--unlinked-reason", "Synthetic test for rejection after deputy yes", str(card_path),
+        ])
 
     approved = [r for r in store.all_records() if r["status"] == "approved"]
     assert len(approved) == 1

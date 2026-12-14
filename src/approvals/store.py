@@ -511,7 +511,9 @@ def _check_new_ask(new, target, records):
     for rec in records:
         if bool(rec.get("test")) != bool(new.get("test")) or _decision_target(rec) != target:
             continue
-        if new.get("set_id") and new["set_id"] == rec.get("set_id"):
+        if (new.get("set_id") and new["set_id"] == rec.get("set_id")
+                and new.get("set") != rec.get("set")
+                and (not new.get("submit_key") or new["submit_key"] != rec.get("submit_key"))):
             continue
         state, rid = rec["status"], rec["id"]
         if state in IN_PROGRESS:
@@ -537,6 +539,51 @@ def _check_new_ask(new, target, records):
                       + continue_ask(rec["id"]) + _INDEPENDENT_ASK)
 
 
+def _check_submit_key(rec, records):
+    """Refuse duplicate submits sharing a submit_key so an in-flight, crashed, or failed-receipt submit
+    can never post a second Slack card. Withdrawn drafts (e.g. after definite Slack rejection) are skipped."""
+    key = rec.get("submit_key")
+    if not key:
+        return
+    cutoff = now() - timedelta(minutes=15)
+    for existing in records:
+        if existing.get("submit_key") != key:
+            continue
+        if existing.get("status") == "withdrawn":
+            continue
+        if existing.get("post_uncertain") and not existing.get("thread_ts"):
+            raise Refused(
+                f"A prior submit for {existing['id']} had an uncertain Slack post; "
+                f"check Slack and `approvals show {existing['id']}` before retrying so you do not post a duplicate. "
+                f"If it is already in Slack, run `approvals recover {existing['id']}` (or pass --ts <slack_ts>)."
+            )
+        if (not existing.get("thread_ts")
+                and (existing.get("status") != "pending" or existing.get("decision") or existing.get("calls"))):
+            raise Refused(
+                f"A prior submit for {existing['id']} already has a decision or non-pending status ({existing.get('status')}) "
+                f"without a Slack link; check `approvals show {existing['id']}` instead of posting a duplicate."
+            )
+        if not existing.get("thread_ts") and existing.get("status") == "pending":
+            raise Refused(
+                f"A prior submit already created {existing['id']} without a saved Slack receipt "
+                f"(it may still be posting, or Slack may have accepted it before the receipt write failed). "
+                f"Check Slack and `approvals show {existing['id']}` instead of posting a duplicate; "
+                f"run `approvals recover {existing['id']}` to attach its receipt or `approvals withdraw {existing['id']}` if nothing was posted."
+            )
+        if (existing.get("status") not in ("done", "declined", "withdrawn")
+                and (
+                    (rec.get("set_id") and rec["set_id"] == existing.get("set_id"))
+                    or (existing.get("created") and parse(existing["created"]) >= cutoff)
+                )):
+            if target := _decision_target(rec):
+                _check_new_ask(rec, target, [existing])
+            raise Refused(
+                f"This exact card was already created as {existing['id']} "
+                f"(a prior submit already succeeded). "
+                f"Check `approvals show {existing['id']}` or `approvals list --open` instead of posting a duplicate."
+            )
+
+
 def local_create(rec_without_id, media=None):
     """Check continuity wherever the hub creates a card, before it can get a number or a Slack post."""
     target = _decision_target(rec_without_id)
@@ -545,11 +592,16 @@ def local_create(rec_without_id, media=None):
         raise Refused("This approvals hub does not keep cards in Pod Base.")
     if not target:
         _check_new_ask(rec_without_id, None, ())
-        if held:
-            return held.create(rec_without_id, media)
     with locked():
+        if rec_without_id.get("submit_key"):
+            existing = local_all(shared=False, fresh=True)
+            _check_submit_key(rec_without_id, existing)
         if target:
-            _check_new_ask(rec_without_id, target, held.all(shared=True) if held else local_all(shared=True))
+            target_records = (
+                (held.all(shared=True, fresh=True) if isinstance(held, Record) else held.all(shared=True))
+                if held else local_all(shared=True, fresh=True)
+            )
+            _check_new_ask(rec_without_id, target, target_records)
         if held:
             try:
                 return held.create(rec_without_id, media)
@@ -589,14 +641,14 @@ def local_put(rec, rev=None, media=None):
         return _write(rec)
 
 
-def local_all(shared=False):
+def local_all(shared=False, *, fresh=False):
     """Every card. A caller that only reads passes shared=True and gets the one copy all such callers share until a
     card is written (every write renames a file into the folder, which moves its mtime). Copying 2,654 cards took
     0.15 s, and the hub's every-5-second polls and each machine's /due did it about three times a second, about a
     third of the Studio's core and asks that timed out behind it (November 27)."""
     global _shared
-    if record():
-        return record().all(shared)
+    if rec_obj := record():
+        return rec_obj.all(shared, fresh=True) if fresh and isinstance(rec_obj, Record) else rec_obj.all(shared)
     config.ensure_dirs()
     with _records_cache_lock:
         stamp = config.REQUESTS.stat().st_mtime_ns
@@ -803,7 +855,8 @@ class Record:
     def call(self, method, path, body=None, *, timeout=30):
         """(HTTP status, JSON body). A missing card (404) and a changed one (409) are answers; a write the record's
         rules refuse (422) raises Refused with its words; anything else that isn't 200 is an error."""
-        if method != "GET" and path not in ("/api/cards/read", "/api/cards/prep-runs", "/api/cards/decision-routes"):
+        mutating = method != "GET" and path not in ("/api/cards/read", "/api/cards/prep-runs", "/api/cards/decision-routes")
+        if mutating:
             self.writes += 1
             self.fresh = None
         data = json.dumps(body, ensure_ascii=False).encode() if body is not None else None
@@ -814,31 +867,36 @@ class Record:
             if (method == "POST" and path == "/api/cards") or (method == "PUT" and path.startswith("/api/cards/")):
                 req.add_unredirected_header(ASKER_HEADER, proof)
         delays = RECORD_CONNECT_DELAYS if timeout > 2 else ()
-        for attempt in range(len(delays) + 1):
-            try:
-                with urllib.request.urlopen(req, timeout=timeout) as r:
-                    return r.status, json.loads(r.read() or b"{}")
-            except urllib.error.HTTPError as e:
-                text = e.read().decode(errors="replace")
-                if e.code in (404, 409):
-                    try:
-                        return e.code, json.loads(text or "{}")
-                    except json.JSONDecodeError:
-                        return e.code, {"error": text}
-                if e.code == 422:
-                    raise Refused(json.loads(text)["error"])
-                if e.code in RECORD_RETRY_STATUSES and attempt < len(delays) and _is_idempotent_record_call(method, path):
-                    time.sleep(delays[attempt])
-                    continue
-                raise StoreError(f"the record refused {method} {path}: {e.code} {text[:300]}")
-            except (urllib.error.URLError, OSError, http.client.HTTPException) as e:
-                if attempt < len(delays) and (
-                    _is_preconnect_error(e)
-                    or (_is_idempotent_record_call(method, path) and _is_transient_record_error(e))
-                ):
-                    time.sleep(delays[attempt])
-                    continue
-                raise StoreError(f"the record ({self.url}) isn't answering: {e}")
+        try:
+            for attempt in range(len(delays) + 1):
+                try:
+                    with urllib.request.urlopen(req, timeout=timeout) as r:
+                        return r.status, json.loads(r.read() or b"{}")
+                except urllib.error.HTTPError as e:
+                    text = e.read().decode(errors="replace")
+                    if e.code in (404, 409):
+                        try:
+                            return e.code, json.loads(text or "{}")
+                        except json.JSONDecodeError:
+                            return e.code, {"error": text}
+                    if e.code == 422:
+                        raise Refused(json.loads(text)["error"])
+                    if e.code in RECORD_RETRY_STATUSES and attempt < len(delays) and _is_idempotent_record_call(method, path):
+                        time.sleep(delays[attempt])
+                        continue
+                    raise StoreError(f"the record refused {method} {path}: {e.code} {text[:300]}")
+                except (urllib.error.URLError, OSError, http.client.HTTPException) as e:
+                    if attempt < len(delays) and (
+                        _is_preconnect_error(e)
+                        or (_is_idempotent_record_call(method, path) and _is_transient_record_error(e))
+                    ):
+                        time.sleep(delays[attempt])
+                        continue
+                    raise StoreError(f"the record ({self.url}) isn't answering: {e}")
+        finally:
+            if mutating:
+                self.writes += 1
+                self.fresh = None
 
     def record_prep_run(self, command, card_type, seat, card_id=None):
         payload = {"command": command, "card_type": card_type, "seat": seat,
@@ -897,7 +955,7 @@ class Record:
             if rev is not None:
                 return None
 
-    def all(self, shared=False):
+    def all(self, shared=False, *, fresh=False):
         """Every card, read again only where its revision moved since the last look. A caller that only reads passes
         shared=True and gets the one copy of that look all such callers share (see local_all).
 
@@ -909,20 +967,20 @@ class Record:
         # A slow record held every machine's /due behind one look for over 30 s, their asks timed out, and Amir's
         # answer on AP-3275 waited (Studio, November 30, 7:09 to 7:11 am). A minute's limit on that copy's age made
         # them wait again whenever the hub's own sweep kept the record busy past it (13:09 to 13:11 the same day).
-        if shared and self.shared[0] is not None:
+        if shared and not fresh and self.shared[0] is not None:
             if not self.looking.acquire(blocking=False):
                 return self.shared[1]
         else:
             self.looking.acquire()
         try:
-            return self._all_locked(shared)
+            return self._all_locked(shared, fresh=fresh)
         finally:
             self.looking.release()
 
-    def _all_locked(self, shared):
-        fresh, writes = self.fresh, self.writes
-        if fresh and time.monotonic() - fresh[0] < 2:
-            revs = fresh[1]
+    def _all_locked(self, shared, *, fresh=False):
+        cached_fresh, writes = self.fresh, self.writes
+        if not fresh and cached_fresh and time.monotonic() - cached_fresh[0] < 2:
+            revs = cached_fresh[1]
         else:
             started = time.monotonic()
             revs = self._look()

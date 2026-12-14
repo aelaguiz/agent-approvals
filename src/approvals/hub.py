@@ -32,6 +32,7 @@ RID = re.compile(r"^[A-Z]+-\d+$")
 FILE_NAME = re.compile(r"^[0-9a-f]{64}\.[a-z0-9]+$")
 TIMEOUT = 30
 DEFAULT_PORT = 8790
+_CREATE_LOCK = threading.Lock()
 
 
 class _BoundedReader:
@@ -408,45 +409,9 @@ class Handler(BaseHTTPRequestHandler):
                 if method == "POST":
                     body = self._body()
                     rec = body["record"]
-                    key = rec.get("submit_key")
-                    if key:
-                        cutoff = store.now() - timedelta(minutes=15)
-                        for existing in store.local_all(shared=False):
-                            if existing.get("submit_key") != key:
-                                continue
-                            if existing.get("post_uncertain") and not existing.get("thread_ts"):
-                                raise store.Refused(
-                                    f"A prior submit for {existing['id']} had an uncertain Slack post; "
-                                    f"check Slack and `approvals show {existing['id']}` before retrying so you do not post a duplicate."
-                                )
-                            if (not existing.get("thread_ts")
-                                    and existing.get("status") != "withdrawn"
-                                    and (existing.get("status") != "pending" or existing.get("decision") or existing.get("calls"))):
-                                raise store.Refused(
-                                    f"A prior submit for {existing['id']} already has a decision or non-pending status ({existing.get('status')}) "
-                                    f"without a Slack link; check `approvals show {existing['id']}` instead of posting a duplicate."
-                                )
-                            if (existing.get("status") not in ("done", "declined", "withdrawn")
-                                    and existing.get("created")
-                                    and store.parse(existing["created"]) >= cutoff):
-                                if (not existing.get("thread_ts")
-                                        and existing.get("status") == "pending"
-                                        and not existing.get("decision")
-                                        and not existing.get("calls")):
-                                    # Prior submit created the record on the hub but timed out before posting to Slack:
-                                    # resume the same unposted record instead of stranding it or refusing retries.
-                                    if body.get("media"):
-                                        store.local_put(existing, None, body.get("media"))
-                                    return self._send(200, {"record": existing})
-                                if target := store._decision_target(rec):
-                                    store._check_new_ask(rec, target, [existing])
-                                raise store.Refused(
-                                    f"This exact card was already created as {existing['id']} a moment ago "
-                                    f"(a prior submit likely timed out after succeeding). "
-                                    f"Check `approvals show {existing['id']}` or `approvals list --open` instead of posting a duplicate."
-                                )
-                    with store.approval_asker(self.headers.get(store.ASKER_HEADER)):
-                        created = store.local_create(rec, body.get("media"))
+                    with _CREATE_LOCK:
+                        with store.approval_asker(self.headers.get(store.ASKER_HEADER)):
+                            created = store.local_create(rec, body.get("media"))
                     return self._send(200, {"record": created})
             if len(parts) == 2 and parts[0] == "records" and RID.match(parts[1]):
                 rid = parts[1]

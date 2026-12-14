@@ -728,9 +728,25 @@ def cmd_submit(a):
     unnamed = [_unnamed_corrections(card, held) for card in loaded]
     posted = []
     if len(loaded) > 1:
-        a.set_id = uuid4().hex
+        if not getattr(a, "set_id", None):
+            set_fingerprint = json.dumps(
+                [{"type": c["type"], "title": c["title"], "about": c.get("about"), "why": c.get("why")} for c in loaded],
+                sort_keys=True, ensure_ascii=False,
+            )
+            a.set_id = hashlib.sha256(set_fingerprint.encode()).hexdigest()[:32]
     for i, card in enumerate(loaded, 1):
-        posted.append(_submit_one(card, a, {"n": i, "of": len(loaded)} if len(loaded) > 1 else None, threads[i - 1]))
+        try:
+            posted.append(_submit_one(card, a, {"n": i, "of": len(loaded)} if len(loaded) > 1 else None, threads[i - 1]))
+        except Exception:
+            if posted:
+                done_ids = ", ".join(r["id"] for r in posted)
+                print(
+                    f"Set partially posted before card {i} of {len(loaded)} failed (already posted: {done_ids}; "
+                    f"set_id={getattr(a, 'set_id', '')}). Do not re-submit already-posted cards; "
+                    f"recover any unlinked card by its ID with `approvals recover <id>`.",
+                    file=sys.stderr,
+                )
+            raise
         if unnamed[i - 1]:
             print(f"{posted[-1]['id']} named none or not all of its type's open corrections in corrections_seen.",
                   file=sys.stderr)
@@ -871,29 +887,15 @@ def _submit_one(card, a, set_pos, thread=None):
         link = slackapi.permalink(ts, **config.channel_args(rec))
     except Exception:
         link = None
-
-    def _attach_slack_post(r):
-        r.pop("post_uncertain", None)
-        r["thread_ts"] = ts
-        if not r.get("last_seen"):
-            r["last_seen"] = ts
-        if link:
-            r["link"] = link
-        if r.get("versions"):
-            r["versions"][0]["ts"] = ts
-        core.ensure_submitted(r)
-        return r
-
-    for attempt in range(3):
-        try:
-            rec = store.update(rec["id"], _attach_slack_post)
-            break
-        except store.Refused:
-            raise
-        except store.StoreError:
-            if attempt == 2:
-                raise
-            time.sleep(attempt + 1)
+    _save_pending_receipt(
+        rec["id"],
+        ts=ts,
+        link=link,
+        channel_id=config.channel_args(rec).get("channel_id"),
+        set_id=rec.get("set_id"),
+        set_pos=rec.get("set"),
+    )
+    rec = _attach_slack_receipt(rec["id"], ts, link)
     if thread and thread.get("readable"):
         try:
             small_ts = slackapi.post(cards.small_blocks(rec), cards.card_text(rec, 1), thread_ts=thread["root_ts"], channel_id=thread["channel"])
@@ -908,6 +910,213 @@ def _submit_one(card, a, set_pos, thread=None):
     _post_evidence(rec, card.get("evidence"))
     print(rec["id"])
     print(link)
+    return rec
+
+
+def _pending_receipt_path(rid):
+    return config.HOME / "pending_receipts" / f"{rid}.json"
+
+
+def _save_pending_receipt(rid, *, ts, link=None, channel_id=None, set_id=None, set_pos=None):
+    path = _pending_receipt_path(rid)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        payload = {"id": rid, "ts": ts, "link": link, "saved_at": store.iso()}
+        if channel_id:
+            payload["channel_id"] = channel_id
+        if set_id:
+            payload["set_id"] = set_id
+        if set_pos:
+            payload["set"] = set_pos
+        tmp = path.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(payload, indent=2))
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, path)
+    except OSError:
+        pass
+
+
+def _load_pending_receipt(rid):
+    path = _pending_receipt_path(rid)
+    try:
+        return json.loads(path.read_text()) if path.is_file() else None
+    except Exception:
+        return None
+
+
+def _clear_pending_receipt(rid):
+    try:
+        _pending_receipt_path(rid).unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def _attach_slack_receipt(rid, ts, link=None):
+    def _attach_slack_post(r):
+        if r.get("thread_ts") and r["thread_ts"] != ts:
+            raise store.Refused(
+                f"{r['id']} already has Slack receipt {r['thread_ts']}; refusing to overwrite with {ts}."
+            )
+        r.pop("post_uncertain", None)
+        r["thread_ts"] = ts
+        if not r.get("last_seen"):
+            r["last_seen"] = ts
+        if link and not r.get("link"):
+            r["link"] = link
+        if r.get("versions") and not r["versions"][0].get("ts"):
+            r["versions"][0]["ts"] = ts
+        core.ensure_submitted(r)
+        return r
+
+    last_err = None
+    for attempt in range(3):
+        try:
+            rec = store.update(rid, _attach_slack_post)
+            _clear_pending_receipt(rid)
+            return rec
+        except store.Refused:
+            raise
+        except store.StoreError as err:
+            last_err = err
+            if attempt < 2:
+                time.sleep(attempt + 1)
+    link_note = f" ({link})" if link else ""
+    raise store.StoreError(
+        f"{last_err} — Slack already posted {rid} at ts={ts}{link_note}, but saving the receipt failed after 3 attempts. "
+        f"Do NOT re-submit (that would risk a duplicate). Recover by original ID without posting again: "
+        f"`approvals recover {rid}`"
+    ) from last_err
+
+
+def _extract_slack_card_ids(root):
+    """Extract structured approval card IDs from Slack Block Kit metadata (never free-text mentions)."""
+    ids = set()
+    for block in root.get("blocks") or []:
+        if not isinstance(block, dict):
+            continue
+        bid = str(block.get("block_id") or "")
+        if m := re.match(r"^ap\|([A-Z]+-\d+)\|", bid):
+            ids.add(m.group(1))
+        if block.get("type") == "actions":
+            for el in block.get("elements") or []:
+                if not isinstance(el, dict):
+                    continue
+                for field in (el.get("action_id"), el.get("value")):
+                    if m := re.match(r"^([A-Z]+-\d+)\|\d+\|", str(field or "")):
+                        ids.add(m.group(1))
+                for opt in el.get("options") or []:
+                    if isinstance(opt, dict):
+                        if m := re.match(r"^([A-Z]+-\d+)\|\d+\|", str(opt.get("value") or "")):
+                            ids.add(m.group(1))
+        elif block.get("type") == "context":
+            for el in block.get("elements") or []:
+                if isinstance(el, dict):
+                    txt = str(el.get("text") or "").strip()
+                    if m := re.match(r"^(?:<[^|>]+\|)?([A-Z]+-\d+)(?:>)?\s*·\s*v\d+\b", txt):
+                        ids.add(m.group(1))
+    return ids
+
+
+def _verify_slack_root_for_card(rec, ts):
+    """Verify via Slack that `ts` is a root message in `rec`'s expected channel and structurally belongs to `rec['id']`."""
+    rid = rec["id"]
+    ch_args = config.channel_args(rec)
+    expected_channel = ch_args.get("channel_id")
+    try:
+        msgs = slackapi.replies(ts, **ch_args)
+    except Exception as exc:
+        raise store.Refused(
+            f"Could not verify Slack root ts={ts} for {rid} in the card's expected channel ({exc}); "
+            f"refusing to attach an unverified timestamp."
+        ) from exc
+    if not msgs:
+        raise store.Refused(
+            f"Slack returned no root message for ts={ts} in {rid}'s expected channel; refusing to attach."
+        )
+    root = msgs[0]
+    if root.get("ts") != ts or root.get("thread_ts") not in (None, "", ts):
+        raise store.Refused(
+            f"Slack message ts={ts} is not a thread root (root ts={root.get('ts')}, thread_ts={root.get('thread_ts')}); "
+            f"refusing to attach."
+        )
+    msg_channel = root.get("channel")
+    if msg_channel and expected_channel and msg_channel != expected_channel:
+        raise store.Refused(
+            f"Slack message ts={ts} is in channel {msg_channel}, expected {expected_channel} for {rid}; refusing to attach."
+        )
+    found_ids = _extract_slack_card_ids(root)
+    if found_ids != {rid}:
+        raise store.Refused(
+            f"Slack message ts={ts} does not structurally belong to {rid} (found card IDs: {sorted(found_ids) or 'none'}); "
+            f"refusing to attach an unrelated or ambiguous message."
+        )
+
+
+def _revise_blocked_unlinked(r):
+    if r.get("thread_ts"):
+        return None
+    if r.get("post_uncertain") or r.get("submit_key") or _load_pending_receipt(r["id"]):
+        return (
+            f"{r['id']} has no saved Slack receipt yet (its initial Slack post may have succeeded or still be in flight). "
+            f"Check Slack and run `approvals recover {r['id']}` (or `--ts <slack_ts>`) before revising so you do not post a duplicate."
+        )
+    return None
+
+
+def cmd_recover(a):
+    """Attach a missing Slack receipt to an existing request by original ID without posting a second Slack card."""
+    rid = a.id
+    rec = store.load(rid)
+    saved = _load_pending_receipt(rid) or {}
+    explicit_ts = (getattr(a, "ts", None) or "").strip() or None
+
+    if rec.get("thread_ts"):
+        if explicit_ts and rec["thread_ts"] != explicit_ts:
+            raise store.Refused(
+                f"{rid} already has Slack receipt {rec['thread_ts']}; refusing to overwrite with {explicit_ts}."
+            )
+        _clear_pending_receipt(rid)
+        print(rec["id"])
+        print(rec.get("link") or "")
+        return rec
+
+    saved_ts = saved.get("ts")
+    if saved_ts and explicit_ts and explicit_ts != saved_ts:
+        raise store.Refused(
+            f"{rid} has a local pending receipt for ts={saved_ts}, which conflicts with --ts {explicit_ts}; "
+            f"refusing to overwrite and keeping the saved receipt intact."
+        )
+
+    ts = explicit_ts or saved_ts
+    if not ts:
+        raise store.Refused(
+            f"{rid} has no saved Slack receipt locally or on the hub. Check Slack first: "
+            f"if {rid} is already in Slack, run `approvals recover {rid} --ts <slack_ts>`; "
+            f"if nothing was posted, run `approvals withdraw {rid} --why \"...\"` and submit again."
+        )
+
+    if saved_ts and ts == saved_ts:
+        link = saved.get("link")
+    else:
+        # No matching local pending receipt: verify the Slack root, card ID, and channel before attaching.
+        _verify_slack_root_for_card(rec, ts)
+        link = None
+
+    if not link:
+        try:
+            link = slackapi.permalink(ts, **config.channel_args(rec))
+        except Exception:
+            link = None
+
+    rec = _attach_slack_receipt(rid, ts, link)
+    card = (rec.get("versions") or [{}])[0].get("card") or {}
+    _publish_journey(rec, 1)
+    if card.get("journey") or cards.pictures(card):
+        _share_pictures(rid, 1)
+        core.refresh_and_clear(rid)
+    _video_in_thread(rid, 1)
+    print(rec["id"])
+    print(rec.get("link") or link or "")
     return rec
 
 
@@ -1057,6 +1266,8 @@ def cmd_revise(a):
         me.update(agent=asker["agent"], session_id=asker["session"], runtime=asker["tool"], seat=None)
     if not record_only:
         _check_owner(rec, me)
+    if msg := _revise_blocked_unlinked(rec):
+        raise store.Refused(msg)
     new_round = _check_revision(rec)
     answers = card.get("answers")
     if (not new_round or "answers" in card) and not cards._text(answers, 400):
@@ -1081,6 +1292,8 @@ def cmd_revise(a):
     reply = bool(a.answer) or _answers_a_reply(rec)
 
     def add(r):
+        if msg := _revise_blocked_unlinked(r):
+            raise store.Refused(msg)
         if _check_revision(r, prev["n"]) != new_round:
             raise store.Refused(f"{a.id} changed state while this version was being prepared. Run the revision again.")
         if not record_only:
@@ -1144,6 +1357,8 @@ def cmd_revise(a):
     # A version posted on its own goes at the bottom of the thread, where he reads; an earlier copy there shrinks to a line.
     rec = store.load(a.id)
     if not rec.get("thread_ts"):
+        if msg := _revise_blocked_unlinked(rec):
+            raise store.Refused(msg)
         # Card was orphaned before its initial Slack post: post v{n} as the root message and heal thread_ts + events.
         ts_root = slackapi.post(cards.card_blocks(rec, n, "open"), cards.card_text(rec, n), **config.channel_args(rec))
         link = slackapi.permalink(ts_root, **config.channel_args(rec))
@@ -2115,12 +2330,18 @@ def main(argv=None):
     s.add_argument("--reader-unavailable", metavar="REASON", help="override the cold-reader receipt check during a total reader outage (reason logged for audit)")
     s.add_argument("--no-funnel-model", metavar="REASON", help="exempt an experiment stop/ending or pure-infra/crash-guard split from the bottoms-up funnel model sheet gate (reason logged for audit)")
     s.add_argument("--idempotency-key", help="explicit idempotency key preventing duplicate cards across retries (TL-412)")
+    s.add_argument("--set-id", help="explicit set ID when recovering or continuing a multi-card set")
     s.add_argument("--override-reason", metavar="WHY", help="1-line reason when intentionally routing a card to a different approver than pd route suggests (MC-100)")
     s.add_argument("--unlinked-reason", metavar="WHY", help="1-line commercial, loss, or obligation rationale when submitting a card with no linked Pod Base goal or leadership ask (PL-46)")
     s.add_argument("--allow-future-time", action="store_true", help="allow explicit same-day future clock times in card text (for genuine schedules/deadlines)")
     s.add_argument("--test", action="store_true", help=argparse.SUPPRESS)
     s.add_argument("--deadline-minutes", type=int, help=argparse.SUPPRESS)
     s.set_defaults(fn=cmd_submit)
+
+    s = sub.add_parser("recover", help="attach a missing Slack receipt to an existing request by original ID without posting a second card")
+    s.add_argument("id")
+    s.add_argument("--ts", help="Slack message ts if recovering without a local pending-receipt file")
+    s.set_defaults(fn=cmd_recover)
 
     s = sub.add_parser("ask", help="ask the approver one question in the request's thread")
     s.add_argument("id")
