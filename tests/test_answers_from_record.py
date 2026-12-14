@@ -1044,3 +1044,28 @@ def test_alarm_via_record_posts_to_record_and_raises_on_http_error(monkeypatch, 
     with pytest.raises(store.StoreError, match="record_url"):
         L.alarm()
     assert "alarm record post" in caplog.text
+
+
+@pytest.mark.parametrize("by_owner", [True, False])
+def test_only_the_agent_who_recorded_its_own_approval_already_knows(hub, record, monkeypatch, by_owner):
+    card()
+    rec = store.load(RID)
+    rec["reach"] = {"machine": "last", "session_id": "owner"}
+    store.save(rec)
+    monkeypatch.setattr(cli.reach, "capture", lambda: {"session_id": "owner" if by_owner else "other"})
+    monkeypatch.setattr(store, "keeps_answers", lambda: True)
+    monkeypatch.setattr(store, "give", hub.give)
+    cli.main(["record", RID, "--approved", "--words", "Yes to the first draft.", "--where", "agent chat"])
+    [answer] = record.rows
+    assert bool(answer["detail"].get("by_owner")) is by_owner
+    hub.carry_waiting()
+    saved = store.load(RID)
+    assert saved["status"] == "approved"
+    assert saved["decision"]["where"] == "agent chat"
+    assert saved["decision"]["words"] == "Yes to the first draft."
+    notices = [x for x in saved["outbox"] if not x.get("to") and x["kind"] == "decision"]
+    assert len(notices) == int(not by_owner)
+    if notices:
+        [notice] = notices
+        assert notice.get("acked_at") is None
+        assert saved["events"][notice["decision_event"]]["kind"] == "decision"

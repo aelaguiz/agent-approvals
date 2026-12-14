@@ -19,7 +19,11 @@ def test_process_notices_keep_original_refs_and_batch_around_missing_recipients(
     for number in range(1, 23):
         rec = make_rec(dict(SAMPLES["reply"], about=f"ST-{number}"), id=f"AP-{number:04}",
                        reach={"machine": "old", "session_id": "old-session"})
-        assert core.decide(rec, 1, "approved", "UAPPROVER", words="Existing approval") == "ok"
+        if number == 2:
+            assert core.record_answer(rec, "approved", "Existing approval", "agent chat") == "ok"
+            assert "Existing approval" in rec["outbox"][0]["text"]
+        else:
+            assert core.decide(rec, 1, "approved", "UAPPROVER", words="Existing approval") == "ok"
         docs[rec["id"]] = rec
     first = docs["AP-0001"]["outbox"][0]
     first.update(sent_at=store.iso(), inbox_only=True, waiting_for_agent=True, stray=True,

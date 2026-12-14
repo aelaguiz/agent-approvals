@@ -1616,12 +1616,15 @@ def cmd_record(a):
     if rec.get("reopened") and rec["status"] == "revising":
         _die(f"{a.id} was reopened for a new version. Use `approvals revise {a.id} <card.json>`.")
     verdict = "approved" if a.approved or a.choice else "declined"
+    by_owner = _owns_card(rec, me)
     what = f"part {a.part} " if a.part else ""
     said = f"{a.id} {what}recorded as {'picked ' + a.choice if a.choice else verdict} ({a.where})."
     if store.keeps_answers():
         # The record takes it, and the hub carries it out as it does every answer.
         detail = {"where": a.where, **({"choice": a.choice} if a.choice else {"verdict": verdict}),
                   **({"part": a.part} if a.part else {})}
+        if by_owner and verdict == "approved":
+            detail["by_owner"] = True
         try:
             store.give({"card": a.id, "version": len(rec["versions"]), "what": "record",
                         "via": "recorded", "key": f"record:{a.id}:{secrets.token_hex(8)}", "words": a.words,
@@ -1632,7 +1635,7 @@ def cmd_record(a):
         return
     def record(r):
         _check_owner(r, me)
-        return core.record_answer(r, verdict, a.words, a.where, a.part, a.choice)
+        return core.record_answer(r, verdict, a.words, a.where, a.part, a.choice, by_owner=by_owner)
     r = store.update(a.id, record)
     if r != "ok":
         _die(f"Not recorded: {r}.")

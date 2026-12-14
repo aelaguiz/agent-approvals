@@ -174,7 +174,7 @@ approvals inbox --peek --session <session id>  # prints only the number waiting 
 approvals fork <session id>                    # register a new fork, whose family is its first session id
 approvals fork <new session id> --same-as <earlier session id>  # keep a moved or continued fork in its family
 approvals fork                                # list registered ids, one session and family per line
-approvals record AP-0001 --approved --words "yes do it" --where "phone call"   # also after an answered question that lets it go ahead as it stands
+approvals record AP-0001 --approved --words "yes do it" --where "phone call"   # the owner gets the decision if another session records it
 approvals repoint <old session> <new session>   # hands a fresh session the old one's open cards; a pod member needs none, its tab decides
 approvals list --open
 approvals doctor

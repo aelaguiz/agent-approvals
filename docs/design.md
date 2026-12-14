@@ -68,6 +68,8 @@ When a version is replaced:
 
 Slack drops buttons from a thread reply that is also sent to the channel. That's why the first post carries the newest version, and the channel gets a line pointing to it rather than the card.
 
+When someone else records a yes with `approvals record`, the hub sends the decision and the approver’s words to the current owner through the button delivery path. Only an owner recording their own yes can acknowledge it in the same step.
+
 A decision belongs to the version it was made on. A new version after a yes reopens the request with working buttons, and the record keeps the yes on the old version. A declined request takes no new versions. Whether a different proposal should become a card depends on where the approver stands on the thing it belongs to. A question the agent asks (`approvals ask`) is posted in the thread, and its event keeps that post's Slack id, so the pod dashboard shows it once. A question the agent asks on an approved card leaves it `revising` once he answers, since the answer may change what the yes covers. When it doesn't ("sure, schedule it whenever" after the agent asked which hour to use once the approved one passed), the agent records the answer with `approvals record --approved`, which stands as his new decision on the same version, and `done` works again; a second button press on that version still counts once. On a card with rows whose rows were all decided, the same record (for the card, or for one row with `--part`) settles the card from its rows again. An answer asking for a change gets a new version.
 
 An agent that no longer stands behind a card runs `approvals withdraw`: the card shows "Withdrawn" with its reason, the buttons go away, and a press says the agent withdrew it.

@@ -466,7 +466,7 @@ def card_ts(rec):
     return rec["versions"][-1].get("copy_ts") or rec["thread_ts"]
 
 
-def decide(rec, n, verdict, by, where="button", words=None, choice=None, items=None, edited=None, again=False):
+def decide(rec, n, verdict, by, where="button", words=None, choice=None, items=None, edited=None, again=False, tell=False):
     """Returns 'ok', 'stale', 'withdrawn' or 'already'. A decision belongs to the version it was made on, so
     a later version can be decided afresh. A pick (choice), a batch picked in a pop-up (items) and a yes with the
     approver's own words (edited) are yeses that say exactly what to do. On a set, a decision answers every open row.
@@ -496,7 +496,7 @@ def decide(rec, n, verdict, by, where="button", words=None, choice=None, items=N
             # The deputy's yes on a row that asks for a pick takes the pick the card names for it.
             pick = p.get("pick") if where == "deputy" and verdict == "approved" and p.get("options") else None
             r = answer_part(rec, n, j, "chose" if pick else verdict, by, where=where, words=words, choice=pick,
-                            tell=where == "button", review=False)
+                            tell=tell or where == "button", review=False)
         news = f'{name} {verdict} every part still open ({where_said(where)}).{quoted_words(words, member)}'
         tell_reviewer(rec, news)
         if verdict != "approved" or words or member:
@@ -513,10 +513,14 @@ def decide(rec, n, verdict, by, where="button", words=None, choice=None, items=N
     rec["open_question"] = None
     rec["card_dirty"] = True
     store.event(rec, "decision", verdict=verdict, version=n, where=where, words=words, choice=choice, items=items, edited=edited, **actor)
-    if where in ("button", "pop-up"):
-        how = (f"button {said_in()}" if where == "button" else
-               f"picked in a pop-up {said_in()}" if items is not None else f"Edit the words {said_in()}")
-        enqueue(rec, "decision", msg_decision(rec, verdict, how, choice, items, edited, member),
+    if tell or where in ("button", "pop-up"):
+        how = where_said(where)
+        if where == "pop-up":
+            how = f"picked in a pop-up {said_in()}" if items is not None else f"Edit the words {said_in()}"
+        notice = msg_decision(rec, verdict, how, choice, items, edited, member)
+        if tell:
+            notice += quoted_words(words, member)
+        enqueue(rec, "decision", notice,
                 react_ts=card_ts(rec), member=member, by=by, decision_event=len(rec["events"]) - 1)
     edited_words = f"{member}'s edited words" if member else "his own edited words"
     what = (f"picked {choice}" if choice is not None else
@@ -668,7 +672,7 @@ def row(rec, part):
     return next((j for j, p in enumerate(parts, 1) if cards.part_id(p, j) == part), 0)
 
 
-def record_answer(rec, verdict, words, where, part=None, choice=None):
+def record_answer(rec, verdict, words, where, part=None, choice=None, *, by_owner=False):
     """An answer the approver gave somewhere else, as an agent records it (`approvals record`), on the newest version:
     'ok', or why it wasn't recorded. In a Slack thread or on the pod dashboard, a teammate's newest reply on that
     version is the answer."""
@@ -681,19 +685,21 @@ def record_answer(rec, verdict, words, where, part=None, choice=None):
         reply = next((e for e in reversed(rec.get("events", [])) if e["kind"] in ("feedback", "answer", "comment")), {})
         if reply.get("version") == n and cards.teammate(rec, reply):
             by = reply["by"]
+    # A recorder outside the work cannot acknowledge on its owner's behalf.
+    tell = verdict == "approved" and not by_owner
     if part:
         j = row(rec, part)
         if not j:
             return f"there is no row {part}"
         result = answer_part(rec, n, j, "chose" if choice else verdict, by, where=where, words=words, choice=choice,
-                             tell=False, again=True)
-        if result == "ok":
+                             tell=tell, again=True)
+        if result == "ok" and not tell:
             mark_acked(rec)
         return result
     if choice and choice not in [o["name"] for o in rec["versions"][-1]["card"].get("options") or []]:
         return f"{choice} isn't one of this card's options"
-    result = decide(rec, n, verdict, by=by, where=where, words=words, choice=choice, again=True)
-    if result == "ok":
+    result = decide(rec, n, verdict, by=by, where=where, words=words, choice=choice, again=True, tell=tell)
+    if result == "ok" and not tell:
         mark_acked(rec)
     return result
 
