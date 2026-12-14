@@ -83,7 +83,7 @@ def test_process_notices_keep_original_refs_and_batch_around_missing_recipients(
         core.take_replies(rec, [(None, f"Recorded conversation {number}")], by="UAPPROVER")
     worker.deliver_due()
     worker.deliver_due()
-    assert [len(batch) for batch in batches] == [20, 6]
+    assert [len(batch) for batch in batches] == [20, 6, 0]
     assert len(handled) == 26
     assert all(item.get("job_decision_obsolete_at") for rec in docs.values() for item in rec["outbox"])
     assert all(rec["decision"]["words"] == "Existing approval" for rec in docs.values())

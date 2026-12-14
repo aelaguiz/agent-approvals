@@ -959,8 +959,7 @@ class Listener:
         routes = store.decision_routes(candidates)
         ready = [item for item in candidates
                  if core.process_route_state(routes.get(f"{item['card']}:{item['ref']}")) == "ready"]
-        if ready:
-            routes.update(store.submit_process_notices(ready))
+        routes.update(store.submit_process_notices(ready))
         self.keep_process_receipts(candidates, routes)
         # A dashboard answer is deliverable even when its card has no Slack post.
         # to_deliver itself skips unposted cards without an outbox.

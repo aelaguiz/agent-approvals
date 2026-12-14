@@ -205,12 +205,12 @@ def decision_routes(items):
 
 
 def submit_process_notices(items):
-    """The hub hands a batch of original refs to the record's process inbox."""
+    """Hand over original refs and let the record pick up its own pending chat lines, even on an empty poll."""
     source = record()
     if not source:
         return {}
     routes = {}
-    for i in range(0, len(items), 200):
+    for i in range(0, len(items) or 1, 200):
         try:
             routes.update(source.process_notices(items[i:i + 200]))
         except (StoreError, ValueError) as error:
@@ -965,6 +965,8 @@ class Record:
 
     def process_notices(self, items):
         status, body = self.call("POST", "/api/cards/process-notices", {"items": items}, timeout=2)
+        if status == 404:
+            return {}   # An older record has no process inbox to claim these notices.
         if status != 200 or not isinstance(body.get("routes"), dict):
             raise StoreError(f"the record did not keep the process approval notices ({status})")
         return body["routes"]

@@ -66,6 +66,9 @@ class FakeRecord:
     def process_card_route(self, card):
         return None
 
+    def process_notices(self, items):
+        return {}
+
     def take(self, answer):
         repeat = next((a for a in self.rows if a["key"] == answer["key"]), None)
         if repeat:
