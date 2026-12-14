@@ -1901,11 +1901,37 @@ def cmd_deputy(a):
 WHY_MAX = 300
 
 
+def _verify_repair_head(review):
+    """Check the live pull request as well as the record, whose mirror may still show an earlier commit."""
+    match = core.REPAIR_PR.fullmatch(review["pr"])
+    if not match:
+        _die("The repair review needs a canonical GitHub pull request URL.")
+    owner, repo, number = match.groups()
+    try:
+        result = subprocess.run(
+            ["gh", "api", "--hostname", "github.com", f"repos/{owner}/{repo}/pulls/{number}"],
+            capture_output=True, timeout=15, check=True,
+        )
+        pr = json.loads(result.stdout)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        _die("Could not verify the live pull request on GitHub. The repair was not approved.")
+    if (not isinstance(pr, dict) or pr.get("html_url") != review["pr"]
+            or pr.get("state") != "open" or pr.get("draft") is not False
+            or not isinstance(pr.get("head"), dict) or pr["head"].get("sha") != review["head"]):
+        _die("The live pull request must be open, ready for review and still at the exact reviewed commit.")
+
+
 def cmd_call(a):
     """The deputy's call on a card's newest version: approve it for the approver, or leave it for him. Recorded and
     shown on the card either way; an approve is his yes only when auto-approval is on."""
+    repair = getattr(a, "repair_review", None)
+    if repair is not None and (not a.approve or a.also is not None or a.urgent or a.pol is not None
+                               or a.pol_version is not None or a.idempotency_key is not None):
+        _die("Use --repair-review only with --approve and --why.")
     d = store.deputy()
     me = reach.capture()
+    if repair is not None and (not d or not me["session_id"] or me["session_id"] != d["reach"].get("session_id")):
+        _die("Only the registered deputy session can submit a repair review.")
     if not d or not me["session_id"] or not _holds(d, me, store.set_deputy):
         _die("Only the deputy's own session can make a call" + (f", and that is {d['reach']['agent']}'s session. If this "
              f"session has taken over its work, run `approvals deputy --agent \"{d['reach']['agent']}\"` here first." if d else
@@ -1928,13 +1954,26 @@ def cmd_call(a):
             **({"pol_id": pol_id} if pol_id else {}),
             **({"pol_version": pol_version} if pol_version is not None else {}),
         }
+        rec = store.load(a.id)
+        if repair is not None:
+            try:
+                review = json.loads(Path(repair).read_text(encoding="utf-8"))
+            except (OSError, ValueError) as error:
+                _die(f"Cannot read the repair review: {error}")
+            if error := core.repair_review_error(rec, d, review):
+                _die(error)
+            who = core.who(rec)
+            _verify_repair_head(review)
+            detail["repair_review"] = review
         try:
-            store.give({"card": a.id, "version": len(store.load(a.id)["versions"]), "what": f"call:{what}",
+            store.give({"card": a.id, "version": len(rec["versions"]), "what": f"call:{what}",
                         "via": "deputy", "key": idem_key or f"call:{a.id}:{secrets.token_hex(8)}", "words": why,
                         "session": me["session_id"], "detail": detail})
         except store.Refused as refused:
             _die(f"Not recorded: {refused}.")
     else:
+        if repair is not None:
+            _die("A repair review requires a workspace where the record takes answers.")
         r = store.update(
             a.id,
             lambda rec: core.call(
@@ -1946,6 +1985,9 @@ def cmd_call(a):
             _die(f"Not recorded: {r}.")
         if what != "bounce":
             core.refresh_and_clear(a.id)
+    if repair is not None:
+        print(f"{a.id}: approved for {who} by {name} under {review['decision']}.")
+        return
     who = config.settings()["approver_name"]
     if what == "bounce":
         print(f"{a.id}: bounced back to {store.load(a.id)['agent']} (never sent to {who}).")
@@ -2548,6 +2590,7 @@ def main(argv=None):
     g.add_argument("--approve", action="store_true", help="approve it for him (only recorded and shown in a dry run)")
     g.add_argument("--bounce", action="store_true", help="BOUNCED_TO_MAKER: return unready card straight to maker without touching approver")
     g.add_argument("--his", action="store_true", help="NEEDS_HUMAN: leave it for the human approver")
+    s.add_argument("--repair-review", metavar="FILE", help="with --approve, JSON review for a named approver’s delegated repair release")
     s.add_argument("--pol", help="with --approve, the active_auto POL-* policy id authorizing auto-approval")
     s.add_argument("--pol-version", type=int, help="with --pol, the exact policy version verified")
     s.add_argument("--idempotency-key", help="idempotency key so retried deputy calls are no-ops")

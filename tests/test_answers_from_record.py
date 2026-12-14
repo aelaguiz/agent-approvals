@@ -4,6 +4,7 @@ hand-backs, the deputy's calls and recorded answers are answers the record takes
 may answer and the deputy are the record's."""
 import copy
 import json
+import subprocess
 from datetime import timedelta
 
 import pytest
@@ -1069,3 +1070,208 @@ def test_only_the_agent_who_recorded_its_own_approval_already_knows(hub, record,
         [notice] = notices
         assert notice.get("acked_at") is None
         assert saved["events"][notice["decision_event"]]["kind"] == "decision"
+
+
+@pytest.fixture
+def repair(record, hub, monkeypatch, tmp_path):
+    card(target="lead")
+    pr = "https://github.com/example/project/pull/12"
+    review = dict(decision="D-12", card=RID, version=1, target="lead", pr=pr, head="a" * 40,
+                  evidence=pr + "#issuecomment-345", scope="repair_release_only", code_reviewed=True,
+                  checks_passed=True, broken_case_verified_on_card=True, no_exclusions=True)
+    def release(rec):
+        rec["type"] = "feature"
+        core.card(rec).update(type="feature", links=[["Fix", pr], ["QA", review["evidence"]]])
+    store.update(RID, release)
+    path = tmp_path / "review.json"
+    path.write_text(json.dumps(review))
+    monkeypatch.setattr(store, "keeps_answers", lambda: True)
+    monkeypatch.setattr(store, "give", hub.give)
+    def github(args, **kw):
+        assert args == ["gh", "api", "--hostname", "github.com", "repos/example/project/pulls/12"]
+        assert kw["check"] and not kw.get("shell")
+        data = dict(html_url=pr, head=dict(sha="a" * 40), state="open", draft=False)
+        return subprocess.CompletedProcess(args, 0, stdout=json.dumps(data))
+    monkeypatch.setattr(cli.subprocess, "run", github)
+    return review, ["call", RID, "--why", "The missing entry now appears.", "--repair-review", str(path)]
+
+
+def test_named_repair_needs_record_acceptance_and_shows_who_approved_it(repair, record, monkeypatch, capsys):
+    review, argv = repair
+    take = record.take
+    def accept(request):
+        assert request["detail"] == {"repair_review": review}
+        assert request["session"] == DEPUTY["session_id"] and request["what"] == "call:approve"
+        result = take(request)
+        record.rows[-1]["detail"]["deputy_agent"] = DEPUTY["agent"]  # stamped only by the record
+        return result
+    monkeypatch.setattr(record, "take", accept)
+    cli.main([*argv, "--approve"])
+    rec = store.load(RID)
+    assert rec["status"] == "approved" and rec["decision"]["where"] == "deputy"
+    assert rec["decision"]["repair_review"] == rec["calls"][-1]["repair_review"] == review
+    assert "approved for Team lead" in capsys.readouterr().out
+    assert "approved for Team lead" in asker_texts()[-1]
+    line = core.cards.decision_line(rec, core.card(rec))
+    assert "Approved for Team lead by " + DEPUTY["agent"] in line
+    assert review["decision"] in line and review["evidence"] in line
+    assert record.rows[-1]["carried"] and not to(RID, "deputy")
+
+
+@pytest.mark.parametrize("args", [["--his"], ["--bounce"], ["--approve", "--pol", "POL-1"],
+                                  ["--approve", "--also", "riley"], ["--approve", "--urgent"],
+                                  ["--approve", "--pol-version", "1"], ["--approve", "--idempotency-key", "key"]])
+def test_repair_review_cannot_be_combined_with_other_calls(repair, record, args):
+    _, argv = repair
+    with pytest.raises(SystemExit):
+        cli.main([*argv, *args])
+    assert not record.rows and store.load(RID)["status"] == "pending"
+
+
+def test_repair_reviews_never_bypass_the_record(repair, record, monkeypatch):
+    _, argv = repair
+    monkeypatch.setattr(store, "keeps_answers", lambda: False)
+    with pytest.raises(SystemExit):
+        cli.main([*argv, "--approve"])
+    rec = store.load(RID)
+    assert core.call(rec, "approve", "Tested.", DEPUTY["agent"], True) == "this card is for a different approver"
+    assert core.carry_repair(rec) != "ok" and rec["status"] == "pending"
+    assert not record.rows
+
+
+@pytest.mark.parametrize("change", [dict(version=2), dict(card="AP-0002"), dict(target="other"), dict(target=""),
+                                    dict(head="a" * 10), dict(head="A" * 40), dict(code_reviewed=False),
+                                    dict(checks_passed=1), dict(broken_case_verified_on_card=False),
+                                    dict(no_exclusions=False), dict(scope="batch"), dict(extra=True),
+                                    dict(pr="https://github.com/example/project/pull/13"), dict(decision="D-"),
+                                    dict(evidence="https://qa.test/other"), dict(version=True)])
+def test_repair_review_is_exact_on_input_and_on_delivery(repair, hub, record, change):
+    review, argv = repair
+    review.update(change)
+    with open(argv[-1], "w") as f:
+        json.dump(review, f)
+    with pytest.raises(SystemExit):
+        cli.main([*argv, "--approve"])
+    assert not record.rows
+    detail = dict(repair_review=review, deputy_agent=DEPUTY["agent"])
+    assert carried(hub, record, "call:approve", via="deputy", detail=detail, words="Reviewed.")
+    assert store.load(RID)["status"] == "pending"
+
+
+@pytest.mark.parametrize("mismatch", ["no stamp", "different deputy", "paused", "stale", "wrong action",
+                                      "edited evidence", "batch", "policy", "deadline", "test", "own card"])
+def test_record_carry_refuses_changed_or_unverified_repair(repair, hub, record, mismatch):
+    review, _ = repair
+    detail = dict(repair_review=review, deputy_agent=DEPUTY["agent"])
+    what = "call:approve"
+    if mismatch == "no stamp":
+        del detail["deputy_agent"]
+    elif mismatch == "different deputy":
+        detail["deputy_agent"] = "other"
+    elif mismatch == "policy":
+        detail["pol_id"] = "POL-1"
+    elif mismatch == "wrong action":
+        what = "call:his"
+    taken(record, what, via="deputy", detail=detail, words="Reviewed.")
+    if mismatch == "paused":
+        record.deputy["live"] = False
+    elif mismatch == "stale":
+        store.update(RID, lambda rec: rec["versions"].append(copy.deepcopy(rec["versions"][0])))
+    elif mismatch == "edited evidence":
+        store.update(RID, lambda rec: core.card(rec)["links"].pop())
+    elif mismatch == "batch":
+        store.update(RID, lambda rec: core.card(rec).update(items=["another choice"]))
+    elif mismatch == "deadline":
+        store.update(RID, lambda rec: rec.update(deadline=store.iso()))
+    elif mismatch == "test":
+        store.update(RID, lambda rec: rec.update(test=True))
+    elif mismatch == "own card":
+        store.update(RID, lambda rec: rec.update(agent=DEPUTY["agent"]))
+    hub.carry_waiting()
+    assert record.rows[-1].get("refused") and store.load(RID)["status"] == "pending"
+
+
+def test_repair_does_not_trust_an_unrecorded_answer(repair, record):
+    rec = store.load(RID)
+    answer = store.ANSWER.set(25)
+    try:
+        assert core.carry_repair(rec) != "ok"
+    finally:
+        store.ANSWER.reset(answer)
+    assert rec["status"] == "pending" and not record.rows
+
+
+def test_repair_declined_by_record_leaves_card_for_addressee(repair, record, monkeypatch, capsys):
+    _, argv = repair
+    def refuse(answer):
+        raise store.Refused("No active delegation for this approver.")
+    monkeypatch.setattr(record, "take", refuse)
+    with pytest.raises(SystemExit):
+        cli.main([*argv, "--approve"])
+    assert "No active delegation" in capsys.readouterr().err
+    assert not record.rows and store.load(RID)["status"] == "pending"
+
+
+@pytest.mark.parametrize("case", ["paused", "wrong session", "default", "test", "missing grant", "bad JSON",
+                                  "missing file", "same link", "hold", "offer", "personal", "prior reply"])
+def test_review_stops_before_submission(repair, record, monkeypatch, case):
+    review, argv = repair
+    if case == "paused":
+        record.deputy["live"] = False
+    elif case == "wrong session":
+        record.deputy["reach"]["session_id"] = "restored"
+    elif case == "default":
+        store.update(RID, lambda rec: rec.pop("target"))
+    elif case == "test":
+        monkeypatch.setenv("APPROVALS_TEST", "1")
+    elif case == "missing grant":
+        del review["decision"]
+    elif case == "same link":
+        review["evidence"] = review["pr"]
+    elif case == "hold":
+        store.update(RID, lambda rec: rec.update(sleep={"until": rec["deadline"]}))
+    elif case == "offer":
+        store.update(RID, lambda rec: core.card(rec).update(offer="Allow all future releases?"))
+    elif case == "personal":
+        store.update(RID, lambda rec: core.card(rec).update(own_yes=True))
+    elif case == "prior reply":
+        store.update(RID, lambda rec: store.event(rec, "comment", version=1, words="Wait for me."))
+    if case == "missing file":
+        argv[-1] += ".missing"
+    else:
+        with open(argv[-1], "w") as f:
+            f.write("{" if case == "bad JSON" else json.dumps(review))
+    with pytest.raises(SystemExit):
+        cli.main([*argv, "--approve"])
+    assert not record.rows and store.load(RID)["status"] == "pending"
+
+
+@pytest.mark.parametrize("result", ["missing", "failed", "timeout", "bad JSON", {"state": "closed"}, {"draft": True},
+                                    {"html_url": "https://github.com/example/other/pull/12"}, {"draft": None},
+                                    {"head": {"sha": "b" * 40}}, {"head": None}])
+def test_live_head_required_before_record_submission(repair, record, monkeypatch, result):
+    review, argv = repair
+    def github(args, **kw):
+        if result == "missing":
+            raise FileNotFoundError("gh")
+        if result == "timeout":
+            raise subprocess.TimeoutExpired(args, 15)
+        if result == "failed":
+            raise subprocess.CalledProcessError(1, args)
+        data = dict(html_url=review["pr"], head=dict(sha=review["head"]), state="open", draft=False)
+        output = "invalid" if result == "bad JSON" else json.dumps(data | result)
+        return subprocess.CompletedProcess(args, 0, stdout=output)
+    monkeypatch.setattr(cli.subprocess, "run", github)
+    with pytest.raises(SystemExit):
+        cli.main([*argv, "--approve"])
+    assert not record.rows and store.load(RID)["status"] == "pending"
+
+
+@pytest.mark.parametrize("pr", ["https://github.com/example/../pull/12", "https://github.com/./project/pull/12",
+                                "https://github.com/example/project/pull/12?ref=x",
+                                "https://github.com/example/%2e%2e/pull/12",
+                                "https://github.com@other.test/example/project/pull/12"])
+def test_only_canonical_github_urls_are_used_for_head_check(pr, monkeypatch):
+    monkeypatch.setattr(cli.subprocess, "run", lambda *a, **kw: pytest.fail("unexpected GitHub request"))
+    with pytest.raises(SystemExit):
+        cli._verify_repair_head({"pr": pr, "head": "a" * 40})

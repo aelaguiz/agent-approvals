@@ -1165,12 +1165,96 @@ def end_sleep(rec):
 POL_ID_RE = re.compile(r"^POL-\d+$")
 
 
+REPAIR_PR = re.compile(r"https://github[.]com/([A-Za-z0-9][A-Za-z0-9-]*)/((?![.]{1,2}/)[A-Za-z0-9_.-]+)/pull/([1-9][0-9]*)")
+REPAIR_CHECKS = {"code_reviewed", "checks_passed", "broken_case_verified_on_card", "no_exclusions"}
+REPAIR_FIELDS = REPAIR_CHECKS | {"decision", "card", "version", "target", "pr", "head", "evidence", "scope"}
+
+
+def repair_review_error(rec, deputy, review):
+    """Check the receipt against the version in hand. The record verifies the grant and the linked PR."""
+    if (not isinstance(review, dict) or review.keys() != REPAIR_FIELDS
+            or any(review[k] is not True for k in REPAIR_CHECKS)
+            or any(not isinstance(review[k], str) for k in REPAIR_FIELDS - REPAIR_CHECKS - {"version"})
+            or review["scope"] != "repair_release_only" or not re.fullmatch(r"D-[1-9][0-9]*", review["decision"])
+            or type(review["version"]) is not int):
+        return "The repair review needs the exact delegation, release scope and all four verified checks."
+    n = len(rec["versions"])
+    if (not n or not review["target"] or review["target"] != rec.get("target")
+            or review["card"] != rec["id"] or review["version"] != n):
+        return "The repair review must name this card, its current version and its named approver."
+    reach = deputy.get("reach") or {}
+    if (config.is_test_run() or deputy.get("live") is not True or deputy.get("test") is not False
+            or rec.get("test") is not False or not rec.get("agent")
+            or not reach.get("agent") or not reach.get("session_id") or reach["agent"] == rec.get("agent")
+            or reach["session_id"] == (rec.get("reach") or {}).get("session_id")):
+        return "Only the live deputy can review another agent's real repair release."
+    c = card(rec)
+    if (rec.get("status") != "pending" or rec.get("type") != "feature" or c.get("type") != "feature"
+            or any(c.get(k) for k in ("options", "parts", "items", "own_yes", "offer"))
+            or rec.get("sleep") or rec.get("offer") or cards.also_on(rec, n) or _not_callable(rec, n)):
+        return "A repair review covers a single pending release with no other decision or hold."
+    try:
+        if store.parse(rec.get("deadline")) <= store.now():
+            return "The release deadline has passed."
+    except (ValueError, TypeError):
+        return "The repair release needs a valid deadline."
+    pr, qa = review["pr"], review["evidence"]
+    links = [x[1] for x in c.get("links") or [] if isinstance(x, list) and len(x) == 2]
+    if (not REPAIR_PR.fullmatch(pr)
+            or not re.fullmatch(r"[0-9a-f]{40}", review["head"])
+            or not re.fullmatch(r"https://[a-zA-Z0-9.-]+(?:/[^\s<>|]*)?", qa)
+            or pr == qa or pr not in links or qa not in links):
+        return "Use the full PR head and separate HTTPS links for the PR and the broken-case QA on this card."
+
+
+def _accepted_repair(rec):
+    """Use the pending answer itself, never a review or approval flag supplied by a caller."""
+    source = store.record()
+    answer_id = store.ANSWER.get()
+    if not source or not answer_id:
+        return "A repair approval needs an answer accepted by the record."
+    a = next((row for row in source.answers() if row["id"] == answer_id), None)
+    if (not a or a["card"] != rec["id"] or a["version"] != len(rec["versions"])
+            or a.get("via") != "deputy" or a.get("what") != "call:approve"
+            or not isinstance(a.get("words"), str) or not a["words"].strip()
+            or a.get("items") is not None or a.get("until_at") is not None):
+        return "The record has no pending repair approval for this version."
+    detail = a.get("detail")
+    d = store.deputy() or {}
+    if (not isinstance(detail, dict) or detail.keys() != {"repair_review", "deputy_agent", "live"}
+            or detail["live"] is not True or detail["deputy_agent"] != (d.get("reach") or {}).get("agent")):
+        return "The record must confirm this repair approval came from the current live deputy."
+    review = detail["repair_review"]
+    if error := repair_review_error(rec, d, review):
+        return error
+    return a
+
+
 def call(rec, what, why, by, live, also=None, urgent=False, *, pol_id=None, pol_version=None, idempotency_key=None):
     """The deputy's 3-state call on the newest version:
     - "approve": auto-approve for the approver (live requires verified active_auto POL-* when pol_id is passed)
     - "bounce": BOUNCED_TO_MAKER — return unready card straight to maker without touching the approver's screen
     - "his": NEEDS_HUMAN — leave for the human approver (optionally with --also).
     Returns 'ok', or why nothing was recorded."""
+    return _call(rec, what, why, by, live, also, urgent, pol_id=pol_id, pol_version=pol_version,
+                 idempotency_key=idempotency_key)
+
+
+def carry_repair(rec):
+    return _call(rec, "approve", None, None, True, from_record=True)
+
+
+def _call(rec, what, why, by, live, also=None, urgent=False, *, pol_id=None, pol_version=None,
+          idempotency_key=None, from_record=False):
+    repair_review = None
+    if from_record:
+        if what != "approve" or not live or any(x is not None for x in (also, pol_id, pol_version, idempotency_key)) or urgent:
+            return "The record can only carry a single repair approval."
+        accepted = _accepted_repair(rec)
+        if isinstance(accepted, str):
+            return accepted
+        why, by = accepted["words"], accepted["detail"]["deputy_agent"]
+        repair_review = accepted["detail"]["repair_review"]
     if idempotency_key:
         if any(c.get("idempotency_key") == idempotency_key for c in rec.get("calls") or ()):
             return "ok"
@@ -1187,7 +1271,7 @@ def call(rec, what, why, by, live, also=None, urgent=False, *, pol_id=None, pol_
         names = ", ".join(sorted(team)) or "none"
         if what != "his" or also not in team or rec.get("target") is not None:
             return f"--also takes a team name with --his on a card for {config.settings()['approver_name']}. Configured names: {names}"
-    if rec.get("target") is not None:
+    if rec.get("target") is not None and repair_review is None:
         return "this card is for a different approver"
     if pol_id is not None:
         pol_id = str(pol_id).strip()
@@ -1227,6 +1311,8 @@ def call(rec, what, why, by, live, also=None, urgent=False, *, pol_id=None, pol_
                 return str(err)
     now = store.now()
     extra = {"also": also} if also is not None else {}
+    if repair_review is not None:
+        extra["repair_review"] = repair_review
     if urgent:
         extra["urgent"] = True
     if pol_id is not None:
@@ -1271,6 +1357,7 @@ def call(rec, what, why, by, live, also=None, urgent=False, *, pol_id=None, pol_
         rec["decision"] = {
             "verdict": "approved", "version": n, "by": by, "where": "deputy", "approved_by_role": "deputy",
             "why": why, "words": None, "at": store.iso(),
+            **({"repair_review": repair_review} if repair_review is not None else {}),
             **({"pol_id": pol_id} if pol_id is not None else {}),
             **({"pol_version": pol_version} if pol_version is not None else {}),
         }

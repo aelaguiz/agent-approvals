@@ -1503,6 +1503,8 @@ class Listener:
                     def _carry_deputy_call(rec):
                         if len(rec["versions"]) != n:
                             return "stale"
+                        if isinstance(detail, dict) and "repair_review" in detail:
+                            return core.carry_repair(rec)
                         return core.call(
                             rec, what.split(":")[1], words, d["reach"]["agent"],
                             bool(detail["live"]), detail.get("also"),

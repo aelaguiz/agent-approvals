@@ -1589,7 +1589,8 @@ def _small_state(rec):
         return f"↩️ Auto-approval taken back by {who}, {at}"
     if auto_approved(rec):
         at = when(datetime.fromisoformat(d["at"]))
-        return f"🤖 Approved for you by {esc(d['by'])}, {at}"
+        for_whom = who if d.get("repair_review") else "you"
+        return f"🤖 Approved for {for_whom} by {esc(d['by'])}, {at}"
     if status in ("approved", "declined"):
         mark, verb = ("✅", "Picked" if d.get("choice") else "Approved") if status == "approved" else ("❌", "Declined")
         at = when(datetime.fromisoformat(d["at"])) if d.get("at") else ""
@@ -2180,6 +2181,10 @@ def decision_line(rec, card):
         return (f"↩️ Auto-approval taken back by {who}, {when(datetime.fromisoformat(tb['at']))}. "
                 f"{esc(approval['by'])} had approved it: {esc(approval['why'])}")
     elif auto_approved(rec):
+        if review := d.get("repair_review"):
+            return (f"🤖 Approved for {who} by {esc(d['by'])} under {esc(review['decision'])}, {at}. "
+                    f"{esc(d['why'])} <{esc(review['pr'])}|PR at {esc(review['head'][:10])}> · "
+                    f"<{esc(review['evidence'])}|QA evidence>")
         pick = f", taking the card's pick, {esc(d['choice'])}" if d.get("choice") else ""
         return f"🤖 Approved for you by {esc(d['by'])}{pick}, {at}: {esc(d.get('why') or '')}"
     elif verdict == "approved" and not card.get("parts"):
