@@ -607,15 +607,16 @@ def local_create(rec_without_id, media=None):
     if not target:
         _check_new_ask(rec_without_id, None, ())
     with locked():
-        if rec_without_id.get("submit_key"):
-            existing = local_all(shared=False, fresh=True)
-            _check_submit_key(rec_without_id, existing)
-        if target:
-            target_records = (
+        existing = None
+        if rec_without_id.get("submit_key") or target:
+            existing = (
                 (held.all(shared=True, fresh=True) if isinstance(held, Record) else held.all(shared=True))
                 if held else local_all(shared=True, fresh=True)
             )
-            _check_new_ask(rec_without_id, target, target_records)
+        if rec_without_id.get("submit_key"):
+            _check_submit_key(rec_without_id, existing)
+        if target:
+            _check_new_ask(rec_without_id, target, existing)
         if held:
             try:
                 return held.create(rec_without_id, media)

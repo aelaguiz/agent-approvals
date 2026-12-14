@@ -1098,9 +1098,12 @@ def cmd_recover(a):
     ts = explicit_ts or saved_ts
     if not ts:
         raise store.Refused(
-            f"{rid} has no saved Slack receipt locally or on the hub. Check Slack first: "
+            f"{rid} has no saved Slack receipt locally or on the hub. Independently check the target Slack channel "
+            f"and confirm no submit is still in flight first: "
             f"if {rid} is already in Slack, run `approvals recover {rid} --ts <slack_ts>`; "
-            f"if nothing was posted, run `approvals withdraw {rid} --why \"...\"` and submit again."
+            f"if you verified nothing was posted and no submit is running, run `approvals withdraw {rid} \"<why>\"`, "
+            f"verify `approvals show {rid}` reads `withdrawn`, then submit once "
+            f"(passing `--allow-parallel \"<why>\"` if the card has an `about` target)."
         )
 
     if saved_ts and ts == saved_ts:

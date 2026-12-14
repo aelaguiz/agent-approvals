@@ -31,6 +31,10 @@ log = logging.getLogger("approvals")
 RID = re.compile(r"^[A-Z]+-\d+$")
 FILE_NAME = re.compile(r"^[0-9a-f]{64}\.[a-z0-9]+$")
 TIMEOUT = 30
+# local_create can span a fresh Record._look() (GET /api/cards plus batched POST /api/cards/read),
+# lock waits, and POST /api/cards; 65s mitigates slow creates while staying under reverse-proxy
+# read timeouts (100s) without guaranteeing completion.
+CREATE_TIMEOUT = 65
 DEFAULT_PORT = 8790
 _CREATE_LOCK = threading.Lock()
 
@@ -114,7 +118,11 @@ class Client:
                 raise store.StoreError(f"the approvals hub on {config.hub()} ({self.url}) isn't answering: {e}")
 
     def create(self, rec, media=None):
-        return self.call("POST", "/records", {"record": rec, **({"media": media} if media else {})})[1]["record"]
+        return self.call(
+            "POST", "/records",
+            {"record": rec, **({"media": media} if media else {})},
+            timeout=CREATE_TIMEOUT,
+        )[1]["record"]
 
     def record_prep_run(self, command, card_type, seat, card_id=None):
         payload = {"command": command, "card_type": card_type, "seat": seat,
