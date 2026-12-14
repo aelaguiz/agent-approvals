@@ -1,0 +1,89 @@
+from copy import deepcopy
+
+import pytest
+
+from approvals import cli, core, reach, store
+
+
+@pytest.fixture
+def bounced_card(monkeypatch):
+    requester = {"session_id": "current", "seat": {"pod": "feature", "copy": "lead"}}
+    successor = {"session_id": "successor", "seat": {"pod": "feature", "copy": "editor"}}
+    card = {
+        "id": "AP-100", "status": "bounced", "agent": "feature-lead", "reach": requester,
+        "thread_ts": "1700000000.123456", "decides": {"id": "F-100"},
+        "versions": [{"n": 1}, {"n": 2}], "calls": [{"version": 2, "call": "bounce"}],
+        "events": [{"kind": "bounced", "version": 2, "by": "Reviewer", "why": "Show the result"}],
+        "outbox": [{"kind": "bounced", "ref": "336da8", "delivered_at": "2026-12-12T10:03:30+00:00"}],
+    }
+    sent = []
+    monkeypatch.setattr(store, "load", lambda _: deepcopy(card))
+    monkeypatch.setattr(store, "update", lambda _, change: change(card))
+    monkeypatch.setattr(reach, "capture", lambda: requester)
+    monkeypatch.setattr(cli, "_destination", lambda *args: successor)
+    monkeypatch.setattr(cli.slackapi, "note", lambda thread, line, **kwargs: sent.append(thread))
+    monkeypatch.setattr(core, "refresh_and_clear", lambda _: None)
+    return card, sent
+
+
+def test_bounced_card_transfers_without_changing_its_review(bounced_card):
+    card, sent = bounced_card
+    before = deepcopy(card)
+    cli.main(["transfer", card["id"], "--to-agent", "feature-editor", "--if-current", "2", "0"])
+
+    assert card["agent"] == "feature-editor"
+    assert card["owner_revision"] == 1
+    assert card["events"][:-1] == before["events"]
+    assert card["events"][-1]["kind"] == "transferred"
+    for key in ("calls", "versions", "decides", "status", "outbox", "thread_ts"):
+        assert card[key] == before[key]
+    assert sent == [before["thread_ts"]]
+
+
+def test_accepted_successor_can_take_one_unread_expiry_notice(bounced_card, monkeypatch):
+    card, sent = bounced_card
+    monkeypatch.setattr(reach, "capture", lambda: {
+        "session_id": "successor", "seat": {"pod": "feature", "copy": "editor"},
+    })
+    card.update(status="expired", decision={"verdict": "expired", "version": 2}, outbox=[{
+        "kind": "expired", "ref": "original-notice", "attempts": 4, "waiting_for_agent": True,
+    }])
+
+    cli.main(["transfer", card["id"], "--to-agent", "feature-editor", "--if-current", "2", "0"])
+
+    assert card["agent"] == "feature-editor"
+    assert card["status"] == "expired"
+    assert card["decision"] == {"verdict": "expired", "version": 2}
+    assert [(item["kind"], item["ref"], item["attempts"]) for item in card["outbox"]] == [
+        ("expired", "original-notice", 0),
+    ]
+    assert sent == [card["thread_ts"]]
+
+
+def test_open_native_card_transfer_does_not_post_to_slack(bounced_card):
+    card, sent = bounced_card
+    card.update(status="pending", thread_ts=None, outbox=[])
+
+    cli.main(["transfer", card["id"], "--to-agent", "feature-editor", "--if-current", "2", "0"])
+
+    assert card["agent"] == "feature-editor"
+    assert card["decides"] == {"id": "F-100"}
+    assert card["status"] == "pending"
+    assert card["thread_ts"] is None
+    assert sent == []
+
+
+@pytest.mark.parametrize("changed", [{"owner_revision": 1}, {"versions": [{"n": 3}]}])
+def test_approval_transfer_checks_snapshot_inside_the_write(bounced_card, monkeypatch, changed):
+    card, sent = bounced_card
+
+    def update(_, change):
+        card.update(changed)
+        return change(card)
+
+    monkeypatch.setattr(store, "update", update)
+    with pytest.raises(SystemExit):
+        cli.main(["transfer", card["id"], "--to-agent", "feature-editor", "--if-current", "2", "0"])
+    assert card["agent"] == "feature-lead"
+    assert len(card["events"]) == 1
+    assert sent == []

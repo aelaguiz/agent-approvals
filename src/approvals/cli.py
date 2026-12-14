@@ -1297,7 +1297,8 @@ def _post_transfer(rec, line):
 
 
 def _transferable(rec):
-    return rec["status"] in store.IN_PROGRESS or (
+    # The deputy returned a bounced card to its requester for revision.
+    return rec["status"] in store.IN_PROGRESS or rec["status"] == "bounced" or (
         rec["status"] == "expired"
         and any(item["kind"] == "expired" and not item.get("to")
                 and not (item.get("delivered_at") or item.get("seen_by_agent") or item.get("acked_at"))
@@ -1313,6 +1314,9 @@ def cmd_transfer(a):
     def transfer(r):
         if not _transferable(r):
             raise store.Refused(f"{a.id} is {r['status']}. A transfer needs an open card or an unread expiry notice.")
+        expected = getattr(a, "if_current", None)
+        if expected is not None and tuple(expected) != (r["versions"][-1]["n"], r.get("owner_revision", 0)):
+            raise store.Refused(f"{a.id} changed version or requester. Read the current card before transferring it.")
         if dest is None:
             raise store.Refused(f"{a.id} changed while finding its new owner. Try the transfer again.")
         mine = bool(me.get("session_id") and pods.name(me.get("seat")) == a.to_agent)
@@ -2155,6 +2159,8 @@ def main(argv=None):
     s = sub.add_parser("transfer", help="hand an open card and its thread to another pod seat so it can post the next version")
     s.add_argument("id")
     s.add_argument("--to-agent", required=True, metavar="SEAT", help="the pod-and-copy name of the new owner's seat")
+    s.add_argument("--if-current", nargs=2, type=int, metavar=("VERSION", "OWNER_REVISION"),
+                   help="transfer only the recorded card version and requester revision")
     s.add_argument("--reason", metavar="WHY")
     s.set_defaults(fn=cmd_transfer)
 
