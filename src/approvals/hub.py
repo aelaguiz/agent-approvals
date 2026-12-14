@@ -362,7 +362,7 @@ class Handler(BaseHTTPRequestHandler):
             if method == "GET" and parts == ["due"]:
                 recs, machine = store.local_all(shared=True), q.get("machine", [""])[0]
                 if self.server.due_routes is None:
-                    routes = store.decision_routes(core.decision_candidates(recs))
+                    routes = store.decision_routes(core.decision_candidates(recs), from_record=True)
                 else:
                     routes = self.server.due_routes(recs)
                 due, strays = core.to_deliver(recs, machine, store.local_reviewer(), store.local_deputy(), routes)
@@ -371,7 +371,7 @@ class Handler(BaseHTTPRequestHandler):
                 items = self._body().get("items")
                 if not isinstance(items, list) or len(items) > 200:
                     return self._send(400, {"error": "Expected up to 200 card decisions"})
-                return self._send(200, {"routes": store.decision_routes(items)})
+                return self._send(200, {"routes": store.decision_routes(items, from_record=True)})
             if method == "GET" and parts == ["history"]:
                 one = lambda k: q.get(k, [None])[0]
                 return self._send(200, {"records": store.local_history(one("agent"), one("type"), one("since"),

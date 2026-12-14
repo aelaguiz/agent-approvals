@@ -59,7 +59,7 @@ def test_machine_polls_share_swept_routes_but_delivery_checks_the_exact_ref(hubb
         records.append(rec)
         return {"card": card, "ref": rec["outbox"][0]["ref"]}
 
-    def project(items):
+    def project(items, *, from_record=False):
         lookups.append(items)
         return {f"{item['card']}:{item['ref']}": process if item == first else job for item in items}
 
@@ -181,7 +181,7 @@ def test_confirm_decision_route_through_the_same_delivery_endpoint(hubbox, monke
     candidates = [{"card": rec["id"], "ref": ref}]
     routes = {f"{rec['id']}:{ref}": {"machine": "current", "provider_session": "leader"}}
     monkeypatch.setattr(store, "local_all", lambda **kw: [rec])
-    monkeypatch.setattr(store, "decision_routes", lambda items: routes if items == candidates else {})
+    monkeypatch.setattr(store, "decision_routes", lambda items, **_: routes if items == candidates else {})
     assert client.due("previous") == ([], [])
     assert client.due("current") == ([[rec["id"], ref]], [])
     assert client.call("POST", "/due", {"items": candidates}) == (200, {"routes": routes})

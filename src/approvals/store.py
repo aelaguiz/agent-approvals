@@ -186,11 +186,11 @@ def all_records(shared=False):
     return h.records() if h else local_all(shared)
 
 
-def decision_routes(items):
+def decision_routes(items, *, from_record=False):
     """Unknown routes hold these direct decisions while other deliveries keep moving."""
     if not items:
         return {}
-    source = hub_client() or record()
+    source = record() if from_record else hub_client() or record()
     if not source:
         return {}
     routes = {}
