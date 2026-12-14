@@ -12,7 +12,6 @@ def test_feature_is_first_class_card_type_and_in_primitive_check_types():
     assert "feature" in reader.PRIMITIVE_CHECK_TYPES
     section = cli._type_section("feature")
     assert section.startswith("## feature\n")
-    assert "approvals guide feature" in section
 
 
 def test_guide_feature_loads_feature_corrections_and_visual_check(monkeypatch, capsys):
@@ -43,7 +42,6 @@ def test_read_with_type_feature_runs_6_intuition_preflight_and_lists_artifacts(t
     prep_file = tmp_path / "prep_runs.json"
     monkeypatch.setenv("APPROVALS_PREP_FILE", str(prep_file))
     monkeypatch.setattr(cli, "_prep_seat", lambda explicit=None: "feature-lead")
-    monkeypatch.setattr(cli, "_unnamed_corrections", lambda card, held: [])
     monkeypatch.setattr(cli, "_found_citations", lambda card: [])
     monkeypatch.setattr(cli, "_suggest_names", lambda *a, **kw: None)
     monkeypatch.setattr(config, "settings", lambda: {"approver_name": "Amir", "id_prefix": "AP"})

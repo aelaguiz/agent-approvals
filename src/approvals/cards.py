@@ -972,8 +972,11 @@ def header(text):
     return {"type": "header", "text": {"type": "plain_text", "text": text, "emoji": True}}
 
 
+SECTION_LENGTH = 2990
+
+
 def md(text):
-    text = text if len(text) <= 2990 else text[:2985] + "..."
+    text = text if len(text) <= SECTION_LENGTH else text[:SECTION_LENGTH - 5] + "..."
     return {"type": "section", "text": {"type": "mrkdwn", "text": text}}
 
 
@@ -1813,10 +1816,19 @@ def _body(rec, n, mode, compact=False):
     blocks += _journey(rec, n)
     blocks += _gallery(rec, n, stacked=mode == "view")
     blocks.append({"type": "divider"})
+    facts = [f"*{esc(k)}*\n{bullets(esc(val))}" for k, val in card["facts"]]
     if compact:
-        blocks.append(md("\n".join(f"*{esc(k)}:* {esc(val)}" for k, val in card["facts"])))
-    else:
-        blocks += [md(f"*{esc(k)}*\n{bullets(esc(val))}") for k, val in card["facts"]]
+        facts = ["\n".join(f"*{esc(k)}:* {esc(val)}" for k, val in card["facts"])]
+    for fact in facts:
+        # Show every selected step, even on a long or compact withdrawal card.
+        if card.get("job_withdrawal") or card.get("if_declined"):
+            while len(fact) > SECTION_LENGTH:
+                split = fact.rfind(" ", 0, SECTION_LENGTH)
+                if split <= 0:
+                    split = SECTION_LENGTH
+                blocks.append(md(fact[:split]))
+                fact = fact[split:].lstrip()
+        blocks.append(md(fact))
     return blocks
 
 

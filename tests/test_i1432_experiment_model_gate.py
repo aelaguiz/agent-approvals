@@ -198,7 +198,6 @@ def test_cmd_read_withholds_receipt_when_experiment_model_missing(tmp_path, monk
     prep_file = tmp_path / "prep_runs.json"
     monkeypatch.setenv("APPROVALS_PREP_FILE", str(prep_file))
     monkeypatch.setattr(cli, "_prep_seat", lambda explicit=None: explicit or "product-play-undecided-v2")
-    monkeypatch.setattr(cli, "_unnamed_corrections", lambda card, held: [])
     monkeypatch.setattr(cli, "_found_citations", lambda card: [])
     monkeypatch.setattr(cli, "_suggest_names", lambda *a, **kw: None)
     monkeypatch.setattr(config, "settings", lambda: {"approver_name": "Amir", "id_prefix": "AP"})

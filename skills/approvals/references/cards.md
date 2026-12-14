@@ -569,7 +569,7 @@ For new experiment-start or build-and-test proposals, attach the live 2-tab form
 
 A feature deck, design direction pick, or build go-ahead for a user-facing feature or surface. The approver judges what players or customers will see and do, today beside proposed, and whether the design and build plan are worth shipping.
 
-Run `approvals guide feature` first so open feature-design corrections load into `corrections_seen`, and run `approvals read <card.json>` (or `approvals read --type feature <card.json>`) so the cold reader runs the 6-intuition pre-flight check against the rendered visuals, Slide-2 journey strip, and linked `PL-…`/`RQ-…` records before `approvals submit`.
+Run `approvals read <card.json>` (or `approvals read --type feature <card.json>`) so the cold reader runs the 6-intuition pre-flight check against the rendered visuals, Slide-2 journey strip, and linked `PL-…`/`RQ-…` records before `approvals submit`.
 
 - **Must include:** rendered mocks or screenshots (today beside proposed), exact player-facing wording, and — whenever a yes triggers software or host changes — the linked `PL-…` plan and `RQ-…` requirements list (pure design-direction picks without premature build plans and focused single-screen tweaks need no multi-step journey or build plan yet).
 - **Good facts:** what user evidence or problem drove this, what a yes covers vs does not cover, and any real downside or tradeoff.

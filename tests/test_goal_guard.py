@@ -167,7 +167,6 @@ def test_cmd_submit_enforces_goal_guard_and_strips_unlinked_reason_from_card(mon
     monkeypatch.setattr(cli, "_check_cited_attribution", lambda card: None)
     monkeypatch.setattr(cli, "_enforce_submit_prep_gate", lambda card, a: None)
     monkeypatch.setattr(cli, "_check_human_routing", lambda card, a, target: None)
-    monkeypatch.setattr(cli, "_unnamed_corrections", lambda card, held: [])
     monkeypatch.setattr(cli, "_submit_one", fake_submit_one)
     monkeypatch.setattr(cli, "_suggest_names", lambda *args, **kwargs: None)
     monkeypatch.setattr(slackapi, "read_thread", lambda thread: None)

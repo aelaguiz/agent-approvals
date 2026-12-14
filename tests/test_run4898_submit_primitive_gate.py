@@ -115,7 +115,6 @@ def test_reader_auto_fallback_and_reader_unavailable_outage_escape(tmp_path, mon
     prep_file = tmp_path / "prep_runs.json"
     monkeypatch.setenv("APPROVALS_PREP_FILE", str(prep_file))
     monkeypatch.setattr(cli, "_prep_seat", lambda explicit=None: explicit or "feature-lead")
-    monkeypatch.setattr(cli, "_unnamed_corrections", lambda card, held: [])
     monkeypatch.setattr(cli, "_found_citations", lambda card: [])
     monkeypatch.setattr(cli, "_suggest_names", lambda *a, **kw: None)
     monkeypatch.setattr(config, "settings", lambda: {"approver_name": "Amir", "id_prefix": "AP"})
@@ -154,7 +153,6 @@ def test_cmd_read_does_not_record_receipt_without_valid_primitive_check(tmp_path
     prep_file = tmp_path / "prep_runs.json"
     monkeypatch.setenv("APPROVALS_PREP_FILE", str(prep_file))
     monkeypatch.setattr(cli, "_prep_seat", lambda explicit=None: explicit or "feature-lead")
-    monkeypatch.setattr(cli, "_unnamed_corrections", lambda card, held: [])
     monkeypatch.setattr(cli, "_found_citations", lambda card: [])
     monkeypatch.setattr(cli, "_suggest_names", lambda *a, **kw: None)
     monkeypatch.setattr(config, "settings", lambda: {"approver_name": "Amir", "id_prefix": "AP"})
@@ -183,7 +181,6 @@ def test_cmd_read_withholds_receipt_and_exits_nonzero_when_reader_flags_no(tmp_p
     prep_file = tmp_path / "prep_runs.json"
     monkeypatch.setenv("APPROVALS_PREP_FILE", str(prep_file))
     monkeypatch.setattr(cli, "_prep_seat", lambda explicit=None: explicit or "feature-lead")
-    monkeypatch.setattr(cli, "_unnamed_corrections", lambda card, held: [])
     monkeypatch.setattr(cli, "_found_citations", lambda card: [])
     monkeypatch.setattr(cli, "_suggest_names", lambda *a, **kw: None)
     monkeypatch.setattr(config, "settings", lambda: {"approver_name": "Amir", "id_prefix": "AP"})

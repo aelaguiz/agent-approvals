@@ -35,6 +35,70 @@ def card_file(tmp_path, **kw):
     return str(p)
 
 
+@pytest.mark.parametrize("extra_facts", [[], [[f"Detail {i}", "A supporting fact"] for i in range(48)]],
+                         ids=["separate facts", "combined facts"])
+def test_withdrawal_choices_are_shown_with_exact_scope(tmp_path, extra_facts):
+    approval = dict(outcome="superseded", plan="PLAN-1", steps="all", successor="WORK-2",
+                    revision=1, terms=10, reason="The replacement is ready.")
+    decline = dict(outcome="declined", plan="PLAN-1", steps=[dict(k=1, j=2, revision=3), dict(k=2, j=1, revision=4)],
+                   revision=1, terms=10, reason="The rest can continue.")
+    card = cli._load_card(card_file(tmp_path, about="WORK-1", approves="Use the updated proposal.",
+                                   job_withdrawal=approval, if_declined=decline,
+                                   facts=[["If approved · Work", "WORK-9"], ["Budget", "$100"], *extra_facts]))
+    expected = [
+        ["If approved", "Replace"],
+        ["If approved · Work", "WORK-1"],
+        ["If approved · Plan", "PLAN-1"],
+        ["If approved · Steps", "All remaining steps"],
+        ["If approved · Successor", "WORK-2"],
+        ["If declined", "Withdraw"],
+        ["If declined · Work", "WORK-1"],
+        ["If declined · Plan", "PLAN-1"],
+        ["If declined · Steps", "1.2 (revision 3), 2.1 (revision 4)"],
+        ["Budget", "$100"],
+    ]
+    assert card["facts"] == expected + extra_facts
+    assert card["job_withdrawal"] == approval and card["if_declined"] == decline
+    changed = dict(card)
+    del changed["job_withdrawal"]
+    revised = cli._load_card(card_file(tmp_path, **changed))
+    assert revised["facts"] == expected[5:] + extra_facts
+    blocks = cards.card_blocks(make_rec(card), 1)
+    texts = [block["text"]["text"] for block in blocks if block["type"] == "section"]
+    if extra_facts:
+        assert any(all(f"*{label}:* {value}" in text for label, value in expected) for text in texts)
+    else:
+        assert all(f"*{label}*\n{value}" in texts for label, value in expected)
+
+
+def test_long_withdrawal_shows_even_the_last_step(tmp_path):
+    steps = [dict(k=2, j=i, revision=4) for i in range(1, 251)]
+    scope = dict(outcome="cancelled", plan="PLAN-1", steps=steps, revision=1, terms=10, reason="Replaced.")
+    draft = cli._load_card(card_file(tmp_path, about="WORK-1", job_withdrawal=scope))
+    blocks = cards.card_blocks(make_rec(draft), 1)
+    text = " ".join(block["text"]["text"] for block in blocks if block["type"] == "section")
+    assert "2.250 (revision 4)" in text
+
+
+@pytest.mark.parametrize("draft", [{}, {"about": "WORK-9"}])
+def test_revised_withdrawal_uses_the_saved_target(tmp_path, slack, draft):
+    rec = saved()
+    first = rec["versions"][0]["card"]
+    first["about"] = "WORK-1"
+    store.save(rec)
+    scope = dict(outcome="cancelled", plan="PLAN-1", steps="all", revision=1, terms=10, reason="No more work needed.")
+    path = card_file(tmp_path, changes="Corrected the title.", answers="correction: The title was out of date.",
+                     job_withdrawal=scope, **draft)
+    cli.main(["revise", rec["id"], path])
+    original, revised = store.load(rec["id"])["versions"]
+    assert original["card"] == first
+    assert revised["card"]["about"] == "WORK-1"
+    assert revised["card"]["facts"][:4] == [
+        ["If approved", "Cancel"], ["If approved · Work", "WORK-1"],
+        ["If approved · Plan", "PLAN-1"], ["If approved · Steps", "All remaining steps"],
+    ]
+
+
 def test_a_reply_on_a_declined_card_still_reaches_the_agent():
     rec = saved()
     core.decide(rec, 1, "declined", "UAPPROVER")

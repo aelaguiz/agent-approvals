@@ -20,7 +20,6 @@ def _stub_submit_helpers(monkeypatch):
     monkeypatch.setattr(cli, "_enforce_submit_prep_gate", lambda *a, **kw: None)
     monkeypatch.setattr(cli, "_check_cited_attribution", lambda *a, **kw: None)
     monkeypatch.setattr(cli, "_check_human_routing", lambda *a, **kw: None)
-    monkeypatch.setattr(cli, "_unnamed_corrections", lambda *a, **kw: [])
     monkeypatch.setattr(cli, "_suggest_names", lambda *a, **kw: None)
     monkeypatch.setattr(cli, "_publish_journey", lambda *a, **kw: None)
     monkeypatch.setattr(cli, "_share_pictures", lambda *a, **kw: None)

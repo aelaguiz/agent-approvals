@@ -19,9 +19,64 @@ from uuid import uuid4
 from . import cards, clock_guard, config, core, goal_guard, journey, pictures, pods, reach, reader, slackapi, store, transcripts
 
 
-def _load_card(path):
+def _load_card(path, *, about=None):
     text = sys.stdin.read() if path == "-" else Path(path).read_text()
-    return json.loads(text)
+    card = json.loads(text)
+    if not isinstance(card, dict):
+        raise ValueError("expected a JSON object")
+    choices = (
+        ("job_withdrawal", "If approved", {"cancelled": "Cancel", "superseded": "Replace"}),
+        ("if_declined", "If declined", {"declined": "Withdraw"}),
+    )
+    # A revision can copy the last displayed facts and remove one or both choices.
+    facts = card.get("facts") or []
+    if isinstance(facts, list):
+        for _, label, _ in choices:
+            labels = {label + suffix for suffix in (" · Work", " · Plan", " · Steps", " · Successor")}
+            if any(isinstance(pair, list) and len(pair) == 2 and pair[0] == label + " · Work" for pair in facts):
+                facts = [pair for pair in facts if not (isinstance(pair, list) and len(pair) == 2
+                         and isinstance(pair[0], str) and pair[0] in labels | {label})]
+                card["facts"] = facts
+    if not any(card.get(field) is not None for field, _, _ in choices):
+        return card
+
+    work = about or card.get("about")
+    shown = []
+    for field, when, actions in choices:
+        scope = card.get(field)
+        if scope is None:
+            continue
+        if not isinstance(scope, dict) or not isinstance(scope.get("outcome"), str) or scope["outcome"] not in actions:
+            raise store.Refused(f"{field} needs a valid withdrawal outcome.")
+        plan, steps, successor = (scope.get(key) for key in ("plan", "steps", "successor"))
+        ids = (work, plan) if successor is None else (work, plan, successor)
+        if not all(isinstance(value, str) and store.RECORD_TARGET.fullmatch(value) for value in ids):
+            raise store.Refused(f"{field} needs the work and plan IDs and the successor ID when there is one.")
+        if (scope["outcome"] == "superseded") != (successor is not None):
+            raise store.Refused(f"{field} needs a successor only when replacing work.")
+        if steps == "all":
+            steps = "All remaining steps"
+        elif isinstance(steps, list) and steps and all(
+            isinstance(step, dict) and all(type(step.get(key)) is int for key in ("k", "j", "revision"))
+            for step in steps
+        ):
+            steps = ", ".join(f"{step['k']}.{step['j']} (revision {step['revision']})" for step in steps)
+        else:
+            raise store.Refused(f"{field} needs all remaining steps or exact step addresses and revisions.")
+        shown.extend([[when, actions[scope["outcome"]]], [f"{when} · Work", work],
+                      [f"{when} · Plan", plan], [f"{when} · Steps", steps]])
+        if successor is not None:
+            shown.append([f"{when} · Successor", successor])
+
+    facts = card.get("facts") or []
+    if not isinstance(facts, list):
+        raise store.Refused("facts must be a list of [label, value] pairs.")
+    card["about"] = work
+    reserved = {label for label, _ in shown}
+    card["facts"] = shown + [fact for fact in facts if not (
+        isinstance(fact, list) and len(fact) == 2 and isinstance(fact[0], str) and fact[0] in reserved
+    )]
+    return card
 
 
 def _die(msg):
@@ -77,30 +132,15 @@ _PERSON_ASKED = ("{id} goes to {to}. When it is done, the record moves the perso
                  "word to them, else pd tie PER-… {id} (pd search <name> --kind person finds them; pd person new makes one).")
 
 
-def _unnamed_corrections(card, held):
-    """The open corrections for the card's type, when its corrections_seen doesn't name every one of them by id;
-    else none. held keeps each type's, read once from the record per command."""
-    if card.get("type") not in cards.TYPES:
-        return []
-    if card["type"] not in held:
-        held[card["type"]] = store.corrections(card["type"])
-    seen = card.get("corrections_seen")
-    named = {i for i in seen if isinstance(i, str)} if isinstance(seen, list) else set()
-    open_ones = held[card["type"]]
-    return open_ones if any(c["id"] not in named for c in open_ones) else []
-
-
-def _print_corrections(card_type, open_ones, file):
-    ids = ", ".join(f'"{c["id"]}"' for c in open_ones)
-    print(f"Open corrections for {card_type} cards, left by earlier ones, printed below. A new {card_type} card "
-          f"names each in its JSON: \"corrections_seen\": [{ids}]", file=file)
+def _print_corrections(card_type, open_ones):
+    print(f"Open corrections for {card_type} cards")
     for c in open_ones:
-        print(f"\n{c['id']} {c['title']}\n  " + c["says"].strip().replace("\n", "\n  "), file=file)
+        print(f"\n{c['id']} {c['title']}\n  " + c["says"].strip().replace("\n", "\n  "))
         line = c.get("line")
         if line:
             at = cards.local(datetime.fromisoformat(line["at"]))
             said = at.strftime("%b ") + str(at.day) + ", " + at.strftime("%I:%M %p").lstrip("0").lower()
-            print(f"  {line['by']}, {said} on {line['card']}: " + line["words"].strip().replace("\n", "\n  "), file=file)
+            print(f"  {line['by']}, {said} on {line['card']}: " + line["words"].strip().replace("\n", "\n  "))
 
 
 # The skill's reference for writing each type of card. The installed command carries its own copy (pyproject.toml);
@@ -290,7 +330,7 @@ def cmd_guide(a):
               f"record answers. How to write the card is below.\n")
     else:
         if open_ones:
-            _print_corrections(a.type, open_ones, sys.stdout)
+            _print_corrections(a.type, open_ones)
         else:
             print(f"No open corrections for {a.type} cards.")
         print()
@@ -374,13 +414,11 @@ def cmd_read(a):
     override_type = getattr(a, "card_type", None)
     for path in a.card:
         try:
-            card = json.loads(Path(path).read_text())
-            if not isinstance(card, dict):
-                raise ValueError("expected a JSON object")
+            card = _load_card(path)
             if override_type:
                 card["type"] = override_type
             loaded.append(card)
-        except (OSError, UnicodeError, ValueError) as e:
+        except (OSError, UnicodeError, ValueError, store.Refused) as e:
             print(f"{path}: {e}", file=sys.stderr)
             raise SystemExit(2)
     for card in loaded:
@@ -391,9 +429,12 @@ def cmd_read(a):
                                       card_id=card.get("id") or card.get("continues"))
             except Exception:
                 pass
+    open_by_type = {}
     try:
-        held = {}
-        unnamed = [_unnamed_corrections(card, held) for card in loaded]
+        for card in loaded:
+            card_type = card.get("type")
+            if card_type in cards.TYPES and card_type not in open_by_type:
+                open_by_type[card_type] = store.corrections(card_type)
     except store.StoreError as e:
         _die(f"Cannot read the open corrections: {e}")
     try:
@@ -468,13 +509,14 @@ def cmd_read(a):
                     stderr = stderr.decode(errors="replace")
                 tail = "\n".join((output + "\n" + stderr).strip().splitlines()[-20:])
                 print(f"{path}: reader {reason}" + (f"\n{tail}" if tail else ""), file=sys.stderr)
-    for path, card, open_ones, cited in zip(a.card, loaded, unnamed, cited_per_card):
+    for path, card, cited in zip(a.card, loaded, cited_per_card):
+        open_ones = open_by_type.get(card.get("type"), [])
         needs_primitives = card.get("type") in reader.PRIMITIVE_CHECK_TYPES
         prep_lines = _prep_check_lines(card.get("type"), card=card)
         if open_ones or cited or needs_primitives or prep_lines:
             print(f"\n{path}:" if len(loaded) > 1 else "")
         if open_ones:
-            _print_corrections(card["type"], open_ones, sys.stdout)
+            _print_corrections(card["type"], open_ones)
         if cited:
             print("Cited cards:")
             for c in cited:
@@ -726,8 +768,6 @@ def cmd_submit(a):
                 slackapi.read_thread(thread)
             except Exception as e:
                 print(f"The linked thread won't show the card: {core.one_line(e)}; link the approval card there yourself.", file=sys.stderr)
-    held = {}
-    unnamed = [_unnamed_corrections(card, held) for card in loaded]
     posted = []
     if len(loaded) > 1:
         if not getattr(a, "set_id", None):
@@ -749,10 +789,6 @@ def cmd_submit(a):
                     file=sys.stderr,
                 )
             raise
-        if unnamed[i - 1]:
-            print(f"{posted[-1]['id']} named none or not all of its type's open corrections in corrections_seen.",
-                  file=sys.stderr)
-            _print_corrections(card["type"], unnamed[i - 1], sys.stderr)
         if card.get("type") in ("email", "reply") and not str(card.get("about") or "").startswith("PER-"):
             print(_PERSON_ASKED.format(id=posted[-1]["id"], to=cards.recipients_line(card)), file=sys.stderr)
     for rec in posted:
@@ -785,8 +821,7 @@ def _submit_one(card, a, set_pos, thread=None):
         deadline = store.now() + timedelta(minutes=a.deadline_minutes)
     else:
         deadline = core.target_deadline(store.now(), hours, getattr(a, "to", None))
-    # The corrections the agent was shown go with the card, not on it; the record keeps that they were shown to the
-    # agent the version names.
+    # Keep any correction references on the record alongside the version's actor.
     card = dict(card)
     seen = card.pop("corrections_seen", None)
     primitive_check = card.pop("primitive_check", None)
@@ -1289,8 +1324,9 @@ _REVISE_ANSWERS_REQUIRED = """Not posted yet. A new version of a card he is read
 
 
 def cmd_revise(a):
-    card = _load_card(a.card)
     rec = store.load(a.id)
+    about = (rec.get("decides") or {}).get("id") or store._decision_target(rec)
+    card = _load_card(a.card, about=about)
     me = reach.capture()
     record_only = bool((rec.get("reach") or {}).get("record_only"))
     asker = _approval_asker(required=record_only)

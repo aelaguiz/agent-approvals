@@ -1,6 +1,4 @@
-"""A card type's open corrections, kept in the pod dashboard's record, come with the card's form: `read` and `submit`
-print those a card doesn't name, and `submit` sends the ones it names (corrections_seen) with the card, for the record
-to check and to keep as shown to the agent that put it up."""
+"""Guide and read show open corrections. Submit records the correction references an author supplies."""
 import json
 from types import SimpleNamespace
 
@@ -28,25 +26,25 @@ def printed(text):
     return [line for line in text.splitlines() if line]
 
 
-def test_read_prints_the_open_corrections_a_card_doesnt_name_whole(held, monkeypatch, tmp_path, capsys):
+def test_read_prints_the_open_corrections_regardless_of_citations(held, monkeypatch, tmp_path, capsys):
     monkeypatch.setattr(reader, "run", lambda *args: SimpleNamespace(returncode=0, stdout="HE WOULD STOP AT:\nnowhere\n"))
     path = tmp_path / "card.json"
-    path.write_text(json.dumps(CARD | {"corrections_seen": ["C-6"]}))
-    cli.main(["read", str(path)])
-    assert printed(capsys.readouterr().out) == [
+    expected = [
         "HE WOULD STOP AT:", "nowhere",
-        'Open corrections for experiment cards, left by earlier ones, printed below. A new experiment card names each '
-        'in its JSON: "corrections_seen": ["C-6", "C-9"]',
+        "Open corrections for experiment cards",
         "C-6 Say what the money buys", "  The last two budget cards said how much.", "  Not what for.",
         "C-9 One decision per card", "  Split a card that asks two things."] + printed(reader.PRIMITIVE_QUESTIONS)
+    for references in ({}, {"corrections_seen": ["C-6"]}, {"corrections_seen": ["C-9", "C-6"]}):
+        path.write_text(json.dumps(CARD | references))
+        cli.main(["read", str(path)])
+        out = capsys.readouterr().out
+        assert printed(out)[:len(expected)] == expected
+        assert "corrections_seen" not in out
 
-    path.write_text(json.dumps(CARD | {"corrections_seen": ["C-9", "C-6"]}))
-    cli.main(["read", str(path)])
-    assert printed(capsys.readouterr().out) == ["HE WOULD STOP AT:", "nowhere"] + printed(reader.PRIMITIVE_QUESTIONS)
     path.write_text(json.dumps(CARD | {"type": "budget"}))
     cli.main(["read", str(path)])
     assert printed(capsys.readouterr().out) == ["HE WOULD STOP AT:", "nowhere"]
-    assert held == ["experiment", "experiment", "budget"]
+    assert held == ["experiment", "experiment", "experiment", "budget"]
 
 
 def test_read_says_so_before_any_reader_when_the_corrections_cant_be_read(monkeypatch, tmp_path, capsys):
@@ -60,28 +58,22 @@ def test_read_says_so_before_any_reader_when_the_corrections_cant_be_read(monkey
     assert "Cannot read the open corrections: the approvals hub on hubbox isn't answering" in capsys.readouterr().err
 
 
-def test_submit_sends_the_corrections_named_with_the_card_and_who_put_it_up(held, monkeypatch, tmp_path, capsys, slack):
+@pytest.mark.parametrize("references", [{}, {"corrections_seen": ["C-6"]}], ids=["uncited", "partly-cited"])
+def test_submit_accepts_optional_correction_citations(held, monkeypatch, tmp_path, capsys, slack, references):
     monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "fixture")
     monkeypatch.setattr(pods, "here", lambda: {"pod": "product", "copy": "bots"})
     path = tmp_path / "card.json"
-    path.write_text(json.dumps(CARD | {"corrections_seen": ["C-6", "C-9"]}))
+    path.write_text(json.dumps(CARD | {"about": "G-1"} | references))
     cli.main(["submit", str(path)])
     out = capsys.readouterr()
     rec = store.load(out.out.splitlines()[0])
-    assert rec["corrections_seen"] == ["C-6", "C-9"]
-    assert "corrections_seen" not in rec["versions"][0]["card"] and rec["versions"][0]["actor"] == "product-bots"
-    assert "corrections" not in out.err
-
-    # A card that names none still goes up (the record refuses it once its rule is on), and the agent is shown them.
-    path.write_text(json.dumps(CARD | {"title": "Show a second hint"}))
-    cli.main(["submit", str(path)])
-    out = capsys.readouterr()
-    rid = out.out.splitlines()[0]
-    assert "corrections_seen" not in store.load(rid)
-    assert printed(out.err)[:2] == [
-        f"{rid} named none or not all of its type's open corrections in corrections_seen.",
-        'Open corrections for experiment cards, left by earlier ones, printed below. A new experiment card names each '
-        'in its JSON: "corrections_seen": ["C-6", "C-9"]']
+    if references:
+        assert rec["corrections_seen"] == references["corrections_seen"]
+    else:
+        assert "corrections_seen" not in rec
+    assert "corrections_seen" not in rec["versions"][0]["card"]
+    assert rec["versions"][0]["actor"] == "product-bots"
+    assert slack and not held and not out.err
 
 
 def test_a_machine_reads_the_corrections_through_the_hub(monkeypatch):
@@ -108,8 +100,7 @@ def test_guide_puts_the_open_corrections_with_his_line_before_how_to_write_the_c
     cli.main(["guide", "experiment"])
     out = printed(capsys.readouterr().out)
     assert out[:7] == [
-        'Open corrections for experiment cards, left by earlier ones, printed below. A new experiment card names each '
-        'in its JSON: "corrections_seen": ["C-6", "C-9"]',
+        "Open corrections for experiment cards",
         "C-6 Say what the money buys", "  The last two budget cards said how much.", "  Not what for.",
         "  Sam, Nov 20, 9:22 pm on AP-0042: NEVER email a competitor",
         "C-9 One decision per card", "  Split a card that asks two things."]
