@@ -150,14 +150,29 @@ def test_only_an_explicit_reason_allows_parallel_open_asks(slack, tmp_path, caps
 
 
 def test_free_form_about_and_explicit_sets_do_not_collide_but_a_single_card_does(slack, tmp_path, capsys):
-    submit(tmp_path, about="F-72 and other ideas")
-    submit(tmp_path, about="F-72 and other ideas")
-    a = payload(tmp_path / "one.json", about="F-72")
-    b = payload(tmp_path / "two.json", about="F-72")
+    submit(tmp_path, title="Explore F-72 pricing options", about="F-72 and other ideas")
+    submit(tmp_path, title="Explore F-72 rollout timing", about="F-72 and other ideas")
+    a = payload(tmp_path / "one.json", title="Move $20,000 for F-72 part one", about="F-72")
+    b = payload(tmp_path / "two.json", title="Move $20,000 for F-72 part two", about="F-72")
     cli.main(["submit", a, b])
     assert store.load("AP-0003")["set"] == {"n": 1, "of": 2}
     assert store.load("AP-0004")["set"] == {"n": 2, "of": 2}
-    assert "already has AP-0003" in refuse(["submit", a], capsys)
+    c = payload(tmp_path / "three.json", title="Move $20,000 for F-72 standalone follow-up", about="F-72")
+    assert "already has AP-0003" in refuse(["submit", c], capsys)
+
+
+def test_identical_free_form_retry_is_refused_without_extra_record_or_slack_root(slack, tmp_path, capsys):
+    _, posts, _, _ = slack
+    submit(tmp_path, title="Explore F-72 pricing options", about="F-72 and other ideas")
+    assert len(posts) == 1
+    assert len(store.local_all()) == 1
+    err = refuse(
+        ["submit", payload(tmp_path / "retry.json", title="Explore F-72 pricing options", about="F-72 and other ideas")],
+        capsys,
+    )
+    assert "already created as AP-0001" in err
+    assert len(posts) == 1
+    assert len(store.local_all()) == 1
 
 
 def settle(state):
