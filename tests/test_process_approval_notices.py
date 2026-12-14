@@ -44,8 +44,11 @@ def test_process_notices_keep_original_refs_and_batch_around_missing_recipients(
         batches.append(items)
         saved = {}
         for key, route in project(items).items():
-            assert route["state"] == "ready"
-            saved[key] = handled[key] = {**route, "state": "handled"}
+            if route["state"] == "pending-owner":
+                saved[key] = route
+            else:
+                assert route["state"] == "ready"
+                saved[key] = handled[key] = {**route, "state": "handled"}
         return saved
 
     def call(method, path, body, **_):
@@ -69,7 +72,8 @@ def test_process_notices_keep_original_refs_and_batch_around_missing_recipients(
     worker.show_waiting = lambda *_: None
 
     worker.deliver_due()
-    assert len(batches) == 1 and len(batches[0]) == 20
+    assert len(batches) == 1 and len(batches[0]) == 21 and len(handled) == 20
+    assert {item["card"] for item in batches[0]} == set(docs) - {"AP-0021"}
     assert first["process_route"]["state"] == "handled" and first["job_decision_obsolete_at"]
     assert first["sent_at"] and first["delivered_at"] is None
     pending = [docs[key] for key in held_docs]
@@ -83,7 +87,7 @@ def test_process_notices_keep_original_refs_and_batch_around_missing_recipients(
         core.take_replies(rec, [(None, f"Recorded conversation {number}")], by="UAPPROVER")
     worker.deliver_due()
     worker.deliver_due()
-    assert [len(batch) for batch in batches] == [20, 6, 0]
+    assert [len(batch) for batch in batches] == [21, 6, 0]
     assert len(handled) == 26
     assert all(item.get("job_decision_obsolete_at") for rec in docs.values() for item in rec["outbox"])
     assert all(rec["decision"]["words"] == "Existing approval" for rec in docs.values())
@@ -128,5 +132,82 @@ def test_explicit_current_job_route_still_takes_precedence():
     rec["from"] = {"process": {"id": "PV-7"}}
     ref = core.enqueue(rec, "decision", "Existing approval")
     routes = {f"{rec['id']}:{ref}": {"continuing": True, "machine": "job-host", "provider_session": "job-lead"}}
-    assert core.to_deliver([rec], "old") == ([], [])
     assert core.to_deliver([rec], "job-host", decision_routes=routes) == ([[rec["id"], ref]], [])
+
+
+def test_process_origin_stays_on_ordinary_delivery_when_the_record_omits_process_routing():
+    rec = make_rec(dict(SAMPLES["reply"], about="ST-8"), reach={"machine": "old", "session_id": "old"})
+    rec["from"] = {"process": {"id": "PV-7"}}
+    ref = core.enqueue(rec, "decision", "Existing approval")
+    assert core.decision_candidates([rec]) == [{"card": rec["id"], "ref": ref}]
+    assert core.to_deliver([rec], "old", decision_routes={}) == ([[rec["id"], ref]], [])
+    assert core.to_deliver([rec], "old", decision_routes={f"{rec['id']}:{ref}": {}}) == ([], [])
+
+
+@pytest.mark.parametrize("job_first", [False, True])
+def test_job_and_process_receive_the_same_original_reply_independently(monkeypatch, job_first):
+    rec = make_rec(dict(SAMPLES["reply"], about="ST-8"), status="approved",
+                   reach={"machine": "old", "session_id": "old"})
+    core.take_replies(rec, [("1.2", "The original words")], by="UAPPROVER")
+    item = rec["outbox"][0]
+    card, ref = rec["id"], item["ref"]
+    key = f"{card}:{ref}"
+    candidate = {"card": card, "ref": ref}
+    native = {"machine": "job-host", "provider_session": "job-lead", "work": "ST-8", "signer": "Sam", "version": 1}
+    process = {"continuing": True, "process": "PV-8", "state": "ready"}
+    monkeypatch.setattr(store, "all_records", lambda **_: [rec])
+    monkeypatch.setattr(store, "load", lambda _: rec)
+    monkeypatch.setattr(store, "update", lambda _, fn: fn(rec))
+    monkeypatch.setattr(store, "reviewer", lambda: None)
+    monkeypatch.setattr(store, "deputy", lambda: None)
+    monkeypatch.setattr(slackapi, "react", lambda *args, **kwargs: None)
+    monkeypatch.setattr(store, "decision_routes", lambda items: {key: {**native, "process_notice": process}} if items else {})
+    process_copies = []
+
+    def keep(items):
+        if not items:
+            return {}
+        process_copies.extend(items)
+        process["state"] = "handled"
+        return {key: process}
+
+    monkeypatch.setattr(store, "submit_process_notices", keep)
+    job_copies = []
+
+    def job_sender(target):
+        assert target == native
+
+        def send(text, still_current):
+            if job_first:
+                process["state"] = "pending-owner"
+            assert still_current()
+            job_copies.append(text)
+            return True
+
+        return send
+
+    monkeypatch.setattr(router, "job_decision_sender", job_sender)
+    monkeypatch.setattr(router, "deliver", lambda *args, **kwargs: pytest.fail("An obsolete asker received a reply"))
+    hub = object.__new__(listener.Listener)
+    hub.me = "hub"
+    hub.queue = lambda due: not due or pytest.fail("The hub tried to send the job's separate notice")
+    hub.take_strays = lambda strays: not strays or pytest.fail("A stale route became deliverable")
+    hub.show_waiting = lambda *_: None
+    worker = object.__new__(listener.Listener)
+    worker.me = "job-host"
+
+    if job_first:
+        worker.deliver_one(card, ref)
+        assert item["delivered_at"] and core.decision_candidates([rec]) == [candidate]
+        process["state"] = "ready"
+    hub.deliver_due()
+    assert process_copies == [candidate] and item["process_route"]["state"] == "handled"
+    assert not item.get("job_decision_obsolete_at")
+    if not job_first:
+        assert core.to_deliver([rec], "job-host", decision_routes=store.decision_routes([candidate])) == ([[card, ref]], [])
+        worker.deliver_one(card, ref)
+
+    hub.deliver_due()
+    worker.deliver_one(card, ref)
+    assert len(job_copies) == 1 and "The original words" in job_copies[0]
+    assert process_copies == [candidate] and not core.decision_candidates([rec])

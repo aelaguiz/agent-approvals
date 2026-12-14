@@ -1740,7 +1740,7 @@ def held(records, decision_routes=None):
         item = next_item(rec)
         if item and item["kind"] == "decision" and due(item) and not item.get("sent_at"):
             target = decision_routes.get(f"{rec['id']}:{item['ref']}")
-            if process_owns_route(rec, target):
+            if process_owns_route(target):
                 continue
             session = None if replies_in_record(rec, item) else sid
             if target is not None:
@@ -1797,7 +1797,7 @@ def overdue(records, now, decision_routes=None):
         for item in rec.get("outbox", []):
             route = decision_routes.get(f"{rec['id']}:{item['ref']}")
             if (item.get("to") or replies_in_record(rec, item) and not item.get("job_decision_target")
-                    or needs_job_route(rec, item) and process_owns_route(rec, route)
+                    or needs_job_route(rec, item) and process_owns_route(route)
                     or item.get("delivered_at") or item.get("seen_by_agent") or item.get("acked_at")
                     or item.get("waiting_for_agent") or item.get("alarmed_at") or item.get("job_decision_obsolete_at")
                     or (rec["id"], item["ref"]) in hold
@@ -1833,10 +1833,8 @@ def process_route_state(route):
         return route.get("state")
 
 
-def process_owns_route(rec, route):
-    if route:
-        return process_route_state(route) in ("ready", "pending-owner", "unresolved", "handled", "resolved")
-    return process_origin(rec) is not None
+def process_owns_route(route):
+    return process_route_state(route) in ("ready", "pending-owner", "unresolved", "handled", "resolved")
 
 
 def decision_candidates(records):
@@ -1845,11 +1843,16 @@ def decision_candidates(records):
     for rec in records:
         head = next_item(rec)
         for item in rec.get("outbox", []):
+            job = item.get("job_decision_target") or {}
+            process_pending = not item.get("process_route") and (
+                item.get("process_notice_pending") or job.get("process_notice") or job and process_origin(rec)
+            )
             reply_timestamp = item["kind"] in REPLIES and item.get("react_ts")
-            if (needs_job_route(rec, item) and not item.get("delivered_at")
-                    and not item.get("job_decision_obsolete_at")
-                    and (item.get("decision_event") is not None or reply_timestamp or process_origin(rec)
-                         or item.get("stray") or item is head and due(item))):
+            if needs_job_route(rec, item) and (process_pending or (
+                not item.get("delivered_at") and not item.get("job_decision_obsolete_at")
+                and (item.get("decision_event") is not None or reply_timestamp or process_origin(rec)
+                     or item.get("stray") or item is head and due(item))
+            )):
                 candidates.append({"card": rec["id"], "ref": item["ref"]})
     return candidates
 
@@ -1873,7 +1876,7 @@ def to_deliver(records, machine, reviewer=None, deputy=None, decision_routes=Non
         if item and due(item) and (rec["id"], item["ref"]) not in hold:
             route = decision_routes.get(f"{rec['id']}:{item['ref']}")
             target = item.get("job_decision_target") or route
-            if needs_job_route(rec, item) and process_owns_route(rec, route):
+            if needs_job_route(rec, item) and process_owns_route(route):
                 destination = None   # The process inbox owns delivery.
             elif route and route.get("obsolete"):
                 destination = config.hub()
@@ -1894,7 +1897,7 @@ def to_deliver(records, machine, reviewer=None, deputy=None, decision_routes=Non
                 due_now.append([rec["id"], item["ref"]])
         for i in rec.get("outbox", []):
             route = decision_routes.get(f"{rec['id']}:{i['ref']}")
-            if needs_job_route(rec, i) and process_owns_route(rec, route):
+            if needs_job_route(rec, i) and process_owns_route(route):
                 continue
             # The listener's in-memory confirmation may have timed out or restarted.
             # Only the original machine can check the receipt. Never type a second copy.

@@ -111,6 +111,15 @@ def sections(text, most=2900):
             part = part + "\n" + line if part else line
     return [*parts, part] if part else parts
 
+
+def process_notice(route):
+    return (route or {}).get("process_notice", route)
+
+
+def job_destination(route):
+    return {key: value for key, value in (route or {}).items() if key != "process_notice"}
+
+
 class Listener:
     def __init__(self):
         self.s = config.require()
@@ -957,9 +966,14 @@ class Listener:
         records = store.all_records(shared=True)
         candidates = core.decision_candidates(records)
         routes = store.decision_routes(candidates)
-        ready = [item for item in candidates
-                 if core.process_route_state(routes.get(f"{item['card']}:{item['ref']}")) == "ready"]
-        routes.update(store.submit_process_notices(ready))
+        process_items = [
+            item for item in candidates
+            if core.process_route_state(process_notice(routes.get(f"{item['card']}:{item['ref']}")))
+            in ("ready", "pending-owner")
+        ]
+        for key, receipt in store.submit_process_notices(process_items).items():
+            route = routes.get(key) or {}
+            routes[key] = {**route, "process_notice": receipt} if "process_notice" in route else receipt
         self.keep_process_receipts(candidates, routes)
         # A dashboard answer is deliverable even when its card has no Slack post.
         # to_deliver itself skips unposted cards without an outbox.
@@ -974,15 +988,17 @@ class Listener:
         for item in candidates:
             card, ref = item["card"], item["ref"]
             route = routes.get(f"{card}:{ref}")
-            if core.process_route_state(route) in ("handled", "resolved"):
+            if core.process_route_state(process_notice(route)) in ("handled", "resolved"):
                 by_card.setdefault(card, {})[ref] = route
 
         def keep(rec):
             receipts = by_card[rec["id"]]
             for item in rec["outbox"]:
-                if item["ref"] in receipts and not item.get("delivered_at"):
-                    item.setdefault("job_decision_obsolete_at", store.iso())
-                    item.setdefault("process_route", receipts[item["ref"]])
+                if route := receipts.get(item["ref"]):
+                    item.setdefault("process_route", process_notice(route))
+                    item.pop("process_notice_pending", None)
+                    if "process_notice" not in route and not item.get("delivered_at"):
+                        item.setdefault("job_decision_obsolete_at", store.iso())
 
         for card in by_card:
             store.update(card, keep)
@@ -1116,7 +1132,7 @@ class Listener:
         route = None
         if core.needs_job_route(rec, item) and not item.get("delivered_at"):
             route = self.job_decision_route(rid, ref)
-            if core.process_owns_route(rec, route):
+            if core.process_owns_route(route):
                 return
         session = item.get("return_receipt")
         if session:
@@ -1194,10 +1210,12 @@ class Listener:
                 current = next(i for i in doc["outbox"] if i["ref"] == ref)
                 if not current.get("delivered_at"):
                     current.setdefault("job_decision_obsolete_at", store.iso())
+                    if "process_notice" in route and not current.get("process_route"):
+                        current["process_notice_pending"] = True
             store.update(rid, retire)
             return
         pinned = item.get("job_decision_target")
-        target = pinned or route
+        target = job_destination(pinned or route)
         if target.get("machine") != self.me:
             return
         if pinned:
@@ -1218,6 +1236,8 @@ class Listener:
                     or current.get("seen_by_agent")):
                 return False
             current.update(job_decision_target=target, sent_at=store.iso())
+            if "process_notice" in route and not current.get("process_route"):
+                current["process_notice_pending"] = True
             return True
 
         if not store.update(rid, claim):
@@ -1231,7 +1251,7 @@ class Listener:
 
         text = self.job_decision_prompt(rec, item, target)
         try:
-            sent = sender(text, lambda: self.job_decision_route(rid, ref) == target)
+            sent = sender(text, lambda: job_destination(self.job_decision_route(rid, ref)) == target)
         except store.StoreError:
             store.update(rid, release)
             raise
@@ -1450,8 +1470,8 @@ class Listener:
                 if what == "comment":
                     pictures = (a.get("detail") or {}).get("pictures") or []
                     source = store.record() if via == "dashboard" else None
-                    route = source.process_card_route(rid) if source and not core.process_origin(rec) else None
-                    if via == "dashboard" and core.process_owns_route(rec, route):
+                    route = source.process_card_route(rid) if source else None
+                    if core.process_owns_route(route):
                         def keep_comment(card):
                             if not any(event["kind"] == "comment" and event.get("answer") == a["id"]
                                        for event in card.get("events", [])):
