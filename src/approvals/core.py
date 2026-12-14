@@ -1451,22 +1451,25 @@ def add_continuity_line(rec, prior):
                                           "text": cards.continues_text(prior), "at": store.iso()})
 
 
-def take_replies(rec, replies, react_ts=None, by=None, pictures=()):
+def take_replies(rec, replies, react_ts=None, by=None, pictures=(), comment_version=None):
     """replies: [(ts, text)] from one person who can answer, oldest first; pictures, the picture store names
-    that came with them (a comment typed on the pod dashboard), given to the asker as `pd picture <name>` commands."""
+    that came with them (a comment typed on the pod dashboard), given to the asker as `pd picture <name>` commands.
+    A comment_version keeps an explicit process chat on the version where the person wrote it."""
     texts = [t for _, t in replies]
     last_ts = react_ts or replies[-1][0]
-    if rec["status"] in CLOSED:
+    conversation_only = comment_version is not None
+    if conversation_only or rec["status"] in CLOSED:
         kind = "comment"
     elif rec.get("open_question"):
         kind = "answer"
     else:
         kind = "feedback"
     q = (rec.get("open_question") or {}).get("text")
-    n = len(rec["versions"])
+    n = comment_version if conversation_only else len(rec["versions"])
     member = cards.teammate(rec, {"by": by, "version": n})
     name = member or who(rec)
-    end_sleep(rec)
+    if not conversation_only:
+        end_sleep(rec)
     via = "dashboard" if VIA.get() == "dashboard" else "slack"
     for ts, t in replies:
         store.event(rec, kind, text=t, ts=ts, via=via, version=n,
@@ -1478,7 +1481,7 @@ def take_replies(rec, replies, react_ts=None, by=None, pictures=()):
             rec["card_dirty"] = True
         rec["status"] = "revising"
         rec["open_question"] = None
-    if cards.also_on(rec, n):
+    if not conversation_only and cards.also_on(rec, n):
         rec["card_dirty"] = True
         send = cards.also_on(rec, n)
         if rec["status"] not in FINAL and send.get("handed") and send["user"] == by:
@@ -1489,6 +1492,8 @@ def take_replies(rec, replies, react_ts=None, by=None, pictures=()):
         message += f" With it, {len(pictures)} picture{'s' if len(pictures) > 1 else ''} of his: {cmds}"
     enqueue(rec, kind, message, react_ts=last_ts, member=member, by=by,
             decision_event=len(rec["events"]) - 1)
+    if conversation_only:
+        return kind
     said = " / ".join(f'"{one_line(x)}"' for x in texts)
     tell_reviewer(rec, f"{name} replied in the thread: {said}.")
     tell_deputy(rec, f"{name} replied in the thread" + (" after the decision" if member and kind == "comment"
@@ -1735,6 +1740,8 @@ def held(records, decision_routes=None):
         item = next_item(rec)
         if item and item["kind"] == "decision" and due(item) and not item.get("sent_at"):
             target = decision_routes.get(f"{rec['id']}:{item['ref']}")
+            if process_owns_route(rec, target):
+                continue
             session = None if replies_in_record(rec, item) else sid
             if target is not None:
                 session = target.get("provider_session") if target.get("machine") else None
@@ -1754,9 +1761,10 @@ def held(records, decision_routes=None):
 ALARM_SECONDS = 60
 
 
-def overdue(records, now):
+def overdue(records, now, decision_routes=None):
     """Asker messages the tool has failed to deliver, as (record, item, reason). A decision the agent acknowledged
     is one it has, however it got it: three answers acted on weeks before raised an alarm the first time this ran."""
+    decision_routes = decision_routes or {}
     hold = held(records)
     # A session whose answers are being typed in one after another is being delivered to, however long its queue:
     # on November 27, 2026 Amir pressed about 40 answers for one agent across three cards in seconds, each was typed
@@ -1787,7 +1795,9 @@ def overdue(records, now):
         head = next_item(rec)
         paced = bool(head) and (rec["id"], head["ref"]) in hold
         for item in rec.get("outbox", []):
+            route = decision_routes.get(f"{rec['id']}:{item['ref']}")
             if (item.get("to") or replies_in_record(rec, item) and not item.get("job_decision_target")
+                    or needs_job_route(rec, item) and process_owns_route(rec, route)
                     or item.get("delivered_at") or item.get("seen_by_agent") or item.get("acked_at")
                     or item.get("waiting_for_agent") or item.get("alarmed_at") or item.get("job_decision_obsolete_at")
                     or (rec["id"], item["ref"]) in hold
@@ -1811,19 +1821,35 @@ def overdue(records, now):
 
 def needs_job_route(rec, item):
     return ((item["kind"] == "decision" or item["kind"] in REPLIES)
-            and not item.get("to") and store._decision_target(rec) is not None)
+            and not item.get("to") and (process_origin(rec) is not None or store._decision_target(rec) is not None))
+
+
+def process_origin(rec):
+    return ((rec.get("from") or {}).get("process") or {}).get("id")
+
+
+def process_route_state(route):
+    if route and route.get("continuing"):
+        return route.get("state")
+
+
+def process_owns_route(rec, route):
+    if route:
+        return process_route_state(route) in ("ready", "pending-owner", "unresolved", "handled", "resolved")
+    return process_origin(rec) is not None
 
 
 def decision_candidates(records):
-    """Look up decision notices and replies the hub might schedule on this pass."""
+    """Look up each original notice, including ones left waiting in the old asker's inbox."""
     candidates = []
     for rec in records:
         head = next_item(rec)
         for item in rec.get("outbox", []):
-            if suppressed_for_asker(rec, item):
-                continue
+            reply_timestamp = item["kind"] in REPLIES and item.get("react_ts")
             if (needs_job_route(rec, item) and not item.get("delivered_at")
-                    and not item.get("job_decision_obsolete_at") and (item.get("stray") or item is head and due(item))):
+                    and not item.get("job_decision_obsolete_at")
+                    and (item.get("decision_event") is not None or reply_timestamp or process_origin(rec)
+                         or item.get("stray") or item is head and due(item))):
                 candidates.append({"card": rec["id"], "ref": item["ref"]})
     return candidates
 
@@ -1847,7 +1873,9 @@ def to_deliver(records, machine, reviewer=None, deputy=None, decision_routes=Non
         if item and due(item) and (rec["id"], item["ref"]) not in hold:
             route = decision_routes.get(f"{rec['id']}:{item['ref']}")
             target = item.get("job_decision_target") or route
-            if route and route.get("obsolete"):
+            if needs_job_route(rec, item) and process_owns_route(rec, route):
+                destination = None   # The process inbox owns delivery.
+            elif route and route.get("obsolete"):
                 destination = config.hub()
             elif target is not None:
                 destination = target.get("machine")
@@ -1865,6 +1893,9 @@ def to_deliver(records, machine, reviewer=None, deputy=None, decision_routes=Non
             if role and item and due(item) and (one_machine or role["reach"].get("machine") == machine):
                 due_now.append([rec["id"], item["ref"]])
         for i in rec.get("outbox", []):
+            route = decision_routes.get(f"{rec['id']}:{i['ref']}")
+            if needs_job_route(rec, i) and process_owns_route(rec, route):
+                continue
             # The listener's in-memory confirmation may have timed out or restarted.
             # Only the original machine can check the receipt. Never type a second copy.
             session = i.get("return_receipt")
@@ -1872,7 +1903,7 @@ def to_deliver(records, machine, reviewer=None, deputy=None, decision_routes=Non
                 if i.get("typed_at") or store.now() - store.parse(i["sent_at"]) >= timedelta(seconds=TYPED_SECONDS):
                     due_now.append([rec["id"], i["ref"]])
                 continue
-            if (f"{rec['id']}:{i['ref']}" not in decision_routes and i.get("stray")
+            if (route is None and i.get("stray")
                     and not i.get("job_decision_target") and not i.get("job_decision_obsolete_at")
                     and "return_owner_revision" not in i
                     and not i.get("to") and not i.get("delivered_at") and not i.get("seen_by_agent")

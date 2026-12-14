@@ -156,7 +156,9 @@ def test_row_and_feedback_use_the_original_subject_after_revision(monkeypatch):
                                             "Keep the old title."), strict=True):
         assert core.needs_job_route(rec, item)
         assert rec["events"][item["decision_event"]]["version"] == 2
-        assert core.decision_candidates([rec]) == [{"card": rec["id"], "ref": item["ref"]}]
+        assert core.decision_candidates([rec]) == [
+            {"card": rec["id"], "ref": pending["ref"]} for pending in rec["outbox"] if not pending["delivered_at"]]
+        assert core.next_item(rec) == item
         target = dict(signer="Sam", version=2, work="ST-980", verdict=verdict, parts=parts)
         prompt = listener.Listener.job_decision_prompt(rec, item, target)
         assert words in prompt and "You lead ST-980." in prompt and prompt.endswith(f"(ref {item['ref']})")

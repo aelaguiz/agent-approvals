@@ -63,6 +63,9 @@ class FakeRecord:
     def answers(self):
         return [dict(a) for a in self.rows if not a.get("carried") and not a.get("refused")]
 
+    def process_card_route(self, card):
+        return None
+
     def take(self, answer):
         repeat = next((a for a in self.rows if a["key"] == answer["key"]), None)
         if repeat:

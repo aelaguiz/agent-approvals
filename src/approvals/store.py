@@ -204,6 +204,20 @@ def decision_routes(items):
     return routes
 
 
+def submit_process_notices(items):
+    """The hub hands a batch of original refs to the record's process inbox."""
+    source = record()
+    if not source:
+        return {}
+    routes = {}
+    for i in range(0, len(items), 200):
+        try:
+            routes.update(source.process_notices(items[i:i + 200]))
+        except (StoreError, ValueError) as error:
+            log.warning("Process approval notices still pending: %s", error)
+    return routes
+
+
 def open_records(session_id=None):
     """Open records, optionally filtered to a single reach session_id.
     Filtered on the hub when available so repoint never transfers closed cards
@@ -803,7 +817,7 @@ def local_inbox_count(session_id):
         own = (not r.get("record_only") and session_id in [r.get("session_id"), *r.get("earlier_ids", [])]
                and families.get(r.get("session_id")) == families.get(session_id))
         count += sum(1 for i in rec.get("outbox", [])
-                     if not i.get("delivered_at") and not i.get("seen_by_agent")
+                     if not i.get("delivered_at") and not i.get("seen_by_agent") and not i.get("job_decision_obsolete_at")
                      and (roles.get(i["to"], False) if i.get("to") else own))
     return count
 
@@ -941,6 +955,18 @@ class Record:
         status, body = self.call("POST", "/api/cards/decision-routes", {"items": items}, timeout=2)
         if status != 200 or not isinstance(body.get("routes"), dict):
             raise StoreError(f"the record did not provide approval decision routes ({status})")
+        return body["routes"]
+
+    def process_card_route(self, card):
+        status, body = self.call("POST", "/api/cards/decision-routes", {"items": [], "cards": [card]}, timeout=2)
+        if status not in (200, 404) or ("cards" in body and not isinstance(body["cards"], dict)):
+            raise StoreError(f"the record did not provide the card's approval route ({status})")
+        return body.get("cards", {}).get(card)
+
+    def process_notices(self, items):
+        status, body = self.call("POST", "/api/cards/process-notices", {"items": items}, timeout=2)
+        if status != 200 or not isinstance(body.get("routes"), dict):
+            raise StoreError(f"the record did not keep the process approval notices ({status})")
         return body["routes"]
 
     def put(self, rec, rev=None, media=None):

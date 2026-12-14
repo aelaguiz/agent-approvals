@@ -2113,7 +2113,7 @@ def cmd_inbox(a):
             if "return_owner_revision" in item:
                 continue
             if item.get("job_decision_target") or (
-                    core.needs_job_route(rec, item) and item["ref"] not in ordinary_decisions):
+                    core.needs_job_route(rec, item) and (core.process_origin(rec) or item["ref"] not in ordinary_decisions)):
                 continue
             if item.get("to") and not roles[item["to"]]:
                 continue

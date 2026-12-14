@@ -955,13 +955,38 @@ class Listener:
     def deliver_due(self):
         """On the hub, every few seconds: what's due for this machine's sessions, and ⏳ kept true on the cards."""
         records = store.all_records(shared=True)
-        routes = store.decision_routes(core.decision_candidates(records))
+        candidates = core.decision_candidates(records)
+        routes = store.decision_routes(candidates)
+        ready = [item for item in candidates
+                 if core.process_route_state(routes.get(f"{item['card']}:{item['ref']}")) == "ready"]
+        if ready:
+            routes.update(store.submit_process_notices(ready))
+        self.keep_process_receipts(candidates, routes)
         # A dashboard answer is deliverable even when its card has no Slack post.
         # to_deliver itself skips unposted cards without an outbox.
         due, strays = core.to_deliver(records, self.me, store.reviewer(), store.deputy(), routes)
         self.queue(due)
         self.take_strays(strays)
         self.show_waiting([r for r in records if r.get("thread_ts")], core.held(records, routes))
+
+    @staticmethod
+    def keep_process_receipts(candidates, routes):
+        by_card = {}
+        for item in candidates:
+            card, ref = item["card"], item["ref"]
+            route = routes.get(f"{card}:{ref}")
+            if core.process_route_state(route) in ("handled", "resolved"):
+                by_card.setdefault(card, {})[ref] = route
+
+        def keep(rec):
+            receipts = by_card[rec["id"]]
+            for item in rec["outbox"]:
+                if item["ref"] in receipts and not item.get("delivered_at"):
+                    item.setdefault("job_decision_obsolete_at", store.iso())
+                    item.setdefault("process_route", receipts[item["ref"]])
+
+        for card in by_card:
+            store.update(card, keep)
 
     def show_waiting(self, recs, hold):
         """⏳ on a card while one of its decisions waits for the agent to catch up; gone once none does."""
@@ -1089,6 +1114,11 @@ class Listener:
     def deliver_one(self, rid, ref):
         rec = store.load(rid)
         item = next(i for i in rec["outbox"] if i["ref"] == ref)
+        route = None
+        if core.needs_job_route(rec, item) and not item.get("delivered_at"):
+            route = self.job_decision_route(rid, ref)
+            if core.process_owns_route(rec, route):
+                return
         session = item.get("return_receipt")
         if session:
             if item.get("acked_at") or item.get("seen_by_agent") or transcripts.typed(
@@ -1097,7 +1127,6 @@ class Listener:
                             item["return_owner_revision"])
             return
         if core.needs_job_route(rec, item) and not item.get("delivered_at"):
-            route = self.job_decision_route(rid, ref)
             if route is not None or item.get("job_decision_target") or item.get("job_decision_obsolete_at"):
                 self.deliver_job_decision(rec, item, route or {})
                 return
@@ -1304,7 +1333,7 @@ class Listener:
         if owner is not None and r.get("owner_revision", 0) != owner:
             return False
         item = next(i for i in r["outbox"] if i["ref"] == ref)
-        if ("return_owner_revision" in item
+        if ("return_owner_revision" in item or item.get("job_decision_obsolete_at")
                 or item.get("delivered_at") or item.get("seen_by_agent") or item.get("acked_at")):
             return False
         item["sent_at"] = store.iso()
@@ -1315,7 +1344,7 @@ class Listener:
 
     def _return_result(self, r, ref, res, owner):
         item = next(i for i in r["outbox"] if i["ref"] == ref)
-        if item.get("delivered_at"):
+        if item.get("delivered_at") or item.get("job_decision_obsolete_at"):
             return False, None
         if item.get("return_owner_revision") == owner and "return_owner_revision" in item:
             previous = r.get("owner_revision", 0) != owner
@@ -1420,8 +1449,19 @@ class Listener:
                 rec = store.load(rid)
                 what = self.hand_back_action(rec, what) if isinstance(what, str) else ""
                 if what == "comment":
-                    r, follow_up = self.comment(rec, user, words or "", a["id"],
-                                                (a.get("detail") or {}).get("pictures") or [])
+                    pictures = (a.get("detail") or {}).get("pictures") or []
+                    source = store.record() if via == "dashboard" else None
+                    route = source.process_card_route(rid) if source and not core.process_origin(rec) else None
+                    if via == "dashboard" and core.process_owns_route(rec, route):
+                        def keep_comment(card):
+                            if not any(event["kind"] == "comment" and event.get("answer") == a["id"]
+                                       for event in card.get("events", [])):
+                                core.take_replies(card, [(None, words or "")], by=user,
+                                                  pictures=pictures, comment_version=n)
+                        store.update(rid, keep_comment)
+                        r, follow_up = "ok", self.refresh_list
+                    else:
+                        r, follow_up = self.comment(rec, user, words or "", a["id"], pictures)
                 elif what in ("change", "edit", "items", "send_to_approver") or re.fullmatch(r"p[1-9][0-9]*:change", what):
                     r, follow_up = self.submit(rec, n, what, words or "", user, f"answer:{a['id']}", a.get("items"))
                 else:
@@ -1775,8 +1815,9 @@ class Listener:
             return
         records = store.all_records(shared=True)
         now = store.now()
+        routes = store.decision_routes(core.decision_candidates(records))
         record_failure = None
-        for rec, item, reason in core.overdue(records, now):
+        for rec, item, reason in core.overdue(records, now, routes):
             if rec.get("test") and not config.is_test_run():
                 continue
             rid, ref = rec["id"], item["ref"]
