@@ -293,6 +293,33 @@ def test_failed_membership_change_clears_stale_buttons_and_retries_same_url(monk
     assert set(published_ids(published[-1][0])) == {"AP-0001", "AP-0002"}
 
 
+def test_uncertain_write_requires_refresh_even_if_membership_returns_to_last_verified_page(monkeypatch, published):
+    for rec in (card(1), card(2)):
+        store.save(rec)
+    assert groups.refresh(store.all_records()) == ["AP-0001", "AP-0002"]
+    group_url = store.load("AP-0001")["group"]["url"]
+    share = slackapi.share_page
+    store.save(card(3))
+    with monkeypatch.context() as patch:
+        def publish_but_fail_verification(*args, **kwargs):
+            share(*args, **kwargs)
+            raise RuntimeError("readback failed after upload")
+
+        patch.setattr(slackapi, "share_page", publish_but_fail_verification)
+        assert groups.refresh(store.all_records()) == ["AP-0001", "AP-0002"]
+    assert set(published_ids(published[-1][0])) == {"AP-0001", "AP-0002", "AP-0003"}
+    state, = json.loads((config.HOME / "groups.json").read_text()).values()
+    assert "fingerprint" not in state
+    assert all("group" not in rec for rec in store.all_records())
+
+    store.update("AP-0003", lambda rec: rec.update(status="withdrawn"))
+    # The next sweep starts from disk, as it would after a service restart.
+    assert groups.refresh(store.all_records()) == ["AP-0001", "AP-0002"]
+    assert len(published) == 3 and all(slug == state["slug"] for _, slug in published)
+    assert set(published_ids(published[-1][0])) == {"AP-0001", "AP-0002"}
+    assert store.load("AP-0001")["group"]["url"] == group_url
+
+
 def test_only_the_hub_runs_the_group_pass(monkeypatch):
     service = listener.Listener()
     monkeypatch.setattr(config, "is_hub", lambda: False)

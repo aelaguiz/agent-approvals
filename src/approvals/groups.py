@@ -109,8 +109,10 @@ def refresh(records):
         try:
             if previous is None:
                 previous = state[state_key] = {"slug": secrets.token_hex(16)}
-                _save_state(path, state)
             if previous.get("fingerprint") != fingerprint:
+                # The publisher can overwrite the page and then fail its purge or readback.
+                previous.pop("fingerprint", None)
+                _save_state(path, state)
                 with tempfile.TemporaryDirectory(prefix="approvals-group-") as folder:
                     journey.write_html(folder, page)
                     url = slackapi.share_page(folder, PAGE_TITLE, "Journeys from related approval cards.", slug=previous["slug"])
