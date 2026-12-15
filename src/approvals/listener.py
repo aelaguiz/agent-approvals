@@ -245,7 +245,7 @@ class Listener:
         bad = core._check(rec, n)
         if bad:
             return self.REFUSED[bad]
-        if rec["status"] not in ("pending", "question"):
+        if rec["status"] not in ("pending", "question") and not cards.answers_late(rec):
             return self.REFUSED["already"]
         return None
 
@@ -430,7 +430,7 @@ class Listener:
                 j = int(what[1:].split(":")[0]) if what.startswith("p") else None
                 if not bad and j and cards.part_id(rec["versions"][-1]["card"]["parts"][j - 1], j) in (rec.get("answers") or {}):
                     bad = "already"
-                if not bad and not j and (rec.get("decision") or {}).get("version") == n:
+                if not bad and not j and (rec.get("decision") or {}).get("version") == n and not cards.answers_late(rec):
                     bad = "already"
                 if bad:
                     return slackapi.ephemeral(user, self.REFUSED[bad], thread_ts, channel_id=channel_id)

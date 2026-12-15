@@ -9,6 +9,7 @@
 - where the approver stands: missing and malformed claims get the same question, a claim that he is still shaping the whole refuses a first version, single-card and set submits post nothing when refused, revisions can omit the field and keep the first version's yes, only a yes to the whole appears on the card, and the reader and deputy receive the claim;
 - 20 processes submitting at once and getting distinct numbers;
 - the first button press winning, and old versions refusing;
+- an answer after the deadline: an expired card keeps its buttons with its expired line; the approver's yes, no, Pick which or pod dashboard press, or one from a teammate who could answer before the deadline, is taken as before, and the agent's message opens with one sentence saying it came after the deadline (a reply reopens the card, with the same sentence); an approved, declined, withdrawn or removed card, a taken-back auto-approval, an older version, an expired set, a teammate who couldn't answer before the deadline, and a purged card stay refused;
 - replies sorted into feedback, an answer or a comment, including replies on declined and withdrawn cards;
 - a decline tells the agent to drop the proposal and check where the approver stands before promising a different proposal as a card;
 - revisions, with or without `--answer`, refuse a missing, blank, non-string or over-400-character `answers` field without posting. Valid versions keep `answers` in the card JSON for the cold reader, off the Slack card;
@@ -149,6 +150,20 @@ A test hub must not connect to Slack: a second connection with the workspace's a
 **Clean-up:** `approvals purge-tests --only <ids>` with the test folder's settings, then stop both services, close the agent and any Herdr session the test started, and delete the scratch folders.
 
 ## Results
+
+### December 14, 2026: an answer after the deadline is taken
+
+Unit tests: the 16 new ones pass; the whole suite has the same 64 failures before and after the change (submit gates and fakes the tests predate). Then a test hub (`tests/live/hub_without_socket.py`, never connected, no record) with its own folder, `id_prefix` and port, the bot standing in as the approver, posting in a channel only the bot is in. Four TEST cards with a one-minute deadline: a yes or no, a batch with Pick which, a set of two rows, and a second yes or no. Presses ran the hub's own button and pop-up handlers in Slack's shapes; each card was read back from Slack.
+
+| What was checked | Result |
+| --- | --- |
+| The sweep at the deadline | All four expired within a minute. Slack took the redrawn cards: the yes or no and the batch kept Approve, No, Send all 3, Pick which and Read the email, with the footer "⌛ No answer by 10:52 pm, so not approved · An answer now still counts, and its agent hears it came late"; the set was drawn closed with no buttons. |
+| Approve on the expired card | Taken as a button decision; the card redrawn in Slack as "✅ Approved" with only See the card; the asker's message began "This answer came after the deadline: the card closed with no answer at Mon 10:52 pm, and Test approver answered at Mon 10:53 pm." |
+| Pick which on the expired batch | The button passed the hub's checks and asked Slack to open the pop-up (refused there only for the made-up trigger); the pop-up's submit, sent in Slack's shape, was taken: 2 of 3 items, "✅ Approved 2 of 3" in Slack, the same first sentence to the asker. |
+| A `[test reply]` in an expired card's thread | Read within 7 seconds; the card back with its agent, its buttons back, and the asker's message opening with the same sentence. |
+| Decline on the card approved late, Approve on a row of the expired set | Both refused: "This one is already decided."; neither record changed. |
+
+Not seen live: the message typed into a running agent's session and its acknowledgement in the thread (the cards came from a made-up session, so the answers waited in the outbox); the pod dashboard's press and the record's path (no `record_url`); a teammate's late press. The card still with its agent after a late reply shows its old deadline in its footer ("No answer by 10:52 pm means no"), as it did before this change. A press redraws the morning list, so the test channel got a "Nothing is waiting on you" list, deleted with the cards.
 
 ### November 22, 2026: a card type's open corrections come with the card's form (corrections_seen)
 

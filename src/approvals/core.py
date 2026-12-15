@@ -346,6 +346,15 @@ def msg_decision(rec, verdict, where, choice=None, items=None, edited=None, memb
             f'No answer is not a no — if this still matters, ask again (reopen and revise this card, or a reply in the thread reopens it).')
 
 
+def late_first(rec, text, name):
+    """An answer on a card that had closed with no answer at its deadline: the message says so first, since its
+    agent may have gone another way since."""
+    h = head(rec)
+    deadline, now = cards.when(store.parse(rec["deadline"])), cards.when(store.now())
+    return (f"{h} This answer came after the deadline: the card closed with no answer at {deadline}, "
+            f"and {name} answered at {now}.{text[len(h):]}")
+
+
 def msg_removed(rec):
     t = cards.when(store.now())
     kept = (" Parts he had already answered keep those answers." if card(rec).get("parts") and len(cards.open_rows(rec)) < len(card(rec)["parts"]) else "")
@@ -506,6 +515,7 @@ def decide(rec, n, verdict, by, where="button", words=None, choice=None, items=N
     if d and d.get("version") == n and d.get("verdict") in ("approved", "declined") and not (
             again and rec["status"] == "revising"):
         return "already"
+    late = cards.answers_late(rec)
     end_sleep(rec)
     rec["decision"] = {"verdict": verdict, "version": n, "by": by, "where": where, "words": words, "at": store.iso()}
     rec["decision"].update({k: v for k, v in (("choice", choice), ("items", items), ("edited", edited)) if v is not None})
@@ -520,6 +530,8 @@ def decide(rec, n, verdict, by, where="button", words=None, choice=None, items=N
         notice = msg_decision(rec, verdict, how, choice, items, edited, member)
         if tell:
             notice += quoted_words(words, member)
+        if late:
+            notice = late_first(rec, notice, name)
         enqueue(rec, "decision", notice,
                 react_ts=card_ts(rec), member=member, by=by, decision_event=len(rec["events"]) - 1)
     edited_words = f"{member}'s edited words" if member else "his own edited words"
@@ -1568,6 +1580,7 @@ def take_replies(rec, replies, react_ts=None, by=None, pictures=(), comment_vers
         store.event(rec, kind, text=t, ts=ts, via=via, version=n,
                     **({"actor": by} if by else {}), **({"by": by} if member else {}),
                     **({"pictures": list(pictures)} if pictures else {}))
+    late = kind != "comment" and rec["status"] == "expired"
     if kind != "comment":
         if rec["status"] == "expired":
             rec["decision"] = None
@@ -1580,6 +1593,8 @@ def take_replies(rec, replies, react_ts=None, by=None, pictures=(), comment_vers
         if rec["status"] not in FINAL and send.get("handed") and send["user"] == by:
             extend_hand_on_activity(rec, send)
     message = msg_replies(rec, kind, texts, q, member)
+    if late:
+        message = late_first(rec, message, name)
     if pictures:
         cmds = ", ".join(f"open with `pd picture {p.rsplit('/', 1)[-1]}`" for p in pictures)
         message += f" With it, {len(pictures)} picture{'s' if len(pictures) > 1 else ''} of his: {cmds}"
@@ -1638,7 +1653,8 @@ def mode_for(rec):
         return "final"
     if cards.handed(rec):
         return "handed"
-    return "final" if rec["status"] in FINAL and (rec.get("decision") or rec["status"] == "withdrawn") else "open"
+    return ("final" if rec["status"] in FINAL and (rec.get("decision") or rec["status"] == "withdrawn")
+            and not cards.answers_late(rec) else "open")
 
 
 def refresh_cards(rec):

@@ -1135,6 +1135,13 @@ def handed(rec):
                 and rec["status"] in ("pending", "question"))
 
 
+def answers_late(rec):
+    """A card that closed with no answer at its deadline still takes the approver's answer, as it would have before:
+    it keeps its buttons, and its agent is told the answer came late. A set's rows close one by one, each beside rows
+    already answered, so a set stays closed."""
+    return rec.get("status") == "expired" and not rec["versions"][-1]["card"].get("parts")
+
+
 def ap_handoff(rec):
     return rec["id"].startswith("AP-")
 
@@ -1419,7 +1426,7 @@ def _card_blocks(rec, n, mode, compact=False, origin=True, deputy=True):
         blocks.append({"type": "actions", "block_id": "links", "elements": links})
     if open_:
         row = _buttons(rec, n)
-        if deputy and len(row) < ACTIONS_MAX and (menu := hand_menu(rec, n)):
+        if deputy and len(row) < ACTIONS_MAX and not answers_late(rec) and (menu := hand_menu(rec, n)):
             row.append(menu)
         if row:
             actions = {"type": "actions", "block_id": f"ap|{rec['id']}|{n}", "elements": row}
@@ -2103,6 +2110,8 @@ def _footer(rec, n, mode):
     if mode == "open":
         by = when(datetime.fromisoformat(rec["deadline"]))
         late = f"With no answer by {by}, {esc(card['if_no_answer'])}" if card.get("if_no_answer") else f"No answer by {by} means no"
+        if answers_late(rec):
+            late = f"⌛ No answer by {by}, so not approved · An answer now still counts, and its agent hears it came late"
         return ctx(f"{base} · {late} · 💬 Reply in the thread")
     return ctx(f"💬 Reply in the thread with anything else · {base}")
 
