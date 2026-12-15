@@ -216,7 +216,7 @@ Four replies to four people, each with their words and yours. One file per card,
 ```
 
 ```
-approvals submit reply-1.json reply-2.json reply-3.json reply-4.json --agent "Revenue"
+approvals submit reply-1.json reply-2.json reply-3.json reply-4.json
 ```
 
 ### A call on spend, with the reads behind it
