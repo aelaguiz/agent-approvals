@@ -102,13 +102,8 @@ def test_exhausted_receipt_writes_block_duplicate_submit_and_recover_without_rep
         assert f"approvals recover {rid}" in err_msg
         assert cli._pending_receipt_path(rid).is_file()
 
-        # Hub is healthy again: duplicate submit MUST be refused (422) and NEVER post a 2nd Slack card.
+        # The hub is healthy. Keep checking conflicting receipts before recovery.
         fail_receipt[0] = False
-        with pytest.raises(SystemExit) as dup_exc:
-            cli.main(["submit", "--test", "--unlinked-reason", "Isolated test", str(card_path)])
-        assert dup_exc.value.code == 1
-        assert rid in capsys.readouterr().err
-        assert len(slack_posts) == 1
 
         # Before Hub has thread_ts, recover --ts with a DIFFERENT timestamp MUST refuse without clearing local receipt!
         with pytest.raises(SystemExit) as pre_conflict_exc:
@@ -135,9 +130,9 @@ def test_exhausted_receipt_writes_block_duplicate_submit_and_recover_without_rep
 
         orig_update(rid, _deputy_approve)
 
-        # Safe recovery by original ID attaches receipt without calling slackapi.post again.
+        # Retrying the same submit attaches the original receipt and keeps the approval.
         capsys.readouterr()
-        cli.main(["recover", rid])
+        cli.main(["submit", "--test", "--unlinked-reason", "Isolated test", str(card_path)])
         out = capsys.readouterr().out
         assert rid in out
         assert "https://slack.test/p/1797200001.000100" in out
@@ -182,8 +177,11 @@ def test_crash_without_local_receipt_blocks_duplicate_and_recovers_with_explicit
         rid = store.all_records()[0]["id"]
         assert not cli._pending_receipt_path(rid).exists()
 
-        cli.main(["submit", "--test", "--unlinked-reason", "Isolated test", str(card_path)])
-        assert rid in capsys.readouterr().out
+        with pytest.raises(SystemExit) as dup_exc:
+            cli.main(["submit", "--test", "--unlinked-reason", "Isolated test", str(card_path)])
+        assert dup_exc.value.code == 1
+        err = capsys.readouterr().err
+        assert rid in err and "no saved Slack receipt" in err
         assert len(slack_posts) == 1
 
         # Recover without --ts or local file refuses cleanly instead of posting a duplicate.
@@ -450,15 +448,19 @@ def test_failed_set_card1_blocks_standalone_and_reordered_set_while_allowing_ind
         assert len(slack_posts) == 1
         card1_id = store.all_records()[0]["id"]
 
-        # The identical card reuses its saved ID and local Slack receipt.
+        # A retry must use the original set to preserve its membership.
         fail_receipt[0] = False
-        cli.main(["submit", "--test", "--unlinked-reason", "Isolated solo test", str(c1)])
-        assert card1_id in capsys.readouterr().out
+        with pytest.raises(SystemExit) as solo_exc:
+            cli.main(["submit", "--test", "--unlinked-reason", "Isolated solo test", str(c1)])
+        assert solo_exc.value.code == 1
+        assert card1_id in capsys.readouterr().err
         assert len(slack_posts) == 1
 
-        # The new sibling posts while the first card retains its original thread.
-        cli.main(["submit", "--test", "--unlinked-reason", "Isolated reordered set", str(c2), str(c1)])
-        assert card1_id in capsys.readouterr().out
+        # A set in a different order cannot attach the old card as a different member.
+        with pytest.raises(SystemExit) as reordered_exc:
+            cli.main(["submit", "--test", "--unlinked-reason", "Isolated reordered set", str(c2), str(c1)])
+        assert reordered_exc.value.code == 1
+        assert card1_id in capsys.readouterr().err
         assert len(slack_posts) == 2
 
         # Submitting a legitimate independent request c3 succeeds cleanly.

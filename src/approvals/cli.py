@@ -879,16 +879,7 @@ def _submit_one(card, a, set_pos, thread=None):
         with store.approval_asker(asker.get("proof")):
             rec = store.create(rec, media)
     except store.ExistingSubmission as existing:
-        rec = existing.record
-        if not rec.get("thread_ts") and (receipt := _load_pending_receipt(rec["id"])) and receipt.get("ts"):
-            rec = _attach_slack_receipt(rec["id"], receipt["ts"], receipt.get("link"))
-            if rec.get("card_dirty"):
-                core.refresh_and_clear(rec["id"])
-        print(rec["id"])
-        print(rec.get("link") or "")
-        if not rec.get("thread_ts"):
-            print(f"{rec['id']} is saved. Its Slack post has yet to be confirmed.", file=sys.stderr)
-        return rec
+        return cmd_recover(argparse.Namespace(id=existing.record["id"]))
     except store.Refused:
         raise
     except store.StoreError as e:
@@ -1942,6 +1933,7 @@ def cmd_call(a):
                 _die(f"Cannot read the repair review: {error}")
             if error := core.repair_review_error(rec, d, review):
                 _die(error)
+            who = core.who(rec)
             detail["repair_review"] = review
         try:
             store.give({"card": a.id, "version": len(rec["versions"]), "what": f"call:{what}",

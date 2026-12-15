@@ -578,10 +578,22 @@ def _check_submit_key(rec, records):
                     (rec.get("set_id") and rec["set_id"] == existing.get("set_id"))
                     or (existing.get("created") and parse(existing["created"]) >= cutoff)
                 )):
+            same_set = bool(rec.get("set_id") and rec["set_id"] == existing.get("set_id"))
+            if existing.get("thread_ts") and not same_set and (target := _decision_target(rec)):
+                _check_new_ask(rec, target, [existing])
+                raise Refused(f"This exact card was already created as {existing['id']}. "
+                              f"Use `approvals show {existing['id']}` to open it.")
             original = (existing.get("versions") or [{}])[0].get("card") or {}
             proposed = (rec.get("versions") or [{}])[0].get("card") or {}
-            if (existing.get("target") != rec.get("target")
-                    or original.get("about") and proposed.get("about") and original["about"] != proposed["about"]
+            original_agent = next((event["from_agent"] for event in existing.get("events", ())
+                                   if event.get("kind") == "transferred" and event.get("from_agent")),
+                                  existing.get("agent"))
+            if (original_agent != rec.get("agent")
+                    or existing.get("target") != rec.get("target")
+                    or existing.get("test") != rec.get("test")
+                    or existing.get("set") != rec.get("set")
+                    or existing.get("set_id") != rec.get("set_id")
+                    or (original.get("about") and proposed.get("about") and original["about"] != proposed["about"])
                     or {k: v for k, v in original.items() if k != "about"}
                     != {k: v for k, v in proposed.items() if k != "about"}):
                 raise Refused(f"This submission already has {existing['id']} with different card details. "
