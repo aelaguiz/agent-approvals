@@ -182,7 +182,7 @@ class Client:
 
     def put(self, rec, rev=None, media=None):
         """True when written; False when the record changed since it was read at rev."""
-        doc = {k: v for k, v in rec.items() if k != "sender_evidence"}
+        doc = {k: v for k, v in rec.items() if k not in ("sender_evidence", "retired_asker")}
         body = {"record": doc, "rev": rev, **({"media": media} if media else {})}
         return self.call("PUT", f"/records/{rec['id']}", body)[0] == 200
 

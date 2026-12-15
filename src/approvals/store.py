@@ -944,7 +944,7 @@ class Record:
     def came_from(body):
         """Carry the record's frame-line facts for display. Put sends the card without them."""
         rec = body["record"]
-        for key in ("asker", "from", "decides", "sender_evidence"):
+        for key in ("asker", "from", "decides", "sender_evidence", "retired_asker"):
             if body.get(key):
                 rec[key] = body[key]
         return rec
@@ -994,7 +994,7 @@ class Record:
     def put(self, rec, rev=None, media=None):
         """The new revision, or None when the card changed since rev. Without rev, written over what is there."""
         self.keep_views(rec)
-        doc = {k: v for k, v in rec.items() if k not in ("asker", "from", "decides", "sender_evidence")}
+        doc = {k: v for k, v in rec.items() if k not in ("asker", "from", "decides", "sender_evidence", "retired_asker")}
         while True:
             at = rev if rev is not None else self.read(rec["id"])[1]
             code, body = self.call("PUT", f"/api/cards/{rec['id']}", {"record": doc, "rev": at, "media": media or []})

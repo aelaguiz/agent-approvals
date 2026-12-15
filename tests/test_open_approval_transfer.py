@@ -89,6 +89,57 @@ def test_approval_transfer_checks_snapshot_inside_the_write(bounced_card, monkey
     assert sent == []
 
 
+@pytest.mark.parametrize("handle,seat", [
+    ("area-growth", {"pod": "area", "copy": "growth"}),
+    ("seller-tools-process-v2", None),
+])
+def test_retired_requester_transfers_to_signed_receiving_seat(bounced_card, monkeypatch, handle, seat):
+    card, sent = bounced_card
+    card.update(retired_asker=True, status="expired", decision={"verdict": "expired", "version": 2})
+    before = deepcopy(card)
+    asker = {"actor": handle, "agent": "Receiving owner", "member": "M-4", "session": "current", "proof": "signed"}
+    monkeypatch.setattr(reach, "capture", lambda: {"session_id": "current", "seat": seat})
+    monkeypatch.setattr(cli, "_approval_asker", lambda **kw: asker)
+    monkeypatch.setattr(cli, "_destination", lambda *_: pytest.fail("used the legacy roster"))
+
+    def update(_, change):
+        assert store.ASKER_PROOF.get() == "signed"
+        assert not store.ASKER_OPTIONAL.get()
+        return change(card)
+
+    monkeypatch.setattr(store, "update", update)
+    cli.main(["transfer", card["id"], "--to-agent", handle, "--if-current", "2", "0"])
+
+    assert card["agent"] == handle
+    assert card["reach"]["seat"]["registry_member"] == "M-4"
+    assert card["owner_revision"] == 1
+    assert card["events"][:-1] == before["events"]
+    assert card["events"][-1]["actor"] == handle
+    for key in ("status", "decision", "calls", "versions", "thread_ts"):
+        assert card[key] == before[key]
+    assert sent == [before["thread_ts"]]
+
+
+@pytest.mark.parametrize("identity, watched_revision", [
+    ({"actor": "some-other-seat", "session": "current"}, "0"),
+    ({"actor": "area-growth", "session": "old-run"}, "0"),
+    ({"actor": "area-growth", "session": "current"}, "1"),
+])
+def test_retired_requester_refuses_unrelated_or_stale_session(
+        bounced_card, monkeypatch, identity, watched_revision):
+    card, sent = bounced_card
+    card.update(retired_asker=True, status="expired")
+    before = deepcopy(card)
+    monkeypatch.setattr(cli, "_approval_asker",
+                        lambda **kw: {"agent": "Receiving owner", "member": "M-4", "proof": "signed", **identity})
+
+    with pytest.raises(SystemExit):
+        cli.main(["transfer", card["id"], "--to-agent", "area-growth", "--if-current", "2", watched_revision])
+
+    assert card == before
+    assert sent == []
+
+
 @pytest.mark.parametrize("handle", ["area-growth", "pod-1226-job-eng"])
 def test_registered_transfer(monkeypatch, handle):
     import json

@@ -1673,25 +1673,47 @@ def cmd_transfer(a):
     me = reach.capture()
     rec = store.load(a.id)
     _bind_process_seat(rec, me)
-    dest = _destination(a.to_agent, me, rec) if _transferable(rec) else None
+    receiving = bool(rec.get("retired_asker"))
+    expected = getattr(a, "if_current", None)
+    asker = {}
+    dest = None
+    if _transferable(rec):
+        if receiving:
+            asker = _approval_asker(terminal=True)
+            pod, sep, copy = a.to_agent.rpartition("-")
+            if (not sep or asker.get("actor") != a.to_agent or not asker.get("session")
+                    or asker["session"] != me.get("session_id")):
+                raise store.Refused(f"Receive {a.id} from the signed Pod Base session that holds it.")
+            dest = {"seat": {"pod": pod, "copy": copy, "registry_member": asker["member"]}}
+            if expected is None:
+                expected = (rec["versions"][-1]["n"], rec.get("owner_revision", 0))
+        else:
+            dest = _destination(a.to_agent, me, rec)
 
     def transfer(r):
         if not _transferable(r):
             raise store.Refused(f"{a.id} is {r['status']}. A transfer needs an open or expired card.")
-        expected = getattr(a, "if_current", None)
         if expected is not None and tuple(expected) != (r["versions"][-1]["n"], r.get("owner_revision", 0)):
             raise store.Refused(f"{a.id} changed version or requester. Read the current card before transferring it.")
-        if dest is None:
+        if dest is None or bool(r.get("retired_asker")) != receiving:
             raise store.Refused(f"{a.id} changed while finding its new owner. Try the transfer again.")
         mine = bool(me.get("session_id") and pods.name(me.get("seat")) == a.to_agent)
         former = any(e["kind"] == "transferred" and e.get("from_seat") == a.to_agent for e in r.get("events", []))
-        if not (_owns_card(r, me) or (mine and not former)):
+        if not receiving and not (_owns_card(r, me) or (mine and not former)):
             raise store.Refused(f"{a.id} belongs to {r['agent']}. Transfer it from the current owner's or the new owner's seat.")
         if pods.same((r.get("reach") or {}).get("seat"), dest["seat"]):
             raise store.Refused(f"{a.id} already belongs to {a.to_agent}.")
         return r, _assign(r, dest, a.reason)
 
-    rec, line = store.update(a.id, transfer)
+    if receiving and dest:
+        token = store.ACTOR.set(asker["actor"])
+        try:
+            with store.approval_asker(asker["proof"]):
+                rec, line = store.update(a.id, transfer)
+        finally:
+            store.ACTOR.reset(token)
+    else:
+        rec, line = store.update(a.id, transfer)
     _post_transfer(rec, line)
     core.refresh_and_clear(a.id)
     print(f"{a.id}: {line}. The same card and thread stay with it.")
