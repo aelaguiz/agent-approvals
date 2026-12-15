@@ -1,5 +1,7 @@
 import importlib
+import ipaddress
 import json
+import socket
 
 import pytest
 
@@ -10,9 +12,40 @@ TEST_CONFIG = {
 }
 
 
+def restrict_network_to_loopback(monkeypatch):
+    def check_host(host):
+        if host == "localhost":
+            return
+        try:
+            if ipaddress.ip_address(host).is_loopback:
+                return
+        except ValueError:
+            pass
+        raise AssertionError(f"an approvals test tried to connect outside loopback: {host}")
+
+    getaddrinfo = socket.getaddrinfo
+
+    def resolve(host, *args, **kwargs):
+        check_host(host)
+        return getaddrinfo(host, *args, **kwargs)
+
+    def restrict_connect(connect):
+        def local_connect(sock, address):
+            if sock.family in (socket.AF_INET, socket.AF_INET6):
+                check_host(address[0])
+            return connect(sock, address)
+
+        return local_connect
+
+    monkeypatch.setattr(socket, "getaddrinfo", resolve)
+    monkeypatch.setattr(socket.socket, "connect", restrict_connect(socket.socket.connect))
+    monkeypatch.setattr(socket.socket, "connect_ex", restrict_connect(socket.socket.connect_ex))
+
+
 @pytest.fixture(autouse=True)
 def tmp_home(tmp_path, monkeypatch):
     """Every test gets its own record store and a made-up config."""
+    restrict_network_to_loopback(monkeypatch)
     monkeypatch.chdir(tmp_path)
     home = tmp_path / "home"
     home.mkdir()
@@ -23,7 +56,10 @@ def tmp_home(tmp_path, monkeypatch):
     monkeypatch.delenv("APPROVALS_FROM", raising=False)   # a pod member's own name would name every test's asker
     monkeypatch.delenv("POD_INTERACTIVE_OUTBOUND", raising=False)  # keep tests out of the launching chat
     monkeypatch.delenv("HERDR_PANE_ID", raising=False)    # nor ask the real ./pod which pod member's tab this is
-    for var in ("APPROVALS_HUB_PORT", "PORT", "APPROVALS_RECORD_TOKEN", "POD_DASHBOARD_HUB_TOKEN", "SLACK_APP_TOKEN"):
+    for var in (
+        "APPROVALS_HUB_PORT", "PORT", "APPROVALS_RECORD_TOKEN", "SLACK_APP_TOKEN",
+        "POD_DASHBOARD_URL", "POD_DASHBOARD_HUB_TOKEN", "POD_DASHBOARD_AGENT_TOKEN", "POD_DASHBOARD_AGENT_TOKEN_FILE",
+    ):
         monkeypatch.delenv(var, raising=False)
     monkeypatch.setenv("APPROVALS_MACHINE", "testbox")
     monkeypatch.setenv("SLACK_BOT_TOKEN", "xoxb-made-up")

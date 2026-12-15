@@ -16,7 +16,7 @@ from test_cards_store import make_rec
 
 
 @pytest.fixture
-def hubbox(monkeypatch):
+def hubbox(tmp_home, monkeypatch):
     srv = hub.serve(port=0)
     port = srv.server_address[1]
     s = json.loads(config.CONFIG.read_text())

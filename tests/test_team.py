@@ -21,7 +21,7 @@ NOW = datetime(2026, 1, 12, 12, tzinfo=timezone.utc)
 
 
 @pytest.fixture
-def team(monkeypatch):
+def team(tmp_home, monkeypatch):
     cfg = config.settings()
     cfg["team"] = {"riley": {"user": USER, "name": "Riley"}, "morgan": {"user": "UTEAM2", "name": "Morgan"}}
     cfg["approvers"] = {"lead": {"approver": "ULEAD", "approver_name": "Team lead", "channel": "CLEAD"}}
