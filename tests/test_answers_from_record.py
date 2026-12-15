@@ -5,7 +5,9 @@ may answer and the deputy are the record's."""
 import copy
 import json
 import subprocess
+import sys
 from datetime import timedelta
+from io import StringIO
 
 import pytest
 
@@ -406,13 +408,17 @@ def test_handoff_actions_are_carried_out_from_the_record(hub, record, slack, sen
     assert record.rows[-1].get("carried") and latest()[1]["return_note"] == "Check the revised total."
 
 
-def test_the_deputys_call_is_taken_by_the_record_and_carried_out_by_the_hub(hub, record, monkeypatch, capsys):
+@pytest.mark.parametrize("from_stdin", [False, True])
+def test_the_deputys_call_is_taken_by_the_record_and_carried_out_by_the_hub(hub, record, monkeypatch, capsys, from_stdin):
     card()
     monkeypatch.setattr(store, "keeps_answers", lambda: True)
     monkeypatch.setattr(store, "give", hub.give)
-    cli.main(["call", RID, "--approve", "--why", "Inside the test's budget."])
+    why = "Inside the test's budget."
+    if from_stdin:
+        monkeypatch.setattr(sys, "stdin", StringIO(f"  {why}\n"))
+    cli.main(["call", RID, "--approve", "--why", "-" if from_stdin else why])
     [row] = record.rows
-    assert (row["via"], row["what"], row["session"], row["words"]) == ("deputy", "call:approve", "sid-dep", "Inside the test's budget.")
+    assert (row["via"], row["what"], row["session"], row["words"]) == ("deputy", "call:approve", "sid-dep", why)
     rec = store.load(RID)
     assert rec["status"] == "approved" and rec["decision"]["where"] == "deputy"
     assert "approved for Sam" in capsys.readouterr().out

@@ -2051,7 +2051,8 @@ def cmd_call(a):
     managed = d.get("actor") == "area-approver"
     if managed and repair is None and reviewed_version is None:
         _die("Give the version you reviewed with --version <n>. Use approvals show to read the current version.")
-    why = (a.why or "").strip()
+    why = sys.stdin.read() if a.why == "-" else a.why
+    why = (why or "").strip()
     if not why:
         _die("Say why, in one or two sentences for the approver: he reads it on the card and in the morning summary.")
     if len(why) > WHY_MAX:
@@ -2782,7 +2783,7 @@ def main(argv=None):
     s.add_argument("--idempotency-key", help="idempotency key so retried deputy calls are no-ops")
     s.add_argument("--also", help="with --his, also send the card to one name from the approver's team")
     s.add_argument("--urgent", action="store_true", help="with --also, send the direct message without waiting for working hours")
-    s.add_argument("--why", required=True, help="one or two sentences for the approver, under 300 characters")
+    s.add_argument("--why", required=True, help="reason for the approver, up to 300 characters (use - for standard input)")
     s.set_defaults(fn=cmd_call)
 
     s = sub.add_parser("undo", help="synchronously undo a deputy auto-approval and demote its POL-* to demoted_paused")
