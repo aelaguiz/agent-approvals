@@ -347,3 +347,48 @@ def test_an_older_copy_points_to_the_top_when_the_new_version_has_no_copy_below(
     assert "replaced by v3 at the top" in cards.card_blocks(rec, 2, "replaced")[0]["text"]["text"]
     rec["versions"][2]["copy_ts"] = "1.6"
     assert "replaced by v3 below" in cards.card_blocks(rec, 2, "replaced")[0]["text"]["text"]
+
+
+def test_a_reply_to_one_process_comment_keeps_the_card_and_other_questions(slack, monkeypatch):
+    from types import SimpleNamespace
+
+    rec = saved()
+    core.decide(rec, 1, "declined", "UAPPROVER")
+    store.save(rec)
+    before = store.load(rec["id"])
+    target = {"card": rec["id"], "line": 45, "version": 1}
+    monkeypatch.setattr(cli.subprocess, "run", lambda command, **kwargs: SimpleNamespace(
+        returncode=0, stdout=json.dumps({"proof": "signed-proof", "agent": "Process owner", "reply": target})))
+
+    def post(*args, **kwargs):
+        assert kwargs["thread_ts"] == rec["thread_ts"]
+        return "1234.50"
+
+    monkeypatch.setattr(slackapi, "post", post)
+    with pytest.raises(store.Refused, match="could not verify"):
+        cli.answer_process_comment(rec, "The build is ready.", 46)
+    assert store.load(rec["id"]) == before
+
+    class Hub:
+        def read(self, rid):
+            return store.local_read(rid)
+
+        def put(self, card, revision, media):
+            assert store.ASKER_PROOF.get() == "signed-proof"
+            with store.approval_asker(None):
+                return store.local_put(card, revision, media)
+
+    monkeypatch.setattr(store, "hub_client", Hub)
+    cli.answer_process_comment(rec, "The build is ready.", 45)
+    after = store.load(rec["id"])
+    event = after["events"].pop()
+    assert after == before
+    assert event["kind"] == "answered"
+    assert event["reply_to"] == 45
+    assert event["version"] == 1
+    assert event["ts"] == "1234.50"
+
+    monkeypatch.setattr(slackapi, "post", lambda *args, **kwargs: None)
+    with pytest.raises(store.Refused, match="did not return a receipt"):
+        cli.answer_process_comment(rec, "The build is ready.", 45)
+    assert store.load(rec["id"])["events"] == before["events"] + [event]

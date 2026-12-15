@@ -1731,10 +1731,49 @@ def _row(rec, part):
     return core.row(rec, part)
 
 
+def answer_process_comment(rec, text, line):
+    """Reply to one comment. Only the signed addressee can keep its receipt."""
+    try:
+        run = subprocess.run(["pd", "_approval-asker", rec["id"], str(line)],
+                             capture_output=True, text=True, timeout=30)
+        identity = json.loads(run.stdout) if run.returncode == 0 else {}
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        identity = {}
+    target = identity.get("reply") or {}
+    if (not identity.get("proof") or target != {"card": rec["id"], "line": line,
+                                                "version": len(rec["versions"])}):
+        raise store.Refused("Pod Base could not verify this approval comment is addressed to you on this version.")
+
+    if not store.hub_client() and not store.record():
+        raise store.Refused("This approval comment needs a hub that keeps its receipts in Pod Base.")
+
+    timestamp = None
+    if rec.get("thread_ts"):
+        blocks = cards.answer_blocks(rec, text, store.now(), author=identity["agent"])
+        timestamp = slackapi.post(blocks, f"{identity['agent']}: {text}", thread_ts=rec["thread_ts"],
+                                  **config.channel_args(rec))
+        if not timestamp:
+            raise store.Refused("Slack did not return a receipt for the reply.")
+
+    def append(current):
+        if len(current["versions"]) != target["version"]:
+            raise store.Refused("The card changed versions before the reply was recorded.")
+        store.event(current, "answered", text=text, ts=timestamp, reply_to=line, version=target["version"],
+                    actor=None)
+        # The record attributes this event from the signed receipt.
+        current["events"][-1].pop("actor")
+
+    with store.approval_asker(identity["proof"]):
+        store.update(rec["id"], append)
+    print(f"Answered comment {line} on {rec['id']}.")
+
+
 def cmd_answer(a):
     """An answer in the thread, with the verdict first. It counts as the acknowledgement and reopens a card
     that was waiting on its agent, with no new version."""
     rec = store.load(a.id)
+    if getattr(a, "to", None) is not None:
+        return answer_process_comment(rec, a.text, a.to)
     me = reach.capture(a.agent)
     _check_owner(rec, me)
     if rec.get("reopened") and rec["status"] == "revising":
@@ -2473,6 +2512,7 @@ def main(argv=None):
     s.add_argument("id")
     s.add_argument("text")
     s.add_argument("--agent")
+    s.add_argument("--to", type=int, metavar="LINE", help="answer this exact Pod Base approval comment")
     s.set_defaults(fn=cmd_answer)
 
     s = sub.add_parser("ack", help="one line, only when your reply will take a while: what is coming and when")
