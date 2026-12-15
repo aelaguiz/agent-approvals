@@ -88,7 +88,7 @@ def test_older_card_without_decides_keeps_part_of():
 def test_process_stop_and_decision_are_independent():
     came = {"process": {"title": "Pay bills", "id": "PV-29"}, "stop": {"place": 4},
             "action": {"on": "Pay this bill"}}
-    assert line(subject(steps=[{"id": "G-1", "title": "Keep the lights on"}]), came).splitlines()[1:] == [
+    assert line(subject(steps=[{"id": "G-1", "title": "Keep the lights on"}]), came).splitlines() == [
         "Decides Pay this bill · T-12", "Process Pay bills · PV-29 · Stop 4 · Pay this bill"]
 
 

@@ -560,7 +560,6 @@ def test_the_summary_in_a_dry_run_says_what_he_did_with_each_card_it_would_have_
         rid = f"AP-{n:04d}"
         role = "Pricing" if n % 2 else "Ads"
         card(rid, agent=role)
-        store.update(rid, lambda rec: rec["versions"][0].update(sender={"role": role, "team": "review team"}))
     for n in range(1, 7):
         call(f"AP-{n:04d}", "--approve", "--why", f"Routine {n}.")
     call("AP-0007", "--his", "--why", "New.")
@@ -570,11 +569,14 @@ def test_the_summary_in_a_dry_run_says_what_he_did_with_each_card_it_would_have_
     as_session(monkeypatch, "sid-a")
     cli.main(["withdraw", "AP-0004", "out of date"])
     press("AP-0007", "approve")
-    blocks, text = digest.summary(store.deputy(), MON_8AM - timedelta(days=1), store.all_records())
+    records = store.all_records()
+    for rec in records:
+        rec["owner"] = {"name": rec["agent"]}
+    blocks, text = digest.summary(store.deputy(), MON_8AM - timedelta(days=1), records)
     body = summary_text(blocks)
     assert text == "🤖 Dry run: Exec · approver would have approved 6 of the 7 cards since yesterday morning"
     assert ("Of those 6, you approved 1 without a word, replied on or declined 2, and 3 are still open or were withdrawn" in body)
-    assert body.index("*Ads for the review team*") < body.index("*Pricing for the review team*")
+    assert body.index("Owner *Ads*") < body.index("Owner *Pricing*")
     assert "• <https://x.slack.com/p1.1|AP-0001> Add $250 to the search ads learning budget — Routine 1. · ✅ you approved it" in body
     for label in ("❌ you declined it", "💬 you replied", "↩️ the agent withdrew it", "⏳ still open"):
         assert label in body

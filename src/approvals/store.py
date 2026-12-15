@@ -89,18 +89,16 @@ ACTOR = contextvars.ContextVar("actor", default=None)
 # marks that answer carried out in the same write, and only once.
 ANSWER = contextvars.ContextVar("answer", default=None)
 ASKER_PROOF = contextvars.ContextVar("asker_proof", default=None)
-ASKER_OPTIONAL = contextvars.ContextVar("asker_optional", default=False)
 ASKER_HEADER = "X-Pd-Approval-Asker"
+RECORD_READ_FIELDS = ("asker", "from", "decides", "owner", "retired_asker")
 
 
 @contextlib.contextmanager
-def approval_asker(proof, *, optional=False):
+def approval_asker(proof):
     token = ASKER_PROOF.set(proof)
-    flag = ASKER_OPTIONAL.set(optional)
     try:
         yield
     finally:
-        ASKER_OPTIONAL.reset(flag)
         ASKER_PROOF.reset(token)
 
 
@@ -495,9 +493,15 @@ def rev_of(data):
     return hashlib.sha256(data).hexdigest()[:16]
 
 
+def card_document(rec):
+    """The card as the record stores it: without the facts the record adds on a read."""
+    return {k: v for k, v in rec.items() if k not in RECORD_READ_FIELDS}
+
+
 def _write(rec):
     """Caller must hold the lock. Returns the new revision."""
-    data = json.dumps(rec, indent=1, ensure_ascii=False).encode()
+    doc = {k: v for k, v in rec.items() if k != "owner"}
+    data = json.dumps(doc, indent=1, ensure_ascii=False).encode()
     fd, tmp = tempfile.mkstemp(dir=config.REQUESTS, prefix=".tmp-", suffix=".json")
     with os.fdopen(fd, "wb") as f:
         f.write(data)
@@ -619,7 +623,7 @@ def local_create(rec_without_id, media=None):
     """Check continuity wherever the hub creates a card, before it can get a number or a Slack post."""
     target = _decision_target(rec_without_id)
     held = record()
-    if ASKER_PROOF.get() and not held and not ASKER_OPTIONAL.get():
+    if ASKER_PROOF.get() and not held:
         raise Refused("This approvals hub does not keep cards in Pod Base.")
     if not target:
         _check_new_ask(rec_without_id, None, ())
@@ -660,7 +664,7 @@ def local_put(rec, rev=None, media=None):
     revision, or None when it changed."""
     if record():
         return record().put(rec, rev, media)
-    if ASKER_PROOF.get() and not ASKER_OPTIONAL.get():
+    if ASKER_PROOF.get():
         raise Refused("This approvals hub does not keep cards in Pod Base.")
     with locked():
         if rev is not None:
@@ -944,7 +948,7 @@ class Record:
     def came_from(body):
         """Carry the record's frame-line facts for display. Put sends the card without them."""
         rec = body["record"]
-        for key in ("asker", "from", "decides", "sender_evidence", "retired_asker"):
+        for key in RECORD_READ_FIELDS:
             if body.get(key):
                 rec[key] = body[key]
         return rec
@@ -963,7 +967,7 @@ class Record:
     def create(self, rec, media=None):
         """A new card, given its number by the record; its pop-ups are drawn by the write that follows, which knows
         the number they carry."""
-        return self.came_from(self.call("POST", "/api/cards", {"record": rec, "media": media or []})[1])
+        return self.came_from(self.call("POST", "/api/cards", {"record": card_document(rec), "media": media or []})[1])
 
     def read(self, rid):
         code, body = self.call("GET", f"/api/cards/{rid}")
@@ -994,11 +998,12 @@ class Record:
     def put(self, rec, rev=None, media=None):
         """The new revision, or None when the card changed since rev. Without rev, written over what is there."""
         self.keep_views(rec)
-        doc = {k: v for k, v in rec.items() if k not in ("asker", "from", "decides", "sender_evidence", "retired_asker")}
+        doc = card_document(rec)
         while True:
             at = rev if rev is not None else self.read(rec["id"])[1]
             code, body = self.call("PUT", f"/api/cards/{rec['id']}", {"record": doc, "rev": at, "media": media or []})
             if code == 200:
+                rec["owner"] = body.get("owner")
                 return body["rev"]
             if rev is not None:
                 return None

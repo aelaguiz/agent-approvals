@@ -89,9 +89,9 @@ def test_revision_without_stands_shows_the_first_versions_yes_and_trims_it():
     del omitted["stands"]
     rec["versions"] += [{"n": 2, "card": revised}, {"n": 3, "card": omitted}]
     blocks = cards.card_blocks(rec, 3, "open")
-    expected = blocks[2]["elements"][0]["text"]
+    expected = blocks[1]["elements"][0]["text"]
     assert expected.startswith("Your yes: &amp;") and len(expected) <= 1900 and expected.endswith("…")
-    assert cards.card_blocks(rec, 2, "view")[2] == cards.ctx("Your yes: A later yes")
+    assert cards.card_blocks(rec, 2, "view")[1] == cards.ctx("Your yes: A later yes")
 
 
 def test_special_characters_are_escaped():

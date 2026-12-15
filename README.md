@@ -196,7 +196,7 @@ When the dashboard record is configured, `guide` and `read` also try to record t
 
 `approvals show AP-0001` puts `approved_by` near the top of the card's JSON. `read` gives the cold reader the recorded decisions on any cards the draft cites and prints them after its read. `submit` and `revise` check that a draft credits a deputy or teammate who gave a cited approval and does not call the approver's own yes a deputy approval. An unreadable citation prints a warning.
 
-Each card version shows the signed-in sender's role, team, model and thinking level. Use `--sender-team` on submit or revision to describe the work when the signed-in team has no readable name. The approver sees which facts are unknown when the session could not verify them. The launcher can still supply `APPROVALS_FROM` for the agent's reply address.
+The dashboard record supplies the card's **Owner** line for every version. A seat on a temporary team signs its replies with its role and team, for example “Technical lead, Feature lead's temporary team.” A standalone card has no owner line and uses the agent name for replies. The launcher can still supply `APPROVALS_FROM` for the agent's reply address.
 
 When an open card already asks about the same record, revise it or transfer it to the seat taking over. A real set can have separate cards for its parts. For independent work happening in parallel, `approvals submit card.json --allow-parallel "<why>"` records why there are two cards. Pod Base also enforces its own one-open-card rule for features and experiments.
 

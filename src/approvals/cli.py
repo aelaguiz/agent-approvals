@@ -88,9 +88,9 @@ def _die(msg):
     sys.exit(1)
 
 
-def _approval_asker(*, required=False, terminal=False, sender_only=False):
+def _approval_asker(*, required=False, terminal=False):
     home = Path(os.environ.get("POD_INTERACT_DIR") or "~/pod-interact").expanduser().resolve()
-    if not (required or terminal or sender_only or os.environ.get("POD_INTERACTIVE_OUTBOUND") == "1"
+    if not (required or terminal or os.environ.get("POD_INTERACTIVE_OUTBOUND") == "1"
             or Path.cwd().resolve().is_relative_to(home)):
         return {}
     try:
@@ -98,10 +98,6 @@ def _approval_asker(*, required=False, terminal=False, sender_only=False):
         asker = json.loads(run.stdout) if run.returncode == 0 else None
     except (OSError, ValueError, subprocess.TimeoutExpired):
         asker = None
-    if sender_only:
-        if isinstance(asker, dict) and asker.get("sender_proof") and isinstance(asker.get("sender"), dict):
-            return asker
-        return {}
     if terminal and isinstance(asker, dict) and all(asker.get(k) for k in ("proof", "member", "agent", "actor")):
         return asker
     if not isinstance(asker, dict) or not all(asker.get(key) for key in ("proof", "member", "agent", "tool", "session")):
@@ -111,52 +107,8 @@ def _approval_asker(*, required=False, terminal=False, sender_only=False):
     return asker
 
 
-def _sending_asker(asker, caller):
-    if (asker or not caller.get("session_id") or
-            not (caller.get("seat") or caller.get("herdr_pane") or os.environ.get("PD_OWNER_MEMBER"))):
-        return asker
-    return _approval_asker(sender_only=True)
-
-
-def _sender_snapshot(asker, caller, args, card=None):
-    card = card or {}
-    if "sender" in card:
-        raise store.Refused("The card’s sender comes from its signed-in session. Remove the sender field and retry.")
-    identity = asker.get("sender")
-    sender = {}
-    if isinstance(identity, dict) and identity.get("member") and identity["member"] == asker.get("member"):
-        agent = asker.get("agent")
-        names = {name.casefold() for name in (agent or "", pods.name(caller.get("seat")) or "")}
-        for claimed in (card.get("agent"), getattr(args, "agent", None)):
-            if claimed and (not isinstance(claimed, str) or claimed.strip().casefold() not in names):
-                raise store.Refused("The sender name does not match the signed-in agent. Remove the override and retry.")
-        sender = {key: identity[key] for key in ("member", "pod", "role", "team", "mode")
-                  if isinstance(identity.get(key), str) and identity[key].strip()}
-        if sender.get("pod") and "team" not in sender and (team := getattr(args, "sender_team", None)):
-            team = " ".join(team.split())
-            if not team or len(team) > 80 or re.search(r"(?:^|\s)~?/|://", team):
-                raise store.Refused("Give the team a short description of its work in --sender-team.")
-            sender["team"] = team
-        runtime, session = asker.get("tool"), asker.get("session")
-        if runtime == "codex" and (runtime, session) == (caller.get("runtime"), caller.get("session_id")):
-            turn = os.environ.get("CODEX_TURN_ID")
-            call = None if turn else os.environ.get("CODEX_TOOL_CALL_ID")
-            if turn or call:
-                nested = call and call.startswith("exec-") and transcripts.UUID_RE.fullmatch(call[5:])
-                launch = transcripts.codex_shell_started() if nested else None
-                exact = transcripts.codex_sending_turn(transcripts.transcript(runtime, session), session,
-                                                       turn=turn, call=call, shell_started=launch)
-                if exact:
-                    turn_id, model, effort = exact
-                    sender.update(model=model, effort=effort, evidence={"runtime": runtime, "session": session, "turn": turn_id})
-    missing = [key for key in ("member", "pod", "role", "team", "mode", "model", "effort") if not sender.get(key)]
-    if missing:
-        log.warning("Approval sender evidence unavailable for %s", ", ".join(missing))
-    return sender
-
-
-def _card_version(n, card, sender, *, actor=None, author=None):
-    version = {"n": n, "card": card, "posted_at": store.iso(), "sender": sender}
+def _card_version(n, card, *, actor=None, author=None):
+    version = {"n": n, "card": card, "posted_at": store.iso()}
     if actor:
         version["actor"] = actor
     if author:
@@ -865,8 +817,6 @@ def _submit_one(card, a, set_pos, thread=None):
     # selects the signed lookup; only the record identifies the member.
     managed = not who.get("seat") and any(os.environ.get(k) for k in ("PD_OWNER_MEMBER", "PD_OWNER_SEAT", "AGENT_ID"))
     asker = _approval_asker(terminal=managed)
-    sending_asker = _sending_asker(asker, who)
-    sender = _sender_snapshot(sending_asker, who, a, card)
     if asker.get("actor"):
         who.update(agent=asker["agent"])
     elif asker:
@@ -895,7 +845,7 @@ def _submit_one(card, a, set_pos, thread=None):
     unlinked_reason = card.pop("unlinked_reason", None) or getattr(a, "unlinked_reason", None)
     model_audit = card.pop("model_audit", None)
     actor = asker.get("actor") or store.ACTOR.get()
-    version = _card_version(1, card, sender, actor=actor)
+    version = _card_version(1, card, actor=actor)
     media = _media(card, 1, _prepare_media(card, version))
     explicit_key = (getattr(a, "idempotency_key", None) or "").strip()
     submit_key = explicit_key or hashlib.sha256(json.dumps(
@@ -940,7 +890,7 @@ def _submit_one(card, a, set_pos, thread=None):
         rec["set"] = set_pos
         rec["set_id"] = a.set_id
     try:
-        with store.approval_asker(asker.get("proof") or sending_asker.get("sender_proof"), optional=not asker):
+        with store.approval_asker(asker.get("proof")):
             rec = store.create(rec, media)
     except store.ExistingSubmission as existing:
         return cmd_recover(argparse.Namespace(id=existing.record["id"]))
@@ -1296,17 +1246,17 @@ def _round_kind(state):
     return "milestone" if state in ("approved", "done") else "revision"
 
 
-def _reopen_round(rec, kind, reason, round_label, *, sender):
+def _reopen_round(rec, kind, reason, round_label):
     state = rec["status"]
     v = _archive_settlement(rec, state)
     kind = kind or _round_kind(state)
     rec["status"] = "revising"
     rec["open_question"] = None
     core.end_sleep(rec)
-    rec["reopened"] = {"version": v["n"], "from_status": state, "kind": kind, "reason": reason, "at": store.iso(), "sender": sender,
+    rec["reopened"] = {"version": v["n"], "from_status": state, "kind": kind, "reason": reason, "at": store.iso(),
                        **({"round_label": round_label} if round_label else {})}
     rec["card_dirty"] = True
-    store.event(rec, "reopened", version=v["n"], from_status=state, reopen_kind=kind, text=reason, sender=sender)
+    store.event(rec, "reopened", version=v["n"], from_status=state, reopen_kind=kind, text=reason)
 
 
 def cmd_ask(a):
@@ -1332,7 +1282,7 @@ def cmd_ask(a):
         return rec, send, len(rec["events"]) - 1
     rec, send, asked = store.update(a.id, fn)
     blocks = cards.question_blocks(rec, a.question)
-    text = f"{rec['agent']} asks: {a.question}"
+    text = f"{cards.signed(rec)} asks: {a.question}"
     ts = slackapi.post(blocks, text, thread_ts=rec["thread_ts"], broadcast=True, **config.channel_args(rec))
 
     def posted(r):
@@ -1359,7 +1309,7 @@ def _revise_as_reply(rid, n, prev, answer):
     rec = store.load(rid)
     blocks = cards.reply_version_blocks(rec, n, answer, store.now())
     changes = rec["versions"][n - 1]["card"]["changes"]
-    author = cards.sender_line(rec, n)
+    author = cards.signed(rec)
     text = f"{author}: {answer}" if answer else f"{author} updated the card ({cards.version_label(n)}): {changes}"
     _post_revision_reply(rec, answer, text, blocks)
     _share_pictures(rid, n)
@@ -1402,8 +1352,6 @@ def cmd_revise(a):
     same_session = _owns_card(rec, me) if record_only else False
     managed = not me.get("seat") and any(os.environ.get(k) for k in ("PD_OWNER_MEMBER", "PD_OWNER_SEAT", "AGENT_ID"))
     asker = _approval_asker(required=record_only and not same_session, terminal=managed and not record_only)
-    sending_asker = _sending_asker(asker, me)
-    sender = _sender_snapshot(sending_asker, me, a, card)
     if asker.get("actor"):
         me.update(agent=asker["agent"])
     elif asker:
@@ -1427,7 +1375,7 @@ def cmd_revise(a):
         _die("Card refused:\n- " + "\n- ".join(errs))
     _check_cited_attribution(card, skip_id=a.id)
     n = len(rec["versions"]) + 1
-    version = _card_version(n, card, sender, actor=asker.get("actor") or store.ACTOR.get(),
+    version = _card_version(n, card, actor=asker.get("actor") or store.ACTOR.get(),
                             author=asker.get("agent"))
     media = _media(card, n, _prepare_media(card, version))
     reply = bool(a.answer) or _answers_a_reply(rec)
@@ -1443,7 +1391,7 @@ def cmd_revise(a):
             core.add_continuity_line(r, card["continues"])
         next_version = dict(version)
         if r["status"] in core.FINAL:
-            _reopen_round(r, card.get("reopen_kind"), cards.revision_summary(card), card.get("round_label"), sender=sender)
+            _reopen_round(r, card.get("reopen_kind"), cards.revision_summary(card), card.get("round_label"))
         if reopened := r.pop("reopened", None):
             if not previous.get("settled_status"):
                 _archive_settlement(r, reopened["from_status"])
@@ -1483,7 +1431,7 @@ def cmd_revise(a):
         core.tell_deputy(r, f"{author} posted v{n}" + (f' ("{core.one_line(card["changes"])}")' if card.get("changes") else "")
                             + f". Your call on v{n - 1}, if you made one, doesn't carry to this version. {core.make_your_call(r)}")
         return r
-    with store.approval_asker(asker.get("proof") or sending_asker.get("sender_proof"), optional=not asker):
+    with store.approval_asker(asker.get("proof")):
         rec = store.update(a.id, add, media)
     _publish_journey(rec, n)
     if rec.get("thread_ts"):
@@ -1491,9 +1439,9 @@ def cmd_revise(a):
             _revise_as_reply(a.id, n, prev, a.answer)
             return
         if a.answer:
-            author = cards.sender_line(rec, n)
+            author = cards.signed(rec)
             _post_revision_reply(rec, a.answer, f"{author}: {a.answer}",
-                                 cards.answer_blocks(rec, a.answer, store.now(), version=n))
+                                 cards.answer_blocks(rec, a.answer, store.now()))
     # A version posted on its own goes at the bottom of the thread, where he reads; an earlier copy there shrinks to a line.
     rec = store.load(a.id)
     if not rec.get("thread_ts"):
@@ -1525,7 +1473,7 @@ def cmd_revise(a):
     store.update(a.id, lambda r: r["versions"][n - 1].__setitem__("copy_ts", ts_new))
     core.refresh_and_clear(a.id)
     _video_in_thread(a.id, n)
-    text = f"{cards.sender_line(rec, n)} posted {cards.version_label(n)}: {card['title']}"
+    text = f"{cards.signed(rec)} posted {cards.version_label(n)}: {card['title']}"
     ts_line = slackapi.post(cards.new_version_blocks(rec, n), text,
                            thread_ts=rec["thread_ts"], broadcast=True, **config.channel_args(rec))
     store.update(a.id, lambda r: r["versions"][n - 1].__setitem__("line_ts", ts_line))
@@ -1541,7 +1489,7 @@ def cmd_ack(a):
     rec = store.load(a.id)
     me = reach.capture(a.agent)
     _check_owner(rec, me)
-    name = rec["agent"]
+    name = cards.signed(rec)
     blocks = [cards.md(f"🤖 *{cards.esc(name)}:* {cards.esc(a.text)}"),
               cards.ctx(f"Acknowledged by the agent · {rec['id']} · {cards.when(store.now())}")]
     text = f"{name}: {a.text}"
@@ -1721,8 +1669,6 @@ def cmd_transfer(a):
 
 def cmd_reopen(a):
     me = reach.capture()
-    asker = _sending_asker({}, me)
-    sender = _sender_snapshot(asker, me, a)
 
     def reopen(rec):
         state = rec["status"]
@@ -1735,11 +1681,10 @@ def cmd_reopen(a):
             _refresh_owner(rec, me)
         else:
             raise store.Refused(f"{a.id} belongs to {rec['agent']}. Reopen it from the owner's seat.")
-        _reopen_round(rec, a.kind, a.reason, a.round_label, sender=sender)
+        _reopen_round(rec, a.kind, a.reason, a.round_label)
         return rec, line
 
-    with store.approval_asker(asker.get("sender_proof"), optional=True):
-        rec, line = store.update(a.id, reopen)
+    rec, line = store.update(a.id, reopen)
     if line:
         _post_transfer(rec, line)
     core.refresh_and_clear(a.id)
@@ -1827,7 +1772,7 @@ def cmd_status(a):
     rec = store.load(a.id)
     if a.text and kind == "on_you":
         # It waits on the approver: the thread says so, as a question would.
-        slackapi.note(rec["thread_ts"], f"⏳ {rec['agent']} is waiting on you: {a.text}", **config.channel_args(rec))
+        slackapi.note(rec["thread_ts"], f"⏳ {cards.signed(rec)} is waiting on you: {a.text}", **config.channel_args(rec))
     print(f"{a.id}: the card shows it" + (" and the morning list counts it as waiting on the approver." if a.text and kind == "on_you" else
                                           " and keeps it off the approver's morning list until a later line." if a.text and kind == "waiting" else "."))
 
@@ -1845,7 +1790,7 @@ def cmd_answer(a):
     if rec.get("reopened") and rec["status"] == "revising":
         _die(f"{a.id} was reopened for a new version. Use `approvals revise {a.id} <card.json>`.")
     blocks = cards.answer_blocks(rec, a.text, store.now())
-    text = f"{rec['agent']}: {a.text}"
+    text = f"{cards.signed(rec)}: {a.text}"
     ts = None
     if rec.get("thread_ts"):
         ts = slackapi.post(blocks, text, thread_ts=rec["thread_ts"], **config.channel_args(rec))
@@ -2621,7 +2566,6 @@ def main(argv=None):
     s.add_argument("--to", help="named approver from the workspace config")
     s.add_argument("--thread", help="Slack message link to the conversation this request follows")
     s.add_argument("--agent", help="your agent name, as the approver knows it (e.g. Monetization)")
-    s.add_argument("--sender-team", help="short description of the work when the signed-in team has no readable name")
     s.add_argument("--allow-parallel", metavar="WHY", help="why this is an independent decision that needs a separate card")
     s.add_argument("--reader-unavailable", metavar="REASON", help="override the cold-reader receipt check during a total reader outage (reason logged for audit)")
     s.add_argument("--no-funnel-model", metavar="REASON", help="exempt an experiment stop/ending or pure-infra/crash-guard split from the bottoms-up funnel model sheet gate (reason logged for audit)")
@@ -2647,7 +2591,6 @@ def main(argv=None):
     s = sub.add_parser("revise", help="post the next version; after a reply, it goes under the reply as your answer and one line")
     s.add_argument("id")
     s.add_argument("card")
-    s.add_argument("--sender-team", help="short description of the work when the signed-in team has no readable name")
     s.add_argument("--answer", help="your answer to his question, verdict first, posted under his reply with the line saying the card changed")
     s.add_argument("--allow-future-time", action="store_true", help="allow explicit same-day future clock times in card text (for genuine schedules/deadlines)")
     s.set_defaults(fn=cmd_revise)
@@ -2684,7 +2627,6 @@ def main(argv=None):
 
     s = sub.add_parser("reopen", help="bring a settled card back for another decision in the same thread")
     s.add_argument("id")
-    s.add_argument("--sender-team", help="short description of the work when the signed-in team has no readable name")
     s.add_argument("--reason", metavar="WHY")
     s.add_argument("--kind", choices=cards.REOPEN_KINDS, help="a revision to the last ask or a new milestone")
     s.add_argument("--round-label", help="short label for the next decision")

@@ -313,7 +313,6 @@ def test_answering_a_teammates_reply_reopens_the_card_with_the_teammate(team, sl
     assert st["listed"] == [] and st["team"] == [RID]
     body = next(b for ts, b, _ in reversed(slack.updates) if ts == st["ts"])
     assert "Nothing is waiting on you · 1 with your team" in txt(body)
-    assert "Sender unknown" in txt(body)
     assert "with Riley since 12:00 pm · Riley responded 1:00 pm" in txt(body)
     summary = txt(digest.summary(store.deputy(), NOW - timedelta(days=1), [rec]))
     assert "Riley · handed by you · 💬 replied" in summary
@@ -372,6 +371,7 @@ def test_the_channel_card_has_the_test_tag_frame_and_two_buttons(team, slack):
     rec = card(test=True)
     hand()
     rec, _ = latest()
+    rec["owner"] = {"name": "Feature lead"}
     mode = core.mode_for(rec)
     blocks = cards.card_blocks(rec, 1, mode)
     assert mode == "handed" and not digest.waiting(rec)
@@ -400,7 +400,6 @@ def test_the_list_crosses_off_hand_offs_and_counts_only_cards_with_the_approver(
     body = txt(blocks)
     assert "1 card is waiting on you" in body
     assert body.index("|AP-0002>") < body.index("⏳ *With your team*") < body.index(f"|{RID}>")
-    assert "Sender unknown" in body
     assert "with Riley since 12:00 pm · back to you 3:00 pm" in body
     assert f"{RID}|1|approve" in values(blocks) and f"{RID}|1|remove" in values(blocks)
     assert [o["value"] for o in menu(blocks)[-1]["options"]] == [f"{RID}|1|hand:riley", f"{RID}|1|hand:morgan"]
@@ -725,7 +724,6 @@ def test_the_direct_message_says_who_handed_it_over_and_when_it_goes_back(team, 
     rec, send = latest()
     blocks = slack.posts[-1][1]
     assert "Sam handed you this card. It's yours to answer." in txt(blocks[0])
-    assert "Sender unknown" in txt(blocks)
     assert "Why you" not in txt(blocks) and f"{RID}|1|notmine" not in values(blocks)
     assert f"{RID}|1|send_to_approver" in values(blocks) and f"{RID}|1|snooze_handoff" in values(blocks)
     assert f"If it's still waiting at Mon 3:00 pm, it goes back to Sam. · <{rec['link']}|Open it in #approvals>" in txt(blocks[-1])

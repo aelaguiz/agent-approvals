@@ -126,9 +126,7 @@ class Client:
         if proof and not self.supports_approval_asker:
             self.supports_approval_asker = self.call("GET", "/health")[1].get("approval_asker")
             if not self.supports_approval_asker:
-                if not store.ASKER_OPTIONAL.get():
-                    raise store.Refused("The approvals hub has not enabled Pod Base chat attribution.")
-                proof = None
+                raise store.Refused("The approvals hub has not enabled Pod Base chat attribution.")
         for attempt in range(len(RETRY_DELAYS) + 1):
             req = urllib.request.Request(self.url + path, data=data, method=method, headers=headers)
             if proof:
@@ -184,7 +182,10 @@ class Client:
         """True when written; False when the record changed since it was read at rev."""
         doc = {k: v for k, v in rec.items() if k not in ("sender_evidence", "retired_asker")}
         body = {"record": doc, "rev": rev, **({"media": media} if media else {})}
-        return self.call("PUT", f"/records/{rec['id']}", body)[0] == 200
+        code, reply = self.call("PUT", f"/records/{rec['id']}", body)
+        if code == 200:
+            rec["owner"] = reply.get("owner")
+        return code == 200
 
     def put_file(self, name, data, length=None):
         """Hand one picture or video to the hub for the record; True when the record kept it."""
@@ -536,7 +537,9 @@ class Handler(BaseHTTPRequestHandler):
                         core.ensure_submitted(rec)
                     with store.approval_asker(self.headers.get(store.ASKER_HEADER)):
                         rev = store.local_put(rec, body.get("rev"), body.get("media"))
-                    return self._send(200, {"rev": rev}) if rev else self._send(409, {"error": f"{rid} changed"})
+                    if rev:
+                        return self._send(200, {"rev": rev, "owner": rec.get("owner")})
+                    return self._send(409, {"error": f"{rid} changed"})
                 if method == "DELETE":
                     store.local_delete(rid)
                     return self._send(200, {})

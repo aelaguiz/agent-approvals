@@ -104,7 +104,6 @@ def test_retired_requester_transfers_to_signed_receiving_seat(bounced_card, monk
 
     def update(_, change):
         assert store.ASKER_PROOF.get() == "signed"
-        assert not store.ASKER_OPTIONAL.get()
         return change(card)
 
     monkeypatch.setattr(store, "update", update)

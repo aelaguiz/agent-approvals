@@ -70,7 +70,7 @@ def test_lists_only_cards_waiting_on_the_approver_soonest_first(slack):
     order = [body.index(s) for s in ("Expires today", "AP-0003", "Expires tomorrow", "AP-0002", "Later", "AP-0001")]
     assert order == sorted(order)
     assert "🏷️ <https://x.slack.com/p2.0|AP-0002>  *Card 2*" in body
-    assert "Sender unknown" in body and "❓ asked you a question · since Sun 8:00 am · expires Tue 8:00 am" in body
+    assert "❓ asked you a question · since Sun 8:00 am · expires Tue 8:00 am" in body
     assert "expires 2:00 pm" in body   # today's deadline shows no weekday
 
 

@@ -554,12 +554,6 @@ def waiting_queue_url():
     return f"{url}/approvals/waiting"
 
 
-def _attach_review_link(frame, rec):
-    link = review_link(rec)
-    if link:
-        frame["elements"][0]["text"] += f" · {link}"
-
-
 def _validate_recipients(card):
     """An email or reply card says whom it goes to; any card that says so says it in the places' shapes. Each refusal
     says what to write instead, so the asker fixes the card in one more try."""
@@ -1288,6 +1282,7 @@ def card_blocks(rec, n, mode="open"):
     if len(blocks) > limit:
         blocks = _card_blocks(rec, n, mode, compact=True, origin_quote=False)
     if len(blocks) > limit and (card.get("parts") or card.get("meta_audit") or group_button(rec, n)
+                                or rec.get("owner") or (mode != "view" and review_link(rec))
                                 or (mode in ("open", "handed") and (also_on(rec, n) or call_on(rec, n)))):
         blocks = [b for b in blocks if b["type"] != "divider"]
     if len(blocks) > limit:
@@ -1343,13 +1338,12 @@ def _card_blocks(rec, n, mode, compact=False, origin_quote=True, deputy=True):
         blocks.append(header(_final_head(rec, card)))
     else:
         blocks.append(header(title))
-    frame = frame_line(rec, card, n)
-    blocks.append(frame)
-    if mode != "view":
-        _attach_review_link(frame, rec)
+    frame = frame_line(rec, card, review=mode != "view")
     request = origin_blocks(rec, include_quote=mode != "final" and origin_quote)
-    if request:
+    if frame and request:
         frame["elements"][0]["text"] += "\n" + request[0]["elements"][0]["text"]
+    if frame or request:
+        blocks.append(frame or request[0])
     if prior := continues(rec["versions"][n - 1]):
         blocks.append(ctx(continues_text(prior)))
     if yes := yes_line(rec, card):
@@ -1463,35 +1457,17 @@ def set_pos(rec):
     return f"{s['n']} of {s['of']}" if s else None
 
 
-def sender_line(rec, n, *, visual=False):
-    """The saved sender's byline, with a text-only equivalent for Slack notifications."""
-    versions = rec.get("versions") or []
-    sender = versions[n - 1].get("sender") if 0 < n <= len(versions) else None
-    if sender is None:
-        sender = (rec.get("sender_evidence") or {}).get(str(n)) or {}
-    role = sender.get("role") or "Sender unknown"
-    team = sender.get("team") or "Team unknown"
-    if sender.get("role") and sender.get("team"):
-        byline = f"{role} for {team if team.lower().startswith('the ') else 'the ' + team}"
-    else:
-        byline = f"{role} · {team}"
-    if sender.get("mode") == "tribunal" and not re.search(r"\btribunal\b", team, re.I):
-        byline += " · Tribunal"
-    if model := sender.get("model"):
-        model = re.sub(r"[-_](?=[a-z])", " ", model, flags=re.I)
-        model = re.sub(r"\b(?:gpt\b|[a-z])", lambda m: m[0].upper(), model, flags=re.I)
-    else:
-        model = "Model unknown"
-    effort = (sender.get("effort") or "").strip()
-    level = effort.lower()
-    if level == "med":
-        level = "medium"
-    bars = {"low": 1, "medium": 2, "high": 3, "xhigh": 4, "max": 4}.get(level)
-    label = f"{level if bars else effort} thinking" if effort else "Thinking level unknown"
-    if visual:
-        meter = "▂▄▆█"[:bars] + "░" * (4 - bars) + " " if bars else ""
-        return f"*{esc(byline)}* · {esc(model)} · {meter}{esc(label)}"
-    return f"{byline} · {model} · {label}"
+def owner_line(rec, visual=False):
+    """Who the card belongs to, as the record names them; nothing when the record names no one."""
+    if name := (rec.get("owner") or {}).get("name"):
+        return f"Owner *{esc(name)}*" if visual else f"Owner {name}"
+    return ""
+
+
+def signed(rec):
+    """How the seat holding the card signs a line it writes in the thread."""
+    owner = rec.get("owner") or {}
+    return owner.get("by") or owner.get("name") or rec["agent"]
 
 
 def _subject_link(key, label):
@@ -1501,15 +1477,14 @@ def _subject_link(key, label):
     return esc(label)
 
 
-def frame_line(rec, card, n=None):
-    """The sender, decision and process are separate facts."""
-    n = n if n is not None else len(rec.get("versions") or [])
-    pos = set_pos(rec)
+def frame_line(rec, card, *, review=False):
+    """The owner, decision and process are separate facts."""
     about = card.get("about")
     came = rec.get("from")
     decides = rec.get("decides")
     name = part_of(rec, card)
-    head = [sender_line(rec, n, visual=True) + (f" · {pos}" if pos else "")]
+    identity = " · ".join(filter(None, (owner_line(rec, visual=True), set_pos(rec))))
+    head = [identity] if identity else []
     if decides:
         if upkeep := decides.get("upkeep"):
             kinds = {"pay": "pay", "tax": "a tax", "filing": "a filing", "bill": "a bill",
@@ -1527,7 +1502,13 @@ def frame_line(rec, card, n=None):
         process = came["process"]
         label = f"{process['title']} · {process['id']}"
         head.append(f"Process {_subject_link(process['id'], label)} · Stop {came['stop']['place']} · {esc(came['action']['on'])}")
-    return ctx("\n".join(head))
+    if review and (link := review_link(rec)):
+        if head:
+            head[-1] += f" · {link}"
+        else:
+            head.append(link)
+    if head:
+        return ctx("\n".join(head))
 
 
 def origin_blocks(rec, include_quote=True):
@@ -1558,12 +1539,16 @@ def small_blocks(rec):
     n = len(rec["versions"])
     card = rec["versions"][-1]["card"]
     status = rec.get("status")
-    blocks = []
+    waiting = status in ("pending", "question")
     rlink = review_link(rec)
-    rlink_suffix = f" · {rlink}" if rlink else ""
-    sender = ctx(sender_line(rec, n, visual=True))
-    if status in ("pending", "question"):
-        blocks += [ctx(f"Needs your approval{rlink_suffix}"), md(f"*{esc(card['title'])}*"), sender]
+    blocks = [ctx(" · ".join(filter(None, ("Needs your approval", rlink))))] if waiting else []
+    blocks.append(md(f"*{esc(card['title'])}*"))
+    line = " · ".join(filter(None, (owner_line(rec, visual=True), None if waiting else rlink)))
+    if line:
+        blocks.append(ctx(line))
+    if prior := continues(rec["versions"][-1]):
+        blocks.append(ctx(continues_text(prior)))
+    if waiting:
         quotes = card.get("quotes") or [q for part in card.get("parts") or [] for q in part.get("quotes") or []]
         quote = next((q for q in quotes if q.get("edit")), None) or (quotes[0] if quotes else None)
         if quote:
@@ -1575,21 +1560,18 @@ def small_blocks(rec):
             row = [b for b in _buttons(rec, n) if b.get("value", "").rsplit("|", 1)[-1] in ("approve", "change", "edit", "decline")]
             if row:
                 blocks.append({"type": "actions", "block_id": f"ap|{rec['id']}|{n}|small", "elements": row})
-    elif status == "revising":
-        blocks += [md(f"*{esc(card['title'])}*"), sender, ctx(_small_trim(_small_state(rec)))]
-        sender["elements"][0]["text"] += rlink_suffix
     else:
-        blocks += [md(f"*{esc(card['title'])}*"), sender, ctx(_small_trim(_small_state(rec)))]
-        sender["elements"][0]["text"] += rlink_suffix
-        updates = [e for e in rec.get("timeline") or [] if e.get("text")]
-        if rec.get("done"):
-            updates.append(dict(rec["done"], kind="done"))
-        if updates:
-            latest = max(updates, key=lambda e: e["at"])
-            blocks.append(ctx(_small_trim(esc(latest["text"]))))
+        state = _small_state(rec)
+        if state:
+            blocks.append(ctx(_small_trim(state)))
+        if status != "revising":
+            updates = [e for e in rec.get("timeline") or [] if e.get("text")]
+            if rec.get("done"):
+                updates.append(dict(rec["done"], kind="done"))
+            if updates:
+                latest = max(updates, key=lambda e: e["at"])
+                blocks.append(ctx(_small_trim(esc(latest["text"]))))
     version = f" · version {n}" if n > 1 else ""
-    if prior := continues(rec["versions"][-1]):
-        blocks.insert(blocks.index(sender) + 1, ctx(continues_text(prior)))
     blocks.append(ctx(f"<{rec['link']}|{rec['id']}>{version} · The full card is in #approvals"))
     return blocks
 
@@ -1658,6 +1640,7 @@ def hand_warning_blocks(entries):
 
 def also_blocks(rec, send):
     n = send["version"]
+    owner = owner_line(rec, visual=True)
     approver = esc(config.card_target(rec)["approver_name"])
     rlink = review_link(rec)
     link = ctx(f"<{rec['link']}|Open it in #approvals>" + (f" · {rlink}" if rlink else ""))
@@ -1671,7 +1654,7 @@ def also_blocks(rec, send):
         at = when(datetime.fromisoformat(send["handed_back_at"]))
         if send.get("handed") and ap_handoff(rec) and "return_note" in send:
             blocks = [header(rec["versions"][n - 1]["card"]["title"]),
-                      ctx(f"{sender_line(rec, n, visual=True)}\n↩️ Sent to {approver}, {at}.")]
+                      ctx("\n".join(filter(None, (owner, f"↩️ Sent to {approver}, {at}."))))]
             if send["return_note"]:
                 blocks.append(ctx(f"Your note: {esc(send['return_note'])}"))
             return [*blocks, link]
@@ -1711,8 +1694,10 @@ def also_blocks(rec, send):
         return [first, *blocks, *end]
     else:
         state = _small_state(rec)
-    return [header(rec["versions"][n - 1]["card"]["title"]),
-            ctx(f"{sender_line(rec, n, visual=True)}\n{_small_trim(state)}"), link]
+    blocks = [header(rec["versions"][n - 1]["card"]["title"])]
+    if receipt := "\n".join(filter(None, (owner, _small_trim(state)))):
+        blocks.append(ctx(receipt))
+    return blocks + [link]
 
 
 def _replaced_blocks(rec, n):
@@ -1725,7 +1710,7 @@ def _replaced_blocks(rec, n):
             f"{version_label(n)}, replaced by {version_label(len(rec['versions']))} {where}.")
     if rlink := review_link(rec):
         text += f" · {rlink}"
-    line = md(f"{text}\n{sender_line(rec, n, visual=True)}")
+    line = md("\n".join(filter(None, (text, owner_line(rec, visual=True)))))
     line["accessory"] = button(f"See {version_label(n)}", f"{rec['id']}|{n}|see")
     return blocks + [line]
 
@@ -1765,8 +1750,7 @@ def _version_note(rec, n, card, mode):
         out.append(md(section))
         prior = [version for version in rec["versions"][:n - 1] if version.get("settled_status")]
         if prior:
-            out.append(md("*Prior decisions*\n" + "\n".join(
-                f"{_settled_receipt(version)}\n{sender_line(rec, version['n'], visual=True)}" for version in prior[-3:])))
+            out.append(md("*Prior decisions*\n" + "\n".join(_settled_receipt(version) for version in prior[-3:])))
         return out
     prev_at = rec["versions"][n - 2].get("posted_at") or ""
     said = [e for e in rec.get("events") or [] if e["kind"] in ("feedback", "answer") and e["at"] >= prev_at and e.get("text")]
@@ -2163,9 +2147,8 @@ def _final_blocks(rec, n):
     card = rec["versions"][n - 1]["card"]
     blocks = [test_tag()] if rec.get("test") else []
     blocks.append(header(_final_head(rec, card)))
-    frame = frame_line(rec, card, n)
-    blocks.append(frame)
-    _attach_review_link(frame, rec)
+    if frame := frame_line(rec, card, review=True):
+        blocks.append(frame)
     if prior := continues(rec["versions"][n - 1]):
         blocks.append(ctx(continues_text(prior)))
     if yes := yes_line(rec, card):
@@ -2428,7 +2411,7 @@ def root_revised_blocks(rec):
     latest_card = rec["versions"][-1]["card"]
     lines.append(f"*{version_label(latest)}:* {esc(latest_card['title'])} · waiting for you in the thread")
     blocks.append(md("\n".join(lines)))
-    blocks.append(ctx(f"{sender_line(rec, latest, visual=True)}\n{rec['id']} · v1's buttons no longer act"))
+    blocks.append(ctx("\n".join(filter(None, (owner_line(rec, visual=True), f"{rec['id']} · v1's buttons no longer act")))))
     return blocks
 
 
@@ -2436,8 +2419,9 @@ def new_version_blocks(rec, n):
     """A short line for the channel: a new version sits in an older thread, where nobody would see it."""
     card = rec["versions"][n - 1]["card"]
     blocks = [test_tag()] if rec.get("test") else []
-    blocks.append(md(f"🔄 *{version_label(n)}* · {esc(card['title'])}\n{sender_line(rec, n, visual=True)}"
-                     + (f"\n{esc(card['changes'])}" if card.get("changes") else "")))
+    title = f"🔄 *{version_label(n)}* · {esc(card['title'])}"
+    changes = esc(card['changes']) if card.get("changes") else ""
+    blocks.append(md("\n".join(filter(None, (title, owner_line(rec, visual=True), changes)))))
     where = (f"With {esc(also_on(rec, n)['name'])}" if handed(rec) else "Waiting for you in this thread, with its buttons")
     blocks.append(ctx(f"{where} · {rec['id']}"))
     return blocks
@@ -2448,7 +2432,7 @@ def bullets(text):
     return re.sub(r"(?m)^[ \t]*[-*][ \t]+", "• ", text)
 
 
-def answer_blocks(rec, text, at, *, author=None, version=None):
+def answer_blocks(rec, text, at):
     """An answer in the thread: its first sentence, the verdict, in bold, then the facts behind it, and who answered
     in the small line under it."""
     body = bullets(esc(text.strip()))
@@ -2456,17 +2440,17 @@ def answer_blocks(rec, text, at, *, author=None, version=None):
     if first and not body.startswith("*"):
         body = f"*{first.group(1)}*" + body[first.end(1):]
     blocks = [test_tag()] if rec.get("test") else []
-    byline = sender_line(rec, version, visual=True) if version is not None else esc(author or rec["agent"])
+    byline = esc(signed(rec))
     return blocks + [md(body), ctx(f"{byline} · answered · {rec['id']} · {when(at)}")]
 
 
 def reply_version_blocks(rec, n, answer, at):
     """A new version that answers a reply, as one post under it: the answer, when there is one, drawn as an answer is,
     then one line saying the card at the top now shows this version, with what changed and a link to it."""
-    blocks = answer_blocks(rec, answer, at, version=n) if answer else ([test_tag()] if rec.get("test") else [])
+    blocks = answer_blocks(rec, answer, at) if answer else ([test_tag()] if rec.get("test") else [])
     line = f"🔄 Card updated at the top ({version_label(n)}): {esc(rec['versions'][n - 1]['card']['changes'])}"
     if not answer:
-        line += f"\n{sender_line(rec, n, visual=True)}"
+        line += f"\n{esc(signed(rec))}"
     if rec.get("link"):
         line += f" · <{rec['link']}|See the card>"
     return blocks + [ctx(line[:2990])]
@@ -2482,7 +2466,7 @@ def note_blocks(rec, name, text, at):
 
 def question_blocks(rec, question):
     blocks = [test_tag()] if rec.get("test") else []
-    blocks.append(md(f"❓ *{esc(rec['agent'])} asks:*\n{esc(question)}"))
+    blocks.append(md(f"❓ *{esc(signed(rec))} asks:*\n{esc(question)}"))
     blocks.append(ctx(f"Reply in the thread · {rec['id']} · it waits on your answer, with no other reminder"))
     return blocks
 
@@ -2497,4 +2481,4 @@ def card_text(rec, n):
         text += f" · {left} to answer"
     if card.get("if_no_answer") and rec.get("status") in ("pending", "question"):
         text += f" · Answer by {when(datetime.fromisoformat(rec['deadline']))}. With no answer, {card['if_no_answer']}"
-    return f"{text}\n{sender_line(rec, n)}"
+    return "\n".join(filter(None, (text, owner_line(rec))))

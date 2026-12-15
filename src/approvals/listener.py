@@ -1093,7 +1093,7 @@ class Listener:
         whose = "your " if names == {None} else f"{late[0]['answerer']}'s " if len(names) == 1 else "the "
         what = whose + ("answer" if len(late) == 1 else f"last {len(late)} answers")
         try:
-            slackapi.note(rec["thread_ts"], f"⚠️ {rec['agent']} received {what} at {cards.when(first)} (📨) but hasn't acknowledged "
+            slackapi.note(rec["thread_ts"], f"⚠️ {cards.signed(rec)} received {what} at {cards.when(first)} (📨) but hasn't acknowledged "
                                             f"in {ACK_MINUTES} minutes, so nothing confirms it was understood or acted on.", **config.channel_args(rec))
         except Exception as e:
             log.warning("ack warning for %s failed: %s", rec["id"], e)
@@ -1509,7 +1509,7 @@ class Listener:
             store.event(r, "waiting_for_agent", ref=ref)
             if already:
                 return None
-            return (f"💤 {r['agent']} isn't running, so your answer is waiting for it. Nothing will start it; "
+            return (f"💤 {cards.signed(r)} isn't running, so your answer is waiting for it. Nothing will start it; "
                     f"it will see the answer when it's back.")
         if res.status == "inbox":
             item["delivered_at"] = None
@@ -1518,16 +1518,16 @@ class Listener:
             store.event(r, "inbox_only", ref=ref, reason=res.reason)
             if res.elsewhere:
                 item["stray"] = True
-                return (f"⚠️ Couldn't deliver this to {r['agent']} directly ({res.reason}). Whichever machine has the "
+                return (f"⚠️ Couldn't deliver this to {cards.signed(r)} directly ({res.reason}). Whichever machine has the "
                         f"session will deliver it; until then it's waiting in its `approvals inbox`.")
-            return f"⚠️ Couldn't deliver this to {r['agent']} directly ({res.reason}). It's waiting in its `approvals inbox`."
+            return f"⚠️ Couldn't deliver this to {cards.signed(r)} directly ({res.reason}). It's waiting in its `approvals inbox`."
         item["attempts"] += 1
         mins = 5 if item["attempts"] < FAILURE_NOTE_AFTER else 60
         item["next_try"] = store.iso(store.now() + timedelta(minutes=mins))
         item["last_error"] = res.reason
         if item["attempts"] >= FAILURE_NOTE_AFTER and not item.get("noted_failure"):
             item["noted_failure"] = True
-            return f"⚠️ Couldn't reach {r['agent']} yet: {res.reason}. Trying again hourly; it's also in its `approvals inbox`."
+            return f"⚠️ Couldn't reach {cards.signed(r)} yet: {res.reason}. Trying again hourly; it's also in its `approvals inbox`."
         return None
 
     # ----- the answers the record took, when the record keeps the cards -----

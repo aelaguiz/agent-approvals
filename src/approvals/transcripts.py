@@ -6,7 +6,6 @@ import re
 import shlex
 import subprocess
 import sys
-from datetime import datetime, timezone
 from pathlib import Path
 
 from . import store
@@ -502,91 +501,6 @@ def codex_model_effort(path):
             model = payload.get("model") or model
             effort = payload.get("effort") or effort
     return model, effort
-
-
-def codex_shell_started():
-    """Codex starts each shell tool invocation in its own process group."""
-    try:
-        output = subprocess.check_output(["ps", "-o", "lstart=", "-p", str(os.getpgrp())],
-                                         text=True, stderr=subprocess.DEVNULL, timeout=2,
-                                         env={**os.environ, "LC_ALL": "C", "TZ": "UTC"})
-        return datetime.strptime(output.strip(), "%a %b %d %H:%M:%S %Y").replace(tzinfo=timezone.utc)
-    except (OSError, ValueError, subprocess.SubprocessError):
-        return None
-
-
-def codex_sending_turn(path, session, *, turn=None, call=None, shell_started=None):
-    """The settings written in the exact sending turn, if the rollout identifies it."""
-    if not (turn or call):
-        return None
-    records = _codex_rollout(path)
-    first, meta, _ = next(records, (None, {}, None))
-    if first != "session_meta" or meta.get("id") != session:
-        return None
-
-    active = {}
-    contexts = {}
-    usage = {}
-    usage_conflicts = set()
-    match = None
-    for kind, payload, timestamp in records:
-        turn_id = payload.get("turn_id")
-        if kind == "event_msg" and payload.get("type") == "task_started" and turn_id:
-            if turn_id in active:
-                return None
-            active[turn_id] = timestamp
-        elif kind == "event_msg" and payload.get("type") in ("task_complete", "turn_aborted"):
-            if turn_id is None:
-                active.clear()
-            else:
-                active.pop(turn_id, None)
-        elif kind == "turn_context" and turn_id in active:
-            values = tuple(payload.get(key) for key in ("model", "effort"))
-            settings = tuple(value if isinstance(value, str) and value.strip() else None for value in values)
-            contexts.setdefault(turn_id, set()).add(settings)
-        elif kind == "token_usage_record" and turn_id in active:
-            if payload.get("thread_id") != session or payload.get("session_id") != meta.get("session_id"):
-                usage_conflicts.add(turn_id)
-            model = payload.get("model")
-            if isinstance(model, str) and model:
-                usage.setdefault(turn_id, set()).add(model)
-        elif (kind == "response_item" and call and payload.get("call_id") == call
-              and payload.get("type") in ("function_call", "custom_tool_call")):
-            if match is not None or len(active) != 1:
-                return None
-            matched = next(iter(active))
-            if turn and turn != matched:
-                return None
-            match = matched, contexts.get(matched, set()).copy()
-
-    if match:
-        turn, evidence = match
-        if set(active) != {turn}:
-            return None
-    elif not call and len(active) == 1 and turn in active:
-        evidence = contexts.get(turn, set())
-    elif shell_started and len(active) == 1:
-        turn, timestamp = next(iter(active.items()))
-        try:
-            started = datetime.fromisoformat(timestamp)
-        except (TypeError, ValueError):
-            return None
-        # The launch clock rounds down to whole seconds. Two starts in the same
-        # second cannot prove which came first.
-        if not started.tzinfo or not started < shell_started <= datetime.now(timezone.utc):
-            return None
-        seen_models = usage.get(turn, set())
-        if len(seen_models) != 1 or turn in usage_conflicts:
-            return None
-        evidence = {settings for settings in contexts.get(turn, set()) if settings[0] in seen_models or not settings[0]}
-        if evidence != contexts.get(turn, set()):
-            return None
-    else:
-        return None
-    if len(evidence) == 1:
-        model, effort = evidence.pop()
-        return turn, model, effort
-    return None
 
 
 def codex_session_for_pid(pid):

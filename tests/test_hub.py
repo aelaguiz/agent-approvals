@@ -97,9 +97,11 @@ def test_chat_asker_proof_crosses_the_hub_and_record_write_only(hubbox, monkeypa
     monkeypatch.setattr(store, "record", lambda: record)
     monkeypatch.setattr(config, "settings", lambda: {"id_prefix": "AP"})
     requests = []
+    writes = []
     old_urlopen = store.urllib.request.urlopen
     saved = make_rec(SAMPLES["money"]) | {"id": "AP-0001", "thread_ts": None, "reach": {"record_only": True}}
-    saved["versions"][0]["views"] = {}
+    owner = {"name": "Feature lead"}
+    next_owner = {"name": "Process owner", "by": "Technical lead"}
 
     class Reply(io.BytesIO):
         status = 200
@@ -109,15 +111,25 @@ def test_chat_asker_proof_crosses_the_hub_and_record_write_only(hubbox, monkeypa
             return old_urlopen(request, **kwargs)
         proof = {name.lower(): value for name, value in request.header_items()}.get(store.ASKER_HEADER.lower())
         requests.append((request.method, request.selector, proof))
-        return Reply(json.dumps({"record": saved, "rev": 1}).encode())
+        if request.data:
+            writes.append(json.loads(request.data)["record"])
+        reply = {"record": saved, "rev": 1, "owner": owner, "sender_evidence": {"1": {"role": "Old role"}}}
+        if request.method == "PUT":
+            reply = {"rev": 2, "owner": next_owner if proof else None}
+        return Reply(json.dumps(reply).encode())
 
     monkeypatch.setattr(store.urllib.request, "urlopen", urlopen)
     client = hub.Client()
     with store.approval_asker("short-lived-proof"):
-        assert client.create(make_rec(SAMPLES["money"])) == saved
-        assert client.read(saved["id"]) == (saved, 1)
-        assert client.put(saved, 1)
-    assert client.put(saved, 1)
+        assert client.create(make_rec(SAMPLES["money"])) == dict(saved, owner=owner)
+        rec, rev = client.read(saved["id"])
+        assert (rec, rev) == (dict(saved, owner=owner), 1)
+        assert client.put(rec, rev)
+        assert rec["owner"] == next_owner
+        assert "Owner *Feature lead*" in json.dumps(writes[-1]["versions"][0]["views"]["see"])
+    assert client.put(rec, 2)
+    assert rec["owner"] is None
+    assert all("owner" not in doc and "sender_evidence" not in doc for doc in writes)
     assert requests == [
         ("POST", "/api/cards", "short-lived-proof"),
         ("GET", "/api/cards/AP-0001", None),

@@ -71,7 +71,6 @@ def test_every_kind_validates_and_renders_within_slacks_limits(kind):
         assert f"Part of {card['part_of']}" in text
     else:
         assert "Part of" not in text
-    assert "Sender unknown" in text
     assert text.index("Your yes covers") < text.index("*Why:*")
 
 
@@ -128,7 +127,7 @@ def test_old_cards_without_the_new_fields_still_render():
     del rec["versions"][0]["card"]["part_of"]
     del rec["versions"][0]["card"]["stands"]
     blocks = cards.card_blocks(rec, 1, "open")
-    assert "Part of" not in txt(blocks) and "Sender unknown" in txt(blocks)
+    assert "Part of" not in txt(blocks)
     assert values(blocks) == ["AP-0001|1|approve", "AP-0001|1|decline"]
 
 
@@ -607,7 +606,7 @@ def test_a_posted_card_gets_its_frame_and_status_lines_in_place(slack):
     assert len(rec["versions"]) == 1 and rec["decision"] is None and rec["outbox"] == []
     blocks = cards.card_blocks(rec, 1, "open")
     text = txt(blocks)
-    assert "Part of Payers keep using what they paid for" in text and "Sender unknown" in text
+    assert "Part of Payers keep using what they paid for" in text
     assert "⏳ Waiting for the bank's cut-off" in text and values(blocks) == ["AP-0001|1|approve", "AP-0001|1|decline"]
     assert not [x for x in slack if "text" in x and "update" not in x]   # redrawn in place, nothing posted
     assert [x["update"] for x in slack if "update" in x] == ["1.1", "1.1"]
@@ -623,7 +622,6 @@ def test_the_launchers_name_wins_over_the_agents_own(tmp_path, monkeypatch, slac
     cli.main(["submit", str(p), "--agent", "lead"])
     rec = store.load("AP-0001")
     assert rec["agent"] == "AI pod · lead"
-    assert "Sender unknown" in txt(cards.card_blocks(rec, 1, "open"))
 
 
 def test_a_new_cards_pictures_go_in_its_thread_and_then_into_the_card(tmp_path, monkeypatch, slack):

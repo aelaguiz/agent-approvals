@@ -97,6 +97,7 @@ def test_cards_keep_origin_and_small_card_uses_main_buttons():
     rec["versions"][0]["card"]["quotes"] = [{"label": "Draft", "text": "hello " * 100, "edit": True}]
     full = cards.card_blocks(rec, 1)
     assert "Original request" in json.dumps(full) and "You:" in json.dumps(full)
+    rec["owner"] = {"name": "Feature lead"}
     small = cards.small_blocks(rec)
     main_buttons = cards._buttons(rec, 1)
     small_buttons = next(b["elements"] for b in small if b["type"] == "actions")
@@ -109,7 +110,7 @@ def test_cards_keep_origin_and_small_card_uses_main_buttons():
     assert "Approved by" in json.dumps(cards.small_blocks(rec))
     rec["status"] = "done"
     rec["done"] = {"at": store.iso(), "text": "Posted"}
-    assert "Done" in json.dumps(cards.small_blocks(rec)) and "Sender unknown" in json.dumps(cards.small_blocks(rec))
+    assert "Done" in json.dumps(cards.small_blocks(rec)) and "Owner *Feature lead*" in json.dumps(cards.small_blocks(rec))
     assert "A message" not in json.dumps(cards.card_blocks(rec, 1, "final"))
 
 

@@ -461,7 +461,7 @@ def test_reopen_archives_the_settled_version_and_requires_a_new_one(slack, tmp_p
     for key in ("decision", "answers", "withdrawn", "done"):
         assert rec["versions"][0].get(key) == before.get(key) and key not in rec
     assert rec["reopened"] == {"version": 1, "from_status": state, "kind": kind, "reason": "We checked the missing case.",
-                               "at": rec["events"][-1]["at"], "sender": {}}
+                               "at": rec["events"][-1]["at"]}
     assert rec["events"][:-1] == before["events"]
     assert rec["events"][-1]["kind"] == "reopened" and rec["events"][-1]["text"] == "We checked the missing case."
     assert rec["events"][-1]["from_status"] == state and rec["events"][-1]["reopen_kind"] == kind
