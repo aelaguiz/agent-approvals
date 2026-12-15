@@ -88,8 +88,8 @@ def build_policy_diff_proposal(
         ]
         proposal_title = f"Tighten {pol_id or 'auto-approval policy'} after {card_id} Undo"
         cli_hint = (
-            f"pd policy set {pol_id} --agreed-in <source> --other-edge \"{reason}\""
-            if pol_id else "pd policy new --agreed-in <source> ..."
+            f'pd policy set {pol_id} --turning-edge "<revised boundary>"'
+            if pol_id else "pd policy list"
         )
     else:
         target_label = f"{pol_id} v{pol_version}" if pol_id and pol_version else f"candidate POL-* from {card_id}"
@@ -102,8 +102,8 @@ def build_policy_diff_proposal(
         ]
         proposal_title = f"Train deputy policy from {card_id}"
         cli_hint = (
-            f"pd policy set {pol_id} --agreed-in <source> --allow-when \"{reason}\""
-            if pol_id else f"pd policy new --agreed-in <source> --title \"{card_title[:80]}\""
+            f'pd policy set {pol_id} --intuition "<full revised policy>" --agreed-in "<card>"'
+            if pol_id else 'pd policy new --title "<policy title>" --intuition "<full policy>"'
         )
 
     proposal = {
@@ -134,6 +134,9 @@ def build_policy_diff_proposal(
         f"*Closed-loop policy proposal ({kind}) for {card_id}:*",
         *[f"• {line}" for line in diff_lines],
         f"• {replay_line}",
-        f"• Use the founder’s approval for this policy change as <source> (card, answered question or work record). `{cli_hint}`",
+        "• To enable auto-approval or change an active policy’s intuition, use `--agreed-in` with the ID "
+        "of the card where the founder approved that policy change. The example that prompted training "
+        "doesn’t grant that authority.",
+        f"• `{cli_hint}`",
     ])
     return proposal
