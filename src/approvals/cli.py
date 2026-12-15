@@ -2197,11 +2197,12 @@ def cmd_inbox(a):
     if getattr(a, "reconcile", None):
         return _reconcile_inbox_return(a.reconcile)
     me = reach.capture(a.agent)
+    asker = _approval_asker(terminal=True) if me.get("session_id") and me.get("herdr_pane") else {}
     shown = 0
     roles = {to: bool(role and me.get("session_id")) and _holds(role, me, put)
              for to, role, put in (("reviewer", store.reviewer(), store.set_reviewer), ("deputy", store.deputy(), store.set_deputy))}
 
-    def take(rec, own, theirs, ordinary_decisions):
+    def take(rec, own, theirs, ordinary_decisions, routes):
         """The answers taken; printed once the record is saved, since a change can be made more than once. The
         reviewer's messages go only to the reviewer, the deputy's only to the deputy, and an asker's only to its
         asker's side (theirs)."""
@@ -2216,19 +2217,32 @@ def cmd_inbox(a):
                 continue
             if "return_owner_revision" in item:
                 continue
-            if item.get("job_decision_target") or (
-                    core.needs_job_route(rec, item) and item["ref"] not in ordinary_decisions):
-                continue
-            if item.get("to") and not roles[item["to"]]:
-                continue
-            if not item.get("to") and (not theirs or not own and not (item.get("inbox_only") or item.get("noted_failure"))):
-                continue
+            route = routes.get(f"{rec['id']}:{item['ref']}")
+            if (route or {}).get("registered_asker"):
+                target = core.registered_asker_destination(rec, item, route)
+                if not target or (target["member"], target["seat"], target["terminal"],
+                                  target["machine"], target["pane"], target["provider_session"]) != (
+                    asker.get("member"), asker.get("actor"), asker.get("terminal"),
+                    me.get("machine"), me.get("herdr_pane"), me.get("session_id")
+                ):
+                    continue
+            else:
+                if item.get("job_decision_target") or (
+                        core.needs_job_route(rec, item) and item["ref"] not in ordinary_decisions):
+                    continue
+                if item.get("to") and not roles[item["to"]]:
+                    continue
+                if not item.get("to") and (not theirs or not own and not (item.get("inbox_only") or item.get("noted_failure"))):
+                    continue
             taken.append((item["text"], item.get("react_ts")))
             item["seen_by_agent"] = True
             item["delivered_at"] = store.iso()
             item["delivered_via"] = "inbox"
             item["claimed_by"] = me.get("session_id")
         return taken
+
+    waiting_cards = []
+    candidates = []
     for rec in store.waiting_records():
         r = rec.get("reach") or {}
         same_family = store.same_family(r.get("session_id"), me.get("session_id"))
@@ -2240,21 +2254,28 @@ def cmd_inbox(a):
         theirs = a.all or (same_family and (own or not (r.get("seat") or me.get("seat")) and r.get("agent") == me["agent"]))
         if rec.get("transferred_from") and not a.all:
             own = theirs = _owns_card(rec, me)
-        if theirs or any(roles.values()):
-            candidates = [{"card": rec["id"], "ref": item["ref"]} for item in rec.get("outbox", [])
-                          if theirs and core.needs_job_route(rec, item)
-                          and not item.get("delivered_at") and not item.get("seen_by_agent")]
-            routes = store.decision_routes(candidates)
-            ordinary = {item["ref"] for item in candidates if f"{rec['id']}:{item['ref']}" not in routes}
-            taken = store.update(rec["id"], lambda x: take(x, own or a.all, theirs, ordinary))
-            for text, react_ts in taken:
-                print(text)
-                shown += 1
-                if react_ts:   # 📨, as when the service types an answer in: the agent has it
-                    try:
-                        slackapi.react(react_ts, "incoming_envelope", **config.channel_args(rec))
-                    except Exception as e:
-                        print(f"(couldn't mark {rec['id']} as received in Slack: {e})", file=sys.stderr)
+        registered = bool(asker.get("member")) and asker["member"] == rec.get("asker")
+        if theirs or registered:
+            refs = {item["ref"] for item in rec.get("outbox", []) if core.needs_job_route(rec, item)
+                    and not item.get("delivered_at") and not item.get("seen_by_agent")
+                    and (theirs or core.registered_asker_unread(rec, item))}
+            candidates.extend({"card": rec["id"], "ref": ref} for ref in refs)
+        else:
+            refs = set()
+        if theirs or refs or any(roles.values()):
+            waiting_cards.append((rec, own or a.all, theirs, refs))
+    routes = store.decision_routes(candidates)
+    for rec, own, theirs, refs in waiting_cards:
+        ordinary = {ref for ref in refs if f"{rec['id']}:{ref}" not in routes}
+        taken = store.update(rec["id"], lambda x: take(x, own, theirs, ordinary, routes))
+        for text, react_ts in taken:
+            print(text)
+            shown += 1
+            if react_ts:   # 📨, as when the service types an answer in: the agent has it
+                try:
+                    slackapi.react(react_ts, "incoming_envelope", **config.channel_args(rec))
+                except Exception as e:
+                    print(f"(couldn't mark {rec['id']} as received in Slack: {e})", file=sys.stderr)
     if not shown:
         print("No approval answers waiting for you.")
 

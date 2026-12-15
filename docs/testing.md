@@ -121,6 +121,8 @@ The question is whether, with many agents and many requests open at once, every 
 | R13 | A fork moves or continues under a later session id | It receives the fork's answers after `fork <new> --same-as <earlier>` registers it in the same family, provided the usual transcript checks pass | Unit |
 | R14 | A launcher's idle check runs `inbox --peek --session <id>` | One hub call prints the count for that recorded id and changes no answer | Unit |
 
+For a registered asker, submit from the seat's terminal, move the seat to a new session, and answer the card. The current session gets an `[Approvals]` notice naming the card and asking it to run `approvals inbox`. Check that a similarly named session cannot collect it, the current session gets the answer once, and the Slack receipt appears when the answer is collected. A seat with no live terminal leaves the answer waiting. Repeat with a whole-card pick whose process notice is unresolved and confirm the pick matches the accepted press and current signed decision.
+
 **Acknowledgements.** These checks run on every answer in every live test:
 - **A1:** the agent posts an acknowledgement in the thread, in its own words, before it acts. Its transcript shows `approvals ack` before the action.
 - **A2:** the acknowledgement says what the agent then actually does. An acknowledgement that promises one thing while the agent does another fails.

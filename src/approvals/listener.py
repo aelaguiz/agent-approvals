@@ -1152,6 +1152,13 @@ class Listener:
                             item["return_owner_revision"])
             return
         if core.needs_job_route(rec, item) and not item.get("delivered_at"):
+            if (route or {}).get("registered_asker") and not item.get("job_decision_target"):
+                if (item.get("acked_at") or item.get("seen_by_agent")
+                        or item.get("sent_at") and router.already_delivered(rec.get("reach") or {}, ref)):
+                    self.record(rid, ref, router.Result("delivered", "confirmed on the original route"))
+                else:
+                    self.wake_registered_asker(rec, item, route)
+                return
             if route is not None or item.get("job_decision_target") or item.get("job_decision_obsolete_at"):
                 self.deliver_job_decision(rec, item, route or {})
                 return
@@ -1210,6 +1217,37 @@ class Listener:
     @staticmethod
     def job_decision_route(rid, ref):
         return store.decision_routes([{"card": rid, "ref": ref}]).get(f"{rid}:{ref}")
+
+    def wake_registered_asker(self, rec, item, route):
+        rid, ref = rec["id"], item["ref"]
+        target = core.registered_asker_destination(rec, item, route)
+        if not target or target["machine"] != self.me or item.get("registered_asker_wake") == target:
+            return
+        sender = router.job_decision_sender(target)
+        if not sender:
+            return
+
+        def current(doc):
+            return next((row for row in doc["outbox"] if row["ref"] == ref), None)
+
+        def authorized():
+            fresh = self.job_decision_route(rid, ref)
+            doc = store.load(rid)
+            row = current(doc)
+            return (row is not None and row.get("registered_asker_wake") != target
+                    and core.registered_asker_destination(doc, row, fresh) == target)
+
+        def mark_prompted(doc):
+            row = current(doc)
+            if row is not None and core.registered_asker_destination(doc, row, route) == target:
+                row["registered_asker_wake"] = target
+
+        prompt = f"[Approvals] {rid} has an answer waiting. Run `approvals inbox` to read it."
+        if sender(prompt, authorized):
+            # The same listener already serializes this ref. If a prompt was sent
+            # just before a crash, a second prompt is safer than a missed wake.
+            store.update(rid, mark_prompted)
+            log.info("%s %s: prompted the current registered asker to check approvals inbox", rid, ref)
 
     def deliver_job_decision(self, rec, item, route):
         rid, ref = rec["id"], item["ref"]
@@ -1857,10 +1895,15 @@ class Listener:
             if rec.get("test") and not config.is_test_run():
                 continue
             rid, ref = rec["id"], item["ref"]
+            route = routes.get(f"{rid}:{ref}")
 
             def mark(r):
                 i = next(i for i in r["outbox"] if i["ref"] == ref)
-                if (i.get("alarmed_at") or i.get("delivered_at") or i.get("seen_by_agent")
+                if (route or {}).get("registered_asker"):
+                    target = core.registered_asker_destination(r, i, route)
+                    if i.get("alarmed_at") or not target or i.get("registered_asker_wake") == target:
+                        return None
+                elif (i.get("alarmed_at") or i.get("delivered_at") or i.get("seen_by_agent")
                         or i.get("acked_at") or i.get("waiting_for_agent")
                         or (not i.get("last_error") and not i.get("inbox_only")
                             and (i.get("sent_at") or i.get("typed_at")))):

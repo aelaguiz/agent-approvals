@@ -156,6 +156,8 @@ Every request records how to reach the agent that asked. The `approvals` command
 
 `approvals submit` refuses a card when its shell has neither session id, since nothing could ever be typed back to it. That happened when two pods on other machines posted their cards over ssh to the Mac (November 7 and 8, 2026): 18 cards were saved with no asker, and every answer waited in an inbox.
 
+For ordinary answers to a registered asker, Pod Base uses the member stored on the card and the member's current registered terminal. The listener prompts that session once per unread answer to run `approvals inbox`. The answer waits for that session to collect it, and a move can prompt the new session while the answer is still unread. An offline or ambiguous seat waits for a single current session. Process, job and transfer routes take precedence. A whole-card pick that leaves the process route unresolved can reach the same registered asker when the current card version, accepted button press and live signed decision all agree.
+
 When there's a message for the agent, the listener:
 
 1. **Checks it isn't already there.** If the session's transcript already holds the message's reference code, it marks the message delivered and stops. That covers a restart between sending and recording.

@@ -249,7 +249,7 @@ class Client:
     def decision_routes(self, items):
         # Listeners reach the authenticated delivery endpoint. New URL paths
         # go to a browser sign-in page on hosted hubs.
-        status, body = self.call("POST", "/due", {"items": items}, timeout=2)
+        status, body = self.call("POST", "/due", {"items": items}, timeout=20)
         if status != 200 or not isinstance(body.get("routes"), dict):
             raise store.StoreError(f"the approvals hub did not provide decision routes ({status})")
         return body["routes"]

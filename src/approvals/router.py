@@ -305,7 +305,7 @@ def job_decision_sender(target):
         h = Herdr(session)
         if matches(h):
             def send(text, authorized):
-                if not matches(h) or not authorized():
+                if not authorized() or not matches(h):
                     return False
                 try:
                     receipt = h.call("agent", "prompt", pane, text, timeout=5).get("result", {})

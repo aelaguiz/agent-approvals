@@ -1849,7 +1849,7 @@ def held(records, decision_routes=None):
         item = next_item(rec)
         if item and item["kind"] == "decision" and due(item) and not item.get("sent_at"):
             target = decision_routes.get(f"{rec['id']}:{item['ref']}")
-            if process_owns_route(target):
+            if process_owns_route(target) or (target or {}).get("registered_asker"):
                 continue
             session = None if replies_in_record(rec, item) else sid
             if target is not None:
@@ -1905,6 +1905,12 @@ def overdue(records, now, decision_routes=None):
         paced = bool(head) and (rec["id"], head["ref"]) in hold
         for item in rec.get("outbox", []):
             route = decision_routes.get(f"{rec['id']}:{item['ref']}")
+            if (route or {}).get("registered_asker"):
+                target = registered_asker_destination(rec, item, route)
+                if (target and item.get("registered_asker_wake") != target and not item.get("alarmed_at")
+                        and now - store.parse(item["created"]) >= timedelta(seconds=ALARM_SECONDS)):
+                    out.append((rec, item, "the answer is waiting and the current registered session has not been prompted"))
+                continue
             if (item.get("to") or replies_in_record(rec, item) and not item.get("job_decision_target")
                     or needs_job_route(rec, item) and process_owns_route(route)
                     or item.get("delivered_at") or item.get("seen_by_agent") or item.get("acked_at")
@@ -1940,7 +1946,8 @@ def needs_job_route(rec, item):
         return False
     # An older machine session can have a recorded successor even when its
     # card predates the subject link. The record decides which route applies.
-    return (process_origin(rec) is not None or store._decision_target(rec) is not None
+    return (rec.get("asker") and not reach.get("record_only")
+            or process_origin(rec) is not None or store._decision_target(rec) is not None
             or bool(reach.get("machine") and reach.get("session_id") and not reach.get("record_only")))
 
 
@@ -1957,6 +1964,27 @@ def process_owns_route(route):
     return process_route_state(route) in ("ready", "pending-owner", "unresolved", "handled", "resolved")
 
 
+def registered_asker_unread(rec, item):
+    return (not item.get("to") and item["kind"] in REPLIES | {"decision", "taken_back"}
+            and not suppressed_for_asker(rec, item) and not rec.get("transferred_from")
+            and not (item["kind"] == "decision" and rec.get("taken_back"))
+            and not replies_in_record(rec, item) and not sent(item) and not item.get("acked_at")
+            and not item.get("typed_at") and not item.get("job_decision_obsolete_at")
+            and not item.get("job_decision_target") and "return_owner_revision" not in item)
+
+
+def registered_asker_destination(rec, item, route):
+    if not ((route or {}).get("registered_asker") and registered_asker_unread(rec, item)
+            and route["member"] == rec.get("asker")):
+        return None
+    if "choice_event" in route and (route["choice_event"] != item.get("decision_event")
+                                    or route["version"] != len(rec["versions"]) or rec["status"] != "approved"):
+        return None
+    fields = ("member", "seat", "machine", "terminal", "pane", "provider_session")
+    if all(route.get(key) for key in fields):
+        return {key: route[key] for key in fields}
+
+
 def decision_candidates(records):
     """Look up each original notice, including ones left waiting in the old asker's inbox."""
     candidates = []
@@ -1970,7 +1998,8 @@ def decision_candidates(records):
             reply_timestamp = item["kind"] in REPLIES and item.get("react_ts")
             if needs_job_route(rec, item) and (process_pending or (
                 not item.get("delivered_at") and not item.get("job_decision_obsolete_at")
-                and (item.get("decision_event") is not None or reply_timestamp or process_origin(rec)
+                and (registered_asker_unread(rec, item) and rec.get("asker")
+                     or item.get("decision_event") is not None or reply_timestamp or process_origin(rec)
                      or item.get("stray") or item is head and due(item))
             )):
                 candidates.append({"card": rec["id"], "ref": item["ref"]})
@@ -2000,6 +2029,10 @@ def to_deliver(records, machine, reviewer=None, deputy=None, decision_routes=Non
                 destination = None   # The process inbox owns delivery.
             elif route and route.get("obsolete"):
                 destination = config.hub()
+            elif (route or {}).get("registered_asker") and not item.get("job_decision_target"):
+                # Reconcile any answer already offered on the old route. New
+                # notices for the registered asker are picked up below.
+                destination = machine_of(rec) if sent(item) or item.get("acked_at") else None
             elif target is not None:
                 destination = target.get("machine")
             elif replies_in_record(rec, item):
@@ -2019,6 +2052,9 @@ def to_deliver(records, machine, reviewer=None, deputy=None, decision_routes=Non
             route = decision_routes.get(f"{rec['id']}:{i['ref']}")
             if needs_job_route(rec, i) and process_owns_route(route):
                 continue
+            target = registered_asker_destination(rec, i, route)
+            if target and target["machine"] == machine and i.get("registered_asker_wake") != target:
+                due_now.append([rec["id"], i["ref"]])
             # The listener's in-memory confirmation may have timed out or restarted.
             # Only the original machine can check the receipt. Never type a second copy.
             session = i.get("return_receipt")

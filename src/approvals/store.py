@@ -933,7 +933,7 @@ class Record:
     def came_from(body):
         """Carry the record's frame-line facts for display. Put sends the card without them."""
         rec = body["record"]
-        for key in ("from", "decides"):
+        for key in ("asker", "from", "decides"):
             if body.get(key):
                 rec[key] = body[key]
         return rec
@@ -961,7 +961,7 @@ class Record:
         return self.came_from(body), body["rev"]
 
     def decision_routes(self, items):
-        status, body = self.call("POST", "/api/cards/decision-routes", {"items": items}, timeout=2)
+        status, body = self.call("POST", "/api/cards/decision-routes", {"items": items}, timeout=15)
         if status != 200 or not isinstance(body.get("routes"), dict):
             raise StoreError(f"the record did not provide approval decision routes ({status})")
         return body["routes"]
@@ -983,7 +983,7 @@ class Record:
     def put(self, rec, rev=None, media=None):
         """The new revision, or None when the card changed since rev. Without rev, written over what is there."""
         self.keep_views(rec)
-        doc = {k: v for k, v in rec.items() if k not in ("from", "decides")}
+        doc = {k: v for k, v in rec.items() if k not in ("asker", "from", "decides")}
         while True:
             at = rev if rev is not None else self.read(rec["id"])[1]
             code, body = self.call("PUT", f"/api/cards/{rec['id']}", {"record": doc, "rev": at, "media": media or []})
