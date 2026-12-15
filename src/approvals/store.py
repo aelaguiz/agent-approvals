@@ -886,6 +886,8 @@ class Record:
         req = urllib.request.Request(self.url + path, data=data, method=method,
                                      headers={"X-Hub-Token": self.token, "Content-Type": "application/json",
                                               "User-Agent": "agent-approvals/1.0"})
+        if path == "/api/cards/decision-routes":
+            req.add_unredirected_header("X-Registered-Approval-Askers", "1")
         if proof := ASKER_PROOF.get():
             if (method == "POST" and path == "/api/cards") or (method == "PUT" and path.startswith("/api/cards/")):
                 req.add_unredirected_header(ASKER_HEADER, proof)
