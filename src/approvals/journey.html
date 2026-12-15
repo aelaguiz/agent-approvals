@@ -27,26 +27,13 @@
   button:focus-visible { outline: 2px solid var(--ink); }
   @media (max-width: 720px) { header, main { padding-inline: 12px; } }
 
-  .group-label, .group-section { font: 700 .78rem system-ui, sans-serif; letter-spacing: .09em; text-transform: uppercase; color: var(--ink-2); }
-  .group-label { margin: 0 0 .35rem; }
-  .group-section { margin: 1.3rem 0 .4rem; padding-bottom: .35rem; border-bottom: 2px solid var(--border); }
-  .group-section.waiting { color: #ffd166; border-color: #8a6d1f; }
   .group-index { max-width: 78rem; list-style: none; margin: .9rem 0; padding: 0; border: 1px solid var(--border); border-radius: 10px; background: #151a24; overflow: hidden; }
-  .group-index li { display: grid; grid-template-columns: minmax(12rem, 1fr) minmax(0, 2fr) minmax(0, 1.3fr); align-items: baseline; gap: .35rem 1rem; padding: .55rem .8rem; }
+  .group-index li { padding: .55rem .8rem; overflow-wrap: anywhere; }
   .group-index li + li { border-top: 1px solid var(--border); }
-  .group-index li.waiting { background: #211e16; }
   .group-index li > a { color: var(--ink); font-weight: 600; }
   .group-card { padding: .8rem 0 1rem; border-bottom: 1px solid var(--border); overflow-wrap: anywhere; scroll-margin-top: 12px; }
-  .group-card h3 { margin: .35rem 0 .15rem; font-size: 1.12rem; line-height: 1.3; }
+  .group-card h2 { margin: .35rem 0 .15rem; font-size: 1.12rem; line-height: 1.3; }
   .group-card .meta { margin: 0 0 .35rem; }
-  .group-state { display: inline-block; width: fit-content; font-size: .8rem; font-weight: 650; color: var(--ink-2); padding: .08rem .5rem; border: 1px solid var(--border); border-radius: 999px; }
-  .group-state.waiting { color: #ffd166; border-color: #8a6d1f; }
-  .group-status { max-width: 70rem; margin: .3rem 0 .8rem; color: var(--ink-2); }
-  .group-status, .group-index li { overflow-wrap: anywhere; }
-  .group-other { margin: 1rem 0; }
-  @media (max-width: 900px) {
-    .group-index li { grid-template-columns: minmax(0, 1fr); }
-  }
 
   /* Journey strips. */
   .juser { font-size: .95rem; color: var(--ink-2); margin: .5rem 0 .6rem; }
@@ -125,7 +112,6 @@
 </head>
 <body>
 <header>
-  <p id="part-of" class="group-label" hidden>Part of</p>
   <h1 id="title"></h1>
   <p id="meta" class="meta"></p>
   <p id="approves" hidden><strong>Your yes covers:</strong> <span></span></p>
@@ -311,7 +297,7 @@
     for (const near of [list[current], list[current - 1], list[current + 1]]) {
       if (near) near.card.images.forEach((_, image) => preload(imageUrl(near.card, {image}, 's')));
     }
-    vTitle.textContent = card.id + ' · ' + card.title + (grouped ? ' · ' + card.state : '');
+    vTitle.textContent = card.id + ' · ' + card.title;
     vWho.textContent = entry.who;
     vCount.textContent = 'Screen ' + (current + 1) + ' of ' + list.length;
     if (mode === 'both' && row.after === 'same') {
@@ -389,60 +375,33 @@
     return a;
   }
 
-  function state(card) {
-    return el('span', 'group-state' + (card.waiting ? ' waiting' : ''), esc(card.state));
-  }
-
   function renderGroup(host) {
-    const waiting = data.cards.filter(card => card.waiting);
-    const answered = data.cards.filter(card => !card.waiting);
-    document.getElementById('part-of').hidden = false;
-    document.getElementById('meta').innerHTML = data.cards.length + ' cards · <b>' +
-      waiting.length + ' waiting on you</b> · ' + answered.length + ' answered';
+    const count = data.cards.length;
+    if (!count) {
+      document.getElementById('meta').textContent = 'There are no published journeys in this group.';
+      document.querySelector('.keys').hidden = true;
+      return;
+    }
+    document.getElementById('meta').textContent = count + (count === 1 ? ' journey' : ' journeys');
     document.getElementById('arrow-keys').textContent = 'step through every screen of every card';
 
     const index = el('ol', 'group-index');
-    data.cards.forEach(card => {
-      const row = el('li', card.waiting ? 'waiting' : '');
-      const detail = el('span', 'meta');
-      if (card.status) detail.textContent = card.status.text;
-      else if (card.waiting) detail.append(link(card.link, 'Answer on the card in Slack'));
-      row.append(state(card), link('#' + card.id, card.title), detail);
-      index.append(row);
-    });
+    for (const card of data.cards) {
+      const item = el('li');
+      item.append(link('#' + card.id, card.title));
+      index.append(item);
+
+      const article = el('article', 'group-card');
+      article.id = card.id;
+      const meta = el('p', 'meta');
+      meta.append(link(card.journey_url, 'Open individual journey'));
+      article.append(el('h2', '', esc(card.title)), meta);
+      renderJourneys(card, article);
+      host.append(article);
+    }
     const indexHost = document.getElementById('group-index');
     indexHost.append(index);
     indexHost.hidden = false;
-
-    for (const [label, section] of [['Waiting on you', waiting], ['Answered', answered]]) {
-      if (!section.length) continue;
-      host.append(el('h2', 'group-section' + (section === waiting ? ' waiting' : ''), label + ' · ' + section.length));
-      section.forEach(card => {
-        const article = el('article', 'group-card');
-        article.id = card.id;
-        const meta = el('p', 'meta');
-        meta.append(link(card.link, card.id), ' · ' + card.agent + ' · version ' + card.version);
-        if (card.waiting) meta.append(' · ', link(card.link, 'Answer on the card'));
-        article.append(state(card), el('h3', '', esc(card.title)), meta);
-        if (card.status) {
-          article.append(el('p', 'group-status', '<b>Where it stands, ' + esc(card.status.at) + ':</b> ' + esc(card.status.text)));
-        }
-        renderJourneys(card, article);
-        host.append(article);
-      });
-    }
-    if (data.omitted) {
-      host.append(el('p', 'meta', data.omitted + (data.omitted === 1 ? ' older answered card is left out.' : ' older answered cards are left out.')));
-    }
-    if (data.without_journey.length) {
-      const other = el('ul', 'group-other');
-      for (const card of data.without_journey) {
-        const item = el('li');
-        item.append(link(card.link, card.title));
-        other.append(item);
-      }
-      host.append(el('h2', 'group-section', 'Also waiting on you'), other);
-    }
   }
 
   const host = document.getElementById('journeys');
