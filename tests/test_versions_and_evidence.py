@@ -1,10 +1,11 @@
 """Settled requests: replies after a decline, new versions after an approval, withdrawing; and evidence."""
 import json
+import shlex
 from datetime import timedelta
 
 import pytest
 
-from approvals import cards, cli, core, listener, slackapi, store
+from approvals import cards, cli, core, listener, reach, slackapi, store
 from samples import MONEY_REVISION, SAMPLES
 from test_cards_store import make_rec
 
@@ -350,3 +351,53 @@ def test_an_older_copy_points_to_the_top_when_the_new_version_has_no_copy_below(
     assert "replaced by v3 at the top" in cards.card_blocks(rec, 2, "replaced")[0]["text"]["text"]
     rec["versions"][2]["copy_ts"] = "1.6"
     assert "replaced by v3 below" in cards.card_blocks(rec, 2, "replaced")[0]["text"]["text"]
+
+
+@pytest.mark.parametrize("keeps_answers", [False, True])
+@pytest.mark.parametrize("outcome", ["approve", "bounce", "his"])
+def test_managed_deputy_notices_cannot_call_a_replacement(tmp_path, slack, monkeypatch, capsys, keeps_answers, outcome):
+    rec = saved()
+    rid = rec["id"]
+    deputy = {"actor": "area-approver", "live": True, "reach": {"agent": "Deputy", "session_id": "current-deputy"}}
+    monkeypatch.setattr(store, "deputy", lambda: deputy)
+    monkeypatch.setattr(store, "keeps_answers", lambda: keeps_answers)
+    monkeypatch.setattr(core, "tell_reviewer", lambda *_: None)
+
+    def require_current(payload):
+        assert payload["version"] == len(store.load(rid)["versions"]) - 1
+        assert payload["what"] == "call:" + outcome
+        raise store.Refused("that version was replaced")
+
+    monkeypatch.setattr(store, "give", require_current)
+    core.ensure_submitted(rec)
+    store.save(rec)
+
+    def args_from_notice():
+        current = store.load(rid)
+        text = [item["text"] for item in current["outbox"] if item.get("to") == "deputy"][-1]
+        command = next(part for part in text.split("`")
+                       if part.startswith(f"approvals call {rid} ") and f"--{outcome} " in part)
+        return shlex.split(command.replace("<POL-id>", "POL-22").replace("--pol-version <n>", "--pol-version 3"))[1:]
+
+    first = args_from_notice()
+    assert first[first.index("--version") + 1] == "1"
+    for n in (2, 3):
+        path = card_file(tmp_path, budget=str(n * 100), changes=f"Changed the budget to {n * 100}.",
+                         answers=f"adjustment: The requested amount is now {n * 100}.")
+        cli.main(["revise", rid, path])
+        revision = args_from_notice()
+        assert revision[revision.index("--version") + 1] == str(n)
+        with monkeypatch.context() as session:
+            session.delenv("PD_OWNER_SEAT", raising=False)
+            session.setattr(reach, "capture", lambda *args: deputy["reach"])
+            with pytest.raises(SystemExit):
+                cli.main(first)
+            assert "version was replaced" in capsys.readouterr().err
+            index = first.index("--version")
+            with pytest.raises(SystemExit):
+                cli.main(first[:index] + first[index + 2:])
+            assert "Give the version you reviewed" in capsys.readouterr().err
+        saved_card = store.load(rid)
+        assert saved_card["status"] == "pending"
+        assert not saved_card.get("calls") and not saved_card.get("decision")
+        first = revision

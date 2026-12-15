@@ -74,11 +74,10 @@ def build_policy_diff_proposal(
     reason = " ".join((reason or "").split()).strip()
     card_id = rec["id"]
     card_title = " ".join(str(rec.get("title") or "").split())[:140]
-    decision = rec.get("decision") or {}
-    pol_id = pol_id or decision.get("pol_id")
-    pol_version = pol_version or decision.get("pol_version")
-
     if kind == "undo":
+        if pol_id is None and pol_version is None:
+            decision = rec.get("decision") or {}
+            pol_id, pol_version = decision.get("pol_id"), decision.get("pol_version")
         target_label = f"{pol_id} v{pol_version}" if pol_id and pol_version else (pol_id or "auto-approval policy")
         diff_lines = [
             f"Target: {target_label} (demoted_paused immediately on 1-strike Undo)",

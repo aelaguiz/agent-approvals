@@ -513,22 +513,39 @@ class Listener:
             return self.press(rec, n, what, user, words=words)
         rid = rec["id"]
         if what in ("pol_undo", "pol_train"):
-            approver_name = config.card_target(rec)["approver_name"]
-            stamped_pol = (rec.get("decision") or {}).get("pol_id")
-            stamped_ver = (rec.get("decision") or {}).get("pol_version")
+            target = config.card_target(rec)
+            approver_name = target["approver_name"]
+            submission_key = key if what == "pol_train" and key != "view:" else None
+
             def save_policy(rec):
                 if bad := self.answer_refusal(rec, n, what, user):
-                    return bad
+                    return bad, None, None, None
+                if submission_key and any(
+                    event["kind"] == "policy_training_requested" and event.get("submission_key") == submission_key
+                    for event in rec.get("events", ())
+                ):
+                    return "ok", None, None, None
+                if n != len(rec["versions"]):
+                    return "stale", None, None, None
                 if what == "pol_undo":
-                    return core.undo_auto_approval(rec, approver_name, words)
-                store.event(rec, "policy_training_requested", version=n, by=approver_name, reason=words)
-                return "ok"
-            r = store.update(rid, save_policy)
+                    decision = rec.get("decision") or {}
+                    result = core.undo_auto_approval(rec, approver_name, words, user=user)
+                    return result, rec, decision.get("pol_id"), decision.get("pol_version")
+                call = cards.call_on(rec, n) or {}
+                pol_id, pol_version = call.get("pol_id"), call.get("pol_version")
+                stamp = {"pol_id": pol_id, "pol_version": pol_version} if pol_id and pol_version else {}
+                source = {"submission_key": submission_key} if submission_key else {}
+                store.event(rec, "policy_training_requested", version=n, by=approver_name, reason=words, **stamp, **source)
+                return "ok", rec, stamp.get("pol_id"), stamp.get("pol_version")
+
+            r, saved, stamped_pol, stamped_ver = store.update(rid, save_policy)
             log.info("policy %s %s v%s -> %s", what, rid, n, r)
-            if r != "ok":
+            if saved is None or r != "ok":
                 return r, None
             kind = "undo" if what == "pol_undo" else "train"
-            return r, lambda: self.after_policy_training(rid, kind, words, stamped_pol, stamped_ver)
+            return r, lambda: self.after_policy_training(
+                saved, n, kind, words, stamped_pol, stamped_ver, user, target["channel"],
+            )
         if what == "items":
             apply = lambda rec: core.decide(rec, n, "approved", by=user, where="pop-up", items=ticked)
         elif what == "edit":
@@ -549,30 +566,31 @@ class Listener:
         name = core.answerer(rec, {"by": user, "version": n})
         return r, lambda: self.after_submission(rid, what, words, key, name, send)
 
-    def after_policy_training(self, rid, kind, words, pol_id=None, pol_version=None):
+    def after_policy_training(self, rec, version, kind, words, pol_id, pol_version, user, channel):
         """Post closed-loop deepened POL-* diff + golden-corpus replay + AP-* proposal to the card's Slack thread."""
-        rec = store.load(rid)
+        rid = rec["id"]
         proposal = policy_training.build_policy_diff_proposal(
             rec, kind=kind, reason=words, pol_id=pol_id, pol_version=pol_version,
         )
         if kind == "undo":
-            try:
-                self.redraw(rec)
-            except Exception as e:
-                log.warning("redraw after pol_undo on %s failed: %s", rid, e)
-        if rec.get("thread_ts"):
-            try:
-                slackapi.reply(
-                    rec["thread_ts"],
-                    proposal["thread_text"],
-                    channel_id=config.card_target(rec)["channel"],
-                )
-            except Exception as e:
-                log.warning("policy training thread reply on %s failed: %s", rid, e)
+            self.try_refresh(rid)
+        thread = rec.get("thread_ts")
+        text = f"{rid} v{version}\n{proposal['thread_text']}"
         try:
-            self.deliver_now(rid)
+            if not thread:
+                raise ValueError("the card has no Slack thread")
+            slackapi.note(thread, text, channel_id=channel)
         except Exception as e:
-            log.warning("deliver_now after policy %s on %s failed: %s", kind, rid, e)
+            log.warning("policy proposal for %s v%s could not be posted: %s", rid, version, e)
+            store.update(rid, lambda card: store.event(
+                card, "policy_proposal_post_failed", version=version, action=kind, pol_id=pol_id,
+                pol_version=pol_version, channel=channel, thread_ts=thread, text=text,
+            ))
+            try:
+                slackapi.ephemeral(user, f"Your action was saved. The proposal could not be posted.\n{text}",
+                                   thread, channel_id=channel)
+            except Exception:
+                log.exception("policy proposal failure notice for %s v%s could not be sent", rid, version)
         return proposal
 
     def after_submission(self, rid, what, words, key, who, send):

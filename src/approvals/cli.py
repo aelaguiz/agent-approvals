@@ -1947,6 +1947,21 @@ def cmd_deputy(a):
     where the hub keeps its own settings; where the record keeps them, only the approver switches it, with the button
     on the morning summary. --off: nobody is the deputy. None of these: say who is."""
     d = store.deputy()
+    if getattr(a, "pending", False):
+        me = reach.capture()
+        if not d or not me["session_id"] or d["reach"]["session_id"] != me["session_id"]:
+            _die("Register this session as the deputy before reading missed reviews.")
+        for rec in store.all_records(shared=True, open_only=True):
+            n = len(rec["versions"])
+            if (not n or rec["status"] not in ("pending", "question") or not rec.get("thread_ts")
+                    or rec.get("target") is not None or bool(rec.get("test")) != bool(d.get("test"))
+                    or (rec.get("reach") or {}).get("session_id") == me["session_id"]
+                    or not rec.get("deadline") or store.parse(rec["deadline"]) <= store.now()
+                    or any(call["version"] == n for call in (rec.get("calls") or ()))
+                    or core._not_callable(rec, n)):
+                continue
+            print(f"{rec['id']} v{n}  {rec['title']}")
+        return
     if a.off:
         store.set_deputy(None)
         print("Nobody is the deputy now.")
@@ -1973,11 +1988,18 @@ def cmd_deputy(a):
     if not who["session_id"]:
         _die("This shell isn't a Claude, Codex or Antigravity session, so nothing could reach you. Run `approvals deputy` in your own session.")
     live = bool(d and d.get("live"))   # a restored session picks up where the old one stood
-    store.set_deputy({"reach": who, "live": live, "test": config.is_test_run(), "since": store.iso(),
-                      "live_since": d.get("live_since") if live else None})
+    deputy = {"reach": who, "live": live, "test": config.is_test_run(), "since": store.iso(),
+              "live_since": d.get("live_since") if live else None}
+    actor = os.environ.get("PD_OWNER_SEAT")
+    if not actor and d and d["reach"]["agent"] == who["agent"]:
+        actor = d.get("actor")
+    if actor:
+        deputy["actor"] = actor
+    store.set_deputy(deputy)
     print(f"This session is now the deputy, as {who['agent']}, and {_mode({'live': live})}: every new card, each new "
           f"version and everything {config.settings()['approver_name']} says on a card other than a plain yes reaches "
-          f"you here as an [Approvals] message. Make your call on each with `approvals call <id> --approve|--his --why \"<why>\"`."
+          f"you here as an [Approvals] message. Make your call on the version you read with "
+          f"`approvals call <id> --version <n> --approve|--bounce|--his --why \"<why>\"`."
           + core.also_instruction())
 
 
@@ -1988,8 +2010,15 @@ def cmd_call(a):
     """The deputy's call on a card's newest version: approve it for the approver, or leave it for him. Recorded and
     shown on the card either way; an approve is his yes only when auto-approval is on."""
     repair = getattr(a, "repair_review", None)
+    reviewed_version = getattr(a, "version", None)
+    catch_up = getattr(a, "catch_up", False)
+    if reviewed_version is not None and reviewed_version < 1:
+        _die("--version must be a positive card version.")
+    if catch_up and reviewed_version is None:
+        _die("--catch-up requires the --version you reviewed.")
     if repair is not None and (not a.approve or a.also is not None or a.urgent or a.pol is not None
-                               or a.pol_version is not None or a.idempotency_key is not None):
+                               or a.pol_version is not None or a.idempotency_key is not None
+                               or reviewed_version is not None):
         _die("Use --repair-review only with --approve and --why.")
     d = store.deputy()
     me = reach.capture()
@@ -1997,6 +2026,9 @@ def cmd_call(a):
         _die("Only the deputy's own session can make a call" + (f", and that is {d['reach']['agent']}'s session. If this "
              f"session has taken over its work, run `approvals deputy --agent \"{d['reach']['agent']}\"` here first." if d else
              "; nobody is the deputy now."))
+    managed = d.get("actor") == "area-approver"
+    if managed and repair is None and reviewed_version is None:
+        _die("Give the version you reviewed with --version <n>. Use approvals show to read the current version.")
     why = (a.why or "").strip()
     if not why:
         _die("Say why, in one or two sentences for the approver: he reads it on the card and in the morning summary.")
@@ -2006,6 +2038,10 @@ def cmd_call(a):
     what = "approve" if a.approve else ("bounce" if getattr(a, "bounce", False) else "his")
     pol_id = getattr(a, "pol", None)
     pol_version = getattr(a, "pol_version", None)
+    if managed and repair is None and live and what == "approve" and (
+        not pol_id or not core.POL_ID_RE.fullmatch(pol_id) or pol_version is None or pol_version < 1
+    ):
+        _die("Give the current active policy with --pol POL-<id> and --pol-version <n>, or leave the card with the approver.")
     idem_key = (getattr(a, "idempotency_key", None) or "").strip() or None
     if store.keeps_answers():
         # The record takes the call, and the hub carries it out as it does every answer.
@@ -2014,6 +2050,7 @@ def cmd_call(a):
             **({"urgent": True} if a.urgent else {}),
             **({"pol_id": pol_id} if pol_id else {}),
             **({"pol_version": pol_version} if pol_version is not None else {}),
+            **({"catch_up": True} if catch_up else {}),
         }
         rec = store.load(a.id)
         if repair is not None:
@@ -2025,8 +2062,9 @@ def cmd_call(a):
                 _die(error)
             who = core.who(rec)
             detail["repair_review"] = review
+            reviewed_version = review["version"]
         try:
-            store.give({"card": a.id, "version": len(rec["versions"]), "what": f"call:{what}",
+            store.give({"card": a.id, "version": reviewed_version or len(rec["versions"]), "what": f"call:{what}",
                         "via": "deputy", "key": idem_key or f"call:{a.id}:{secrets.token_hex(8)}", "words": why,
                         "session": me["session_id"], "detail": detail})
         except store.Refused as refused:
@@ -2034,13 +2072,21 @@ def cmd_call(a):
     else:
         if repair is not None:
             _die("A repair review requires a workspace where the record takes answers.")
-        r = store.update(
-            a.id,
-            lambda rec: core.call(
+
+        def call_current(rec):
+            if reviewed_version is not None and reviewed_version != len(rec["versions"]):
+                return "that version was replaced; read the newest version"
+            if catch_up:
+                if not rec.get("deadline") or store.parse(rec["deadline"]) <= store.now():
+                    return "it closed with no answer by its deadline"
+                if any(call["version"] == reviewed_version for call in (rec.get("calls") or ())):
+                    return "that version already has a deputy call"
+            return core.call(
                 rec, what, why, name, live, a.also, urgent=a.urgent,
                 pol_id=pol_id, pol_version=pol_version, idempotency_key=idem_key,
-            ),
-        )
+            )
+
+        r = store.update(a.id, call_current)
         if r != "ok":
             _die(f"Not recorded: {r}.")
         if what != "bounce":
@@ -2694,6 +2740,7 @@ def main(argv=None):
                                       "again from a new session moves it there (a pod member's stays with its tab); alone, says who is")
     g = s.add_mutually_exclusive_group()
     g.add_argument("--agent", help="your name, as the approver knows you (e.g. Executive pod · approver)")
+    g.add_argument("--pending", action="store_true", help="list current versions still waiting for the deputy's review")
     g.add_argument("--off", action="store_true", help="nobody is the deputy")
     g.add_argument("--live", action="store_true", help="turn auto-approval on: the deputy's approve is the approver's yes")
     g.add_argument("--dry-run", action="store_true", help="pause auto-approval: calls are recorded and shown, nothing approved")
@@ -2701,6 +2748,8 @@ def main(argv=None):
 
     s = sub.add_parser("call", help="the deputy's 3-state call: approve it, bounce it to the maker, or leave it for the approver")
     s.add_argument("id")
+    s.add_argument("--version", type=int, help="the version you read; reject the call if that version was replaced")
+    s.add_argument("--catch-up", action="store_true", help="with --version, review a missed version only if it has never been called")
     g = s.add_mutually_exclusive_group(required=True)
     g.add_argument("--approve", action="store_true", help="approve it for him (only recorded and shown in a dry run)")
     g.add_argument("--bounce", action="store_true", help="BOUNCED_TO_MAKER: return unready card straight to maker without touching approver")
@@ -2803,7 +2852,7 @@ def main(argv=None):
         except config.ConfigError as e:
             _die(str(e))
     slackapi.POST_AS = None
-    if a.cmd in POSTS:
+    if a.cmd in POSTS and not (a.cmd == "deputy" and a.pending):
         try:
             slackapi.POST_AS = config.folder_sender()
             config.bot_token()

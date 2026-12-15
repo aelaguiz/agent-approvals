@@ -201,14 +201,18 @@ def ensure_submitted(rec):
 
 def make_your_call(rec):
     rid = rec["id"]
-    send = cards.also_on(rec, len(rec["versions"]))
+    n = len(rec["versions"])
+    send = cards.also_on(rec, n)
     if send and send.get("handed"):
         name = send["name"]
         also = f" {who(rec)} handed this card to {name}, so --his leaves it with {name}; --also is not taken."
     else:
         also = also_instruction(rec.get("target"))
-    return (f'Make your call: `approvals show {rid}` reads it, `approvals pictures {rid}` saves its pictures where you '
-            f'can look at them, then `approvals call {rid} --approve --why "<why>"` or `approvals call {rid} --his --why "<why>"`.'
+    call = f"approvals call {rid} --version {n}"
+    return (f'Read v{n} with `approvals show {rid}` and save its pictures with `approvals pictures {rid}`. '
+            f'After reviewing it, use `{call} --approve --pol <POL-id> --pol-version <n> --why "<why>"`, '
+            f'`{call} --bounce --why "<what is missing>"`, or `{call} --his --why "<why>"`. '
+            f'If the card has moved on, review the current version first.'
             + also + " " + one_line(cards.stands_line(cards.stands_for(rec, card(rec)))))
 
 
@@ -1320,9 +1324,11 @@ def _call(rec, what, why, by, live, also=None, urgent=False, *, pol_id=None, pol
         choice = c.get("pick") if c.get("options") else None
         if live and pol_id is not None:
             try:
-                store.verify_policy(pol_id, pol_version, card_id=rec.get("id"), deputy_member=by)
+                proof = store.verify_policy(pol_id, pol_version, card_id=rec.get("id"), card_version=n, deputy_member=by)
             except (store.Refused, store.StoreError) as err:
                 return str(err)
+            if not isinstance(proof, dict) or proof.get("allowed") is not True:
+                return f"The record did not verify policy {pol_id}. The card is still open for the approver."
     now = store.now()
     extra = {"also": also} if also is not None else {}
     if repair_review is not None:
@@ -1381,7 +1387,7 @@ def _call(rec, what, why, by, live, also=None, urgent=False, *, pol_id=None, pol
     return "ok"
 
 
-def undo_auto_approval(rec, by, reason):
+def undo_auto_approval(rec, by, reason, *, user=None):
     """Synchronous 1-strike founder Undo on a deputy auto-approved card (RQ-1721 A4):
     demotes the stamped POL-* to demoted_paused BEFORE mutating the card, then reverts status to pending
     and notifies the maker to pause."""
@@ -1394,7 +1400,17 @@ def undo_auto_approval(rec, by, reason):
     pol_id = d.get("pol_id")
     pol_version = d.get("pol_version")
     if pol_id:
-        store.demote_policy(pol_id, rec["id"], reason, pol_version=pol_version, by=by)
+        try:
+            receipt = store.demote_policy(
+                pol_id, rec["id"], reason, card_version=d.get("version"), pol_version=pol_version,
+                by=by, **({"by_user": user} if user else {}),
+            )
+        except store.Refused as err:
+            return str(err)
+        except store.StoreError as err:
+            return f"The record could not confirm that policy {pol_id} was paused. {err}"
+        if not isinstance(receipt, dict) or receipt.get("demoted") is not True:
+            return f"The record did not confirm that policy {pol_id} was paused. The approval is still in effect."
     now = store.iso()
     undone = {**d, "undone_at": now, "undone_by": by, "undo_reason": reason}
     rec.setdefault("undone_decisions", []).append(undone)

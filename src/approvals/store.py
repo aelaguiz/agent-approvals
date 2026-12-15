@@ -197,9 +197,14 @@ def update(rid, fn, media=None):
     raise StoreError(f"{rid} kept changing on the hub while this tried to change it; try again")
 
 
-def all_records(shared=False):
+def all_records(shared=False, *, open_only=False):
     h = hub_client()
-    return h.records() if h else local_all(shared)
+    if h:
+        return h.records(open_only=True) if open_only else h.records()
+    records = local_all(shared)
+    if open_only:
+        return [rec for rec in records if rec["status"] not in ("done", "declined", "withdrawn")]
+    return records
 
 
 def decision_routes(items, *, from_record=False):
@@ -392,7 +397,8 @@ def set_reviewer(rv):
 
 def deputy():
     """The one session that hears every card and makes its own call on each, as
-    {"reach", "live", "test", "since", "live_since"}, or None. live: its approve is the approver's yes. Kept in the
+    {"reach", "live", "test", "since", "live_since"}, or None. A standing deputy also has its registered "actor".
+    live: its approve is the approver's yes. Kept in the
     record when the record holds the cards."""
     h = hub_client()
     return h.deputy() if h else local_deputy()
@@ -1163,38 +1169,47 @@ class Record:
         req = urllib.request.Request(f"{self.url}{path}", data=json.dumps(payload).encode(), headers=headers, method="POST")
         try:
             with urllib.request.urlopen(req, timeout=HUB_TIMEOUT) as r:
-                raw = r.read()
-                return r.status, json.loads(raw) if raw else {}
+                status, raw = r.status, r.read()
         except urllib.error.HTTPError as e:
-            raw = e.read()
-            try:
-                body = json.loads(raw) if raw else {}
-            except ValueError:
-                body = {"error": raw.decode("utf-8", "replace")}
-            return e.code, body
+            status, raw = e.code, e.read()
         except (urllib.error.URLError, OSError) as e:
             raise StoreError(f"the record ({self.url}) didn't answer {path}: {e}")
+        try:
+            body = json.loads(raw) if raw else {}
+        except ValueError:
+            body = None
+        if not isinstance(body, dict):
+            if status == 200:
+                raise StoreError(f"The record returned an invalid response for {path}.")
+            body = {"error": raw.decode("utf-8", "replace")}
+        return status, body
 
-    def verify_policy(self, pol_id, pol_version=None, *, card_id=None, deputy_member=None):
-        """Verify live in the record via POST /api/agent/policies/verify-auto (RQ-1721 A3 + 10% audit probe)."""
-        payload = {"card_id": card_id, "pol_id": pol_id, "pol_version": pol_version, "deputy_member": deputy_member}
+    def verify_policy(self, pol_id, pol_version=None, *, card_id=None, card_version=None, deputy_member=None):
+        """Verify live in the record via POST /api/agent/policies/verify-auto."""
+        payload = {"card_id": card_id, "card_version": card_version, "pol_id": pol_id,
+                   "pol_version": pol_version, "deputy_member": deputy_member}
         code, body = self._policy_call("/api/agent/policies/verify-auto", {k: v for k, v in payload.items() if v is not None})
         if code in (403, 409):
             raise Refused((body or {}).get("error") or (body or {}).get("reason") or f"Policy {pol_id} refused ({code}).")
         if code != 200:
             raise StoreError((body or {}).get("error") or f"Policy {pol_id} verification failed ({code}).")
-        if not (body or {}).get("allowed"):
-            raise Refused((body or {}).get("reason") or f"Policy {pol_id} not allowed for auto-approval (audit probe).")
+        if body.get("allowed") is not True:
+            raise Refused(body.get("reason") or f"The record did not verify policy {pol_id} for auto-approval.")
         return body
 
-    def demote_policy(self, pol_id, card_id, reason, *, pol_version=None, by=None, turning_edge=None):
+    def demote_policy(self, pol_id, card_id, reason, *, card_version=None, pol_version=None, by=None, by_user=None, turning_edge=None):
         """Synchronously demote pol_id to demoted_paused via POST /api/agent/policies/undo (RQ-1721 A4)."""
-        payload = {"card_id": card_id, "reason": reason}
-        if by:
+        payload = {"card_id": card_id, "card_version": card_version, "pol_id": pol_id,
+                   "pol_version": pol_version, "reason": reason}
+        if by_user:
+            payload["by_user"] = by_user
+        elif by:
             payload["by_member"] = by
         if turning_edge:
             payload["turning_edge"] = turning_edge
         code, body = self._policy_call("/api/agent/policies/undo", payload)
+        if code in (404, 409):
+            raise Refused((body or {}).get("error") or f"The decision for {card_id} changed.")
         if code != 200:
             raise StoreError((body or {}).get("error") or f"Synchronous demotion of {pol_id} failed ({code}).")
         return body
@@ -1226,17 +1241,18 @@ class _RecordAsHub:
         return record().put(rec, rev, media) is not None
 
 
-def verify_policy(pol_id, pol_version=None, *, card_id=None, deputy_member=None):
+def verify_policy(pol_id, pol_version=None, *, card_id=None, card_version=None, deputy_member=None):
     """Module-level policy gate delegating to the live Record when configured."""
     rec = record()
     if rec is None:
         return None
-    return rec.verify_policy(pol_id, pol_version, card_id=card_id, deputy_member=deputy_member)
+    return rec.verify_policy(pol_id, pol_version, card_id=card_id, card_version=card_version, deputy_member=deputy_member)
 
 
-def demote_policy(pol_id, card_id, reason, *, pol_version=None, by=None, turning_edge=None):
+def demote_policy(pol_id, card_id, reason, *, card_version=None, pol_version=None, by=None, by_user=None, turning_edge=None):
     """Module-level synchronous 1-strike Undo demotion delegating to the live Record."""
     rec = record()
     if rec is None:
         return None
-    return rec.demote_policy(pol_id, card_id, reason, pol_version=pol_version, by=by, turning_edge=turning_edge)
+    return rec.demote_policy(pol_id, card_id, reason, card_version=card_version, pol_version=pol_version,
+                             by=by, by_user=by_user, turning_edge=turning_edge)

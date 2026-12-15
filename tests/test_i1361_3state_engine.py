@@ -4,9 +4,13 @@ and confirm_typed delivered_at bookkeeping resilience).
 """
 from __future__ import annotations
 
+from datetime import timedelta
+from types import SimpleNamespace
+
 import pytest
 
-from approvals import cards, core, listener, router, store
+from approvals import cards, cli, config, core, listener, pods, reach, router, store
+from test_hub import hubbox  # noqa: F401 (a fixture)
 
 
 def _make_rec(rid="AP-9001", status="pending", *, pod="system", copy="architect", session="sess-maker"):
@@ -101,13 +105,13 @@ def test_approve_verifies_pol_live_and_stamps_deputy_and_pol(monkeypatch):
     monkeypatch.setattr(
         store,
         "verify_policy",
-        lambda pid, ver=None, **kw: verified.append((pid, ver, kw.get("card_id"), kw.get("deputy_member")))
+        lambda pid, ver=None, **kw: verified.append((pid, ver, kw.get("card_id"), kw.get("card_version"), kw.get("deputy_member")))
         or {"allowed": True, "audit_probe": False, "pol_id": pid, "pol_version": ver},
     )
     res = core.call(rec, "approve", "Matches safe routine rule.", by="Deputy", live=True,
                     pol_id="POL-12", pol_version=3, idempotency_key="appr-k1")
     assert res == "ok"
-    assert verified == [("POL-12", 3, "AP-9001", "Deputy")]
+    assert verified == [("POL-12", 3, "AP-9001", 1, "Deputy")]
     assert rec["status"] == "approved"
     assert rec["decision"]["where"] == "deputy"
     assert rec["decision"]["approved_by_role"] == "deputy"
@@ -125,19 +129,21 @@ def test_undo_auto_approval_demotes_synchronously_before_mutation(monkeypatch):
     rec = _make_rec()
     assert core.call(rec, "approve", "Safe routine rule.", by="Deputy", live=True, pol_id="POL-7", pol_version=2) == "ok"
 
-    # 1. If synchronous demotion fails, card state MUST NOT mutate (fail-loud).
+    # 1. An unconfirmed demotion leaves the existing approval in place.
     monkeypatch.setattr(store, "demote_policy", lambda *a, **k: (_ for _ in ()).throw(store.StoreError("db down")))
-    with pytest.raises(store.StoreError, match="db down"):
-        core.undo_auto_approval(rec, by="Founder", reason="I wanted to weigh in")
+    assert "could not confirm that policy POL-7 was paused. db down" in core.undo_auto_approval(
+        rec, by="Founder", reason="I wanted to weigh in",
+    )
     assert rec["status"] == "approved"
     assert rec["decision"]["pol_id"] == "POL-7"
 
     # 2. When synchronous demotion succeeds, card reverts to pending and notifies maker.
     demoted = []
-    monkeypatch.setattr(store, "demote_policy", lambda pid, cid, reason, **kw: demoted.append((pid, cid, reason, kw)))
+    monkeypatch.setattr(store, "demote_policy", lambda pid, cid, reason, **kw:
+                        demoted.append((pid, cid, reason, kw)) or {"demoted": True})
     res = core.undo_auto_approval(rec, by="Founder", reason="I wanted to weigh in")
     assert res == "ok"
-    assert demoted == [("POL-7", "AP-9001", "I wanted to weigh in", {"pol_version": 2, "by": "Founder"})]
+    assert demoted == [("POL-7", "AP-9001", "I wanted to weigh in", {"card_version": 1, "pol_version": 2, "by": "Founder"})]
     assert rec["status"] == "pending"
     assert rec["decision"] is None
     assert len(rec["undone_decisions"]) == 1
@@ -190,12 +196,14 @@ def test_confirm_typed_keeps_awaiting_when_record_raises_on_502(monkeypatch):
     assert calls == [("AP-5677", "cdb3e9", "delivered"), ("AP-5677", "cdb3e9", "delivered")]
 
 
-def test_cmd_call_bounce_goes_through_take_answer_when_record_keeps_answers(monkeypatch, capsys):
-    from types import SimpleNamespace
-    from approvals import cli, config, reach
+@pytest.mark.parametrize("reviewed_version, catch_up", [(None, False), (1, True)])
+def test_cmd_call_bounce_goes_through_take_answer_when_record_keeps_answers(
+    monkeypatch, capsys, reviewed_version, catch_up,
+):
 
     given = []
     rec = _make_rec("AP-5823")
+    rec["versions"].append(dict(rec["versions"][0], n=2))
     monkeypatch.setattr(store, "deputy", lambda: {"live": True, "reach": {"agent": "executive-approver", "session_id": "sess-dep"}})
     monkeypatch.setattr(reach, "capture", lambda: {"session_id": "sess-dep"})
     monkeypatch.setattr(cli, "_holds", lambda d, me, fn: True)
@@ -209,14 +217,62 @@ def test_cmd_call_bounce_goes_through_take_answer_when_record_keeps_answers(monk
         id="AP-5823", approve=False, bounce=True, his=False,
         why="Missing before/after mock and rollout checklist.",
         also=None, urgent=False, pol=None, pol_version=None, idempotency_key="bounce-ap5823",
+        version=reviewed_version, catch_up=catch_up,
     )
     cli.cmd_call(args)
     assert len(given) == 1
     assert given[0]["card"] == "AP-5823"
+    assert given[0]["version"] == (reviewed_version or 2)
+    assert given[0]["detail"] == ({"catch_up": True} if catch_up else {})
     assert given[0]["what"] == "call:bounce"
     assert given[0]["via"] == "deputy"
     assert given[0]["words"] == "Missing before/after mock and rollout checklist."
     assert "bounced back" in capsys.readouterr().out
+
+
+def test_managed_deputy_registers_the_current_provider_session_and_keeps_mode(monkeypatch):
+    saved = {"live": True, "live_since": "2026-01-01T00:00:00Z", "reach": {"session_id": "old"}}
+    monkeypatch.setattr(store, "deputy", lambda: saved)
+    monkeypatch.setattr(store, "set_deputy", saved.update)
+    monkeypatch.setattr(pods, "here", lambda: None)
+    monkeypatch.setattr(config, "settings", lambda: {"approver_name": "Founder", "team": []})
+    monkeypatch.setattr(config, "is_test_run", lambda: False)
+    monkeypatch.setenv("PD_OWNER_SEAT", "area-approver")
+    monkeypatch.setenv("APPROVALS_FROM", "Standing Approver")
+    args = SimpleNamespace(agent="Standing Approver", off=False, live=False, dry_run=False)
+
+    for session_id in ("first-provider-session", "restarted-provider-session"):
+        monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", session_id)
+        cli.cmd_deputy(args)
+        assert saved["actor"] == "area-approver"
+        assert saved["reach"]["session_id"] == session_id
+        assert saved["reach"]["runtime"] == "claude"
+        assert (saved["live"], saved["live_since"], saved["test"]) == (True, "2026-01-01T00:00:00Z", False)
+        monkeypatch.delenv("PD_OWNER_SEAT", raising=False)
+
+
+def test_deputy_pending_lists_only_current_unreviewed_workspace_versions(monkeypatch, capsys):
+    deadline = (store.now() + timedelta(hours=1)).isoformat()
+    pending = dict(_make_rec("AP-9010"), deadline=deadline)
+    pending["versions"] = [pending["versions"][0], dict(pending["versions"][0], n=2)]
+    pending["calls"] = [{"version": 1, "live": False}]
+    fixtures = [
+        pending,
+        dict(pending, id="AP-9011", calls=[{"version": 2, "live": False}]),
+        dict(pending, id="AP-9012", target="named-approver"),
+        dict(pending, id="AP-9013", deadline="2020-01-01T00:00:00Z"),
+        dict(pending, id="AP-9014", status="approved"),
+        dict(pending, id="AP-9015", test=True),
+        dict(pending, id="AP-9016", answers={"UFIXTURE": {"version": 2, "status": "approved"}}),
+    ]
+    monkeypatch.setattr(store, "deputy", lambda: {"reach": {"session_id": "deputy-session"}})
+    monkeypatch.setattr(reach, "capture", lambda: {"session_id": "deputy-session"})
+    monkeypatch.setattr(store, "all_records", lambda *, shared, open_only: fixtures if shared and open_only else [])
+    monkeypatch.setattr(core, "who", lambda rec: "Founder")
+
+    cli.cmd_deputy(SimpleNamespace(pending=True))
+
+    assert capsys.readouterr().out == "AP-9010 v2  Ship clean feature\n"
 
 
 def test_listener_carries_deputy_call_bounce_without_slack_refresh(monkeypatch):
@@ -278,6 +334,10 @@ def test_record_policy_call_uses_defined_hub_timeout(monkeypatch):
     assert seen["timeout"] == store.HUB_TIMEOUT == 30
     assert seen["hub_token"] == "hub-secret"
 
+    monkeypatch.setattr(urllib.request, "urlopen", lambda *_, **__: _FakeResp(b"null"))
+    with pytest.raises(store.StoreError, match="invalid response"):
+        rec.verify_policy("POL-2", 2, card_id="AP-5846")
+
 
 def test_listener_refuses_stale_deputy_call_when_newer_version_exists(monkeypatch):
     """Regression for AP-5847: a drained v1 deputy call must NOT apply to v2."""
@@ -319,3 +379,84 @@ def test_pod_lead_fallback_reads_the_pod_list_once_for_many_seatless_reaches(mon
            for n in range(2, 60)]
     assert core.pod_lead_fallback(stopped, [stopped] + old) is None
     assert calls == [("/x/pod", "pods")]
+
+
+@pytest.mark.parametrize("policy", [[], ["--pol", "POL-12"], ["--pol-version", "3"]])
+def test_managed_live_approval_requires_policy_id_and_version(monkeypatch, capsys, policy):
+    monkeypatch.delenv("PD_OWNER_SEAT", raising=False)
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "deputy-session")
+    monkeypatch.setattr(store, "deputy", lambda: {
+        "actor": "area-approver", "live": True, "reach": {"agent": "Deputy", "session_id": "deputy-session"},
+    })
+
+    with pytest.raises(SystemExit):
+        cli.main(["call", "AP-9001", "--version", "1", "--approve", "--why", "Routine release.", *policy])
+    assert "Give the current active policy" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("prefix", ["AP", "CJ"])
+def test_local_hub_needs_policy_confirmation_for_live_approval_and_undo(hubbox, monkeypatch, capsys, prefix):
+    session = {"agent": "Deputy", "session_id": "deputy-session", "machine": "hubbox"}
+    store.set_deputy({"actor": "area-approver", "live": True, "reach": session})
+    monkeypatch.setattr(reach, "capture", lambda: session)
+    monkeypatch.setattr(core, "refresh_and_clear", lambda _: None)
+
+    def approve(rid):
+        cli.cmd_call(SimpleNamespace(id=rid, version=1, approve=True, why="Routine release.",
+                                     also=None, urgent=False, pol="POL-12", pol_version=3))
+
+    pending = _make_rec(f"{prefix}-9001")
+    manual = _make_rec(f"{prefix}-9002")
+    store.save(pending)
+    store.save(manual)
+    assert store.record() is None
+    for card in (pending, manual):
+        rid = card["id"]
+        with pytest.raises(SystemExit):
+            approve(rid)
+        assert "did not verify policy POL-12" in capsys.readouterr().err
+        saved = store.load(rid)
+        assert saved["status"] == "pending" and not saved.get("calls")
+        assert all(item["kind"] != "decision" for item in saved["outbox"])
+    assert store.update(manual["id"], lambda card: core.decide(card, 1, "approved", by="UAPPROVER")) == "ok"
+    assert store.load(manual["id"])["status"] == "approved"
+
+    rid = pending["id"]
+    policy = store.Record("http://unused", "fake-token")
+    with monkeypatch.context() as available:
+        available.setattr(store, "verify_policy", policy.verify_policy)
+        for response in ((200, {}), (200, {"allowed": "yes"}), (503, {"error": "Verifier unavailable"})):
+            available.setattr(policy, "_policy_call", lambda *_: response)
+            with pytest.raises(SystemExit):
+                approve(rid)
+            saved = store.load(rid)
+            assert saved["status"] == "pending" and not saved.get("calls")
+            assert all(item["kind"] != "decision" for item in saved["outbox"])
+        available.setattr(policy, "_policy_call", lambda *_: (200, {"allowed": True}))
+        approve(rid)
+    approved = store.load(rid)
+    assert approved["status"] == "approved"
+    assert len([item for item in approved["outbox"] if item["kind"] == "decision"]) == 1
+
+    def undo():
+        worker = listener.Listener.__new__(listener.Listener)
+        view = cards.policy_undo_view(store.load(rid), 1)
+        view["state"] = {"values": {"words": {"words": {"value": "I wanted to weigh in"}}}}
+        return worker.handle_submission({"user": {"id": "UAPPROVER"}, "view": view})
+
+    error, follow_up = undo()
+    assert "did not confirm" in error["errors"]["words"] and follow_up is None
+    assert store.load(rid) == approved
+    with monkeypatch.context() as available:
+        available.setattr(store, "demote_policy", policy.demote_policy)
+        for response in ((200, {}), (200, {"demoted": False}), (503, {"error": "Verifier unavailable"})):
+            available.setattr(policy, "_policy_call", lambda *_: response)
+            error, follow_up = undo()
+            assert error["response_action"] == "errors" and follow_up is None
+            assert store.load(rid) == approved
+        available.setattr(policy, "_policy_call", lambda *_: (200, {"demoted": True}))
+        error, follow_up = undo()
+        assert error is None and follow_up is not None
+    saved = store.load(rid)
+    assert saved["status"] == "pending" and saved["decision"] is None
+    assert len([item for item in saved["outbox"] if item["kind"] == "feedback"]) == 1

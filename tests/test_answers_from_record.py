@@ -1098,6 +1098,7 @@ def repair(record, hub, monkeypatch, tmp_path):
 
 def test_named_repair_needs_record_acceptance_and_shows_who_approved_it(repair, record, monkeypatch, capsys):
     review, argv = repair
+    monkeypatch.setenv("PD_OWNER_SEAT", "area-approver")
     take = record.take
     def accept(request):
         assert request["detail"] == {"repair_review": review}
