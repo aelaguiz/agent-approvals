@@ -2314,11 +2314,20 @@ def cmd_inbox(a):
                     continue
                 if not item.get("to") and (not theirs or not own and not (item.get("inbox_only") or item.get("noted_failure"))):
                     continue
-            taken.append((item["text"], item.get("react_ts")))
             item["seen_by_agent"] = True
             item["delivered_at"] = store.iso()
             item["delivered_via"] = "inbox"
             item["claimed_by"] = me.get("session_id")
+            text = item["text"]
+            prior_ack = (core.inbox_choice_ack(rec, item, me["session_id"])
+                         if (route or {}).get("registered_asker") and "choice_event" in route else None)
+            if prior_ack:
+                acked_at, ack_text = prior_ack
+                item["acked_at"] = acked_at
+                decision = rec["decision"]
+                text = (f'{core.head(rec)} {core.answerer(rec, decision)} picked {decision["choice"]}. '
+                        f'You already acknowledged this choice: "{ack_text}" (ref {item["ref"]})')
+            taken.append((text, item.get("react_ts")))
         return taken
 
     waiting_cards = []

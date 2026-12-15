@@ -4,7 +4,7 @@ import json
 import logging
 import re
 import secrets
-from datetime import date, datetime, time, timedelta
+from datetime import date, datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 from . import cards, config, pods, slackapi, store
@@ -1989,6 +1989,74 @@ def registered_asker_destination(rec, item, route):
     fields = ("member", "seat", "machine", "terminal", "pane", "provider_session")
     if all(route.get(key) for key in fields):
         return {key: route[key] for key in fields}
+
+
+def inbox_choice_ack(rec, item, session):
+    """Find a posted explicit ack for the only choice awaiting the verified claimant."""
+    if not item.get("needs_ack") or item["kind"] != "decision":
+        return
+    version = len(rec["versions"])
+    decision = rec.get("decision") or {}
+    choice = decision.get("choice")
+    events = rec.get("events", [])
+    index = item.get("decision_event")
+    if (rec["status"] != "approved" or rec.get("taken_back") or card(rec).get("parts")
+            or decision.get("verdict") != "approved" or decision.get("version") != version or not choice
+            or type(index) is not int or not 0 <= index < len(events)):
+        return
+    picked = events[index]
+    if ((picked.get("kind"), picked.get("verdict"), picked.get("version"), picked.get("choice"))
+            != ("decision", "approved", version, choice)
+            or any(e.get("version") == version and e.get("kind") in ("decision", "part")
+                   for j, e in enumerate(events) if j != index)):
+        return
+    try:
+        created = store.parse(item["created"])
+        picked_at = store.parse(picked["at"])
+        delivered = store.parse(item["delivered_at"])
+        if any(dt.tzinfo is None for dt in (created, picked_at, delivered)):
+            return
+    except (KeyError, TypeError, ValueError):
+        return
+    for j in range(index + 2, len(events)):
+        ack, used = events[j], events[j - 1]
+        at = ack.get("at")
+        if (ack.get("kind") != "ack" or ack.get("acknowledges") != [] or not at
+                or used.get("kind") != "used_by_other_session" or used.get("session_id") != session
+                or used.get("at") != at):
+            continue
+        ts = ack.get("ts")
+        if not isinstance(ts, str) or not re.fullmatch(r"[0-9]+\.[0-9]{1,6}", ts):
+            continue
+        try:
+            seconds, fraction = ts.split(".")
+            posted = datetime.fromtimestamp(int(seconds), tz=timezone.utc) + timedelta(microseconds=int(fraction.ljust(6, "0")))
+            recorded = store.parse(at)
+            if recorded.tzinfo is None or not created <= recorded <= delivered:
+                continue
+            # The decision, notice and receipt are recorded to whole seconds.
+            if not (posted.replace(microsecond=0) > max(created, picked_at) and posted < delivered):
+                continue
+        except (ValueError, TypeError, OverflowError, OSError):
+            continue
+        # `approvals answer` also records an ack, paired with its own answered event.
+        after = events[j + 1] if j + 1 < len(events) else {}
+        if after.get("kind") == "answered" and after.get("ts") == ack.get("ts"):
+            continue
+        # A notice in the Slack post's second could also have prompted the ack.
+        for sibling in rec.get("outbox", []):
+            if sibling is item or sibling.get("to") or not sibling.get("needs_ack"):
+                continue
+            try:
+                sibling_created = store.parse(sibling["created"])
+                sibling_acked = store.parse(sibling["acked_at"]) if sibling.get("acked_at") else None
+                if sibling_created > posted or sibling_acked and sibling_acked < created:
+                    continue
+            except (KeyError, TypeError, ValueError):
+                pass
+            break
+        else:
+            return at, ack.get("text", "")
 
 
 def decision_candidates(records):

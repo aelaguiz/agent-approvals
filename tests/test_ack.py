@@ -1,5 +1,7 @@
 """Agents acknowledge answers themselves; a delivery nobody acknowledges is called out, once."""
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
+
+import pytest
 
 from approvals import core, listener, store
 
@@ -43,6 +45,33 @@ def test_acknowledging_marks_every_answer_sent_so_far():
     kinds = core.acknowledge(rec, "Got it: cutting it to half and dropping the product mention.", "3.0")
     assert kinds == ["feedback", "feedback"] and [bool(i["acked_at"]) for i in rec["outbox"]] == [True, True, False]
     assert rec["events"][-1]["kind"] == "ack"
+
+
+@pytest.mark.parametrize("post_offset,post_session,expected", [
+    (1, "current", True),
+    (-2, "current", False),
+    (0, "current", False),
+    (None, "current", False),
+    (1, "earlier", False),
+])
+def test_inbox_recovers_only_an_ack_posted_after_the_choice_by_the_claimant(
+        monkeypatch, post_offset, post_session, expected):
+    decision_at = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    monkeypatch.setattr(store, "now", lambda: decision_at)
+    rec = rec_with()
+    core.card(rec)["options"] = [{"name": "first", "title": "First"}, {"name": "second", "title": "Second"}]
+    assert core.decide(rec, 1, "approved", "U", choice="first") == "ok"
+    item = rec["outbox"][0]
+
+    recorded_at = decision_at + timedelta(seconds=3)
+    monkeypatch.setattr(store, "now", lambda: recorded_at)
+    store.event(rec, "used_by_other_session", session_id=post_session)
+    post_ts = f"{int(decision_at.timestamp()) + post_offset}.500000" if post_offset is not None else None
+    assert core.acknowledge(rec, "On it.", post_ts) == []
+    item["delivered_at"] = store.iso(recorded_at + timedelta(seconds=2))
+
+    ack = core.inbox_choice_ack(rec, item, "current")
+    assert ack == ((store.iso(recorded_at), "On it.") if expected else None)
 
 
 def test_unacknowledged_delivery_is_called_out_once(monkeypatch):
@@ -117,7 +146,6 @@ def test_a_reply_not_acknowledged_is_asked_again_at_ten_minutes_then_every_thirt
 
 
 def test_an_answer_or_ack_of_only_a_dash_or_nothing_is_refused_before_anything_posts(monkeypatch, capsys):
-    import pytest
     from approvals import cli
     posted = []
     monkeypatch.setattr(cli.slackapi, "post", lambda *a, **k: posted.append(a))
