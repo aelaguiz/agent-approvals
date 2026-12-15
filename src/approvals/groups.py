@@ -8,14 +8,14 @@ import subprocess
 import tempfile
 from collections import defaultdict
 from datetime import timedelta
-from html import unescape
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlsplit
 
 from . import cards, config, core, digest, journey, slackapi, store
 
 log = logging.getLogger("approvals")
 SETTLED_DAYS = 7
 SETTLED_LIMIT = 20
+PAGE_TITLE = "Related approvals"
 
 
 def _waiting_since(rec):
@@ -24,50 +24,46 @@ def _waiting_since(rec):
     return digest.waiting_since(rec)
 
 
-def _page_card(rec, waiting):
+def _page_card(rec):
     version = rec["versions"][-1]
-    card = version["card"]
-    decision = rec.get("decision") or {}
-    if waiting:
-        state = f"Waiting on you since {cards.when(_waiting_since(rec))}"
-    elif line := cards.decision_line(rec, card):
-        state = unescape(line)
-    else:
-        # A set answers each row on the card itself. Use the set's heading here.
-        state = f"{cards._final_head(rec, card)} · {cards.when(store.parse(decision['at']))}"
-    status = None
-    if rec.get("timeline"):
-        newest = rec["timeline"][-1]
-        status = {"text": cards.status_line(newest, slack=False), "at": cards.when(store.parse(newest["at"]))}
+    url = version["journey_url"]
+    data = version["journey_data"]
+    # These fields are already in the published individual journey of this version.
     return {
-        "id": rec["id"], "link": rec["link"], "title": card["title"], "agent": rec["agent"], "version": version["n"],
-        "waiting": waiting, "state": state, "status": status,
-        "image_base": urljoin(version["journey_url"], "."), **version["journey_data"],
+        "id": rec["id"], "title": version["card"]["title"], "journey_url": url,
+        "image_base": urljoin(url, "."), "entries": data["entries"], "images": data["images"],
     }
 
 
 def build_pages(records, now):
-    """Return each page's visible content, keyed by its channel, test flag and matching name."""
+    """Collect eligible journeys and their Slack group label by channel, test flag and name."""
     cutoff = now - timedelta(days=SETTLED_DAYS)
     targets = config.targets()
+    origins = config.settings().get("group_journey_origins")
     buckets = defaultdict(list)
     for rec in records:
         if not rec.get("thread_ts") or rec["status"] == "withdrawn":
             continue
+        target = targets.get(rec.get("target"))
+        if not target:
+            continue
         name = cards.part_of(rec, rec["versions"][-1]["card"])
         if key := cards.name_key(name):
-            channel = targets[rec.get("target")]["channel"]
-            buckets[channel, bool(rec.get("test")), key].append((rec, " ".join(name.split())))
+            buckets[target["channel"], bool(rec.get("test")), key].append((rec, " ".join(name.split())))
 
     pages = {}
     for key, records_with_names in buckets.items():
-        waiting, settled, without_journey = [], [], []
+        waiting, settled = [], []
         for rec, name in records_with_names:
             version = rec["versions"][-1]
             open_ = digest.waiting(rec)
-            if not version.get("journey_url"):
-                if open_:
-                    without_journey.append(rec)
+            try:
+                url = urlsplit(version.get("journey_url") or "")
+            except ValueError:
+                continue
+            if url.scheme != "https" or not url.hostname or url.username is not None:
+                continue
+            if origins and f"{url.scheme}://{url.netloc}" not in origins:
                 continue
             if not version.get("journey_data"):
                 continue   # there are no picture references on older published versions
@@ -78,16 +74,10 @@ def build_pages(records, now):
                     settled.append((decided, rec["id"], rec, name))
 
         shown = sorted(waiting, reverse=True) + sorted(settled, reverse=True)[:SETTLED_LIMIT]
-        if len(shown) < 2:
+        if not shown:
             continue
         name = max(shown, key=lambda item: (item[2]["created"], item[1]))[3]
-        other_waiting = sorted(without_journey, key=lambda r: (r["created"], r["id"]), reverse=True)
-        pages[key] = {
-            "name": name,
-            "cards": [_page_card(rec, i < len(waiting)) for i, (_, _, rec, _) in enumerate(shown)],
-            "without_journey": [{"title": r["versions"][-1]["card"]["title"], "link": r["link"]} for r in other_waiting],
-            "omitted": max(0, len(settled) - SETTLED_LIMIT),
-        }
+        pages[key] = (name, [_page_card(rec) for _, _, rec, _ in shown])
     return pages
 
 
@@ -100,7 +90,7 @@ def _save_state(path, state):
 
 def refresh(records):
     """Publish only changed pages and return the IDs whose buttons need to be redrawn."""
-    pages = build_pages(records, store.now())
+    pages = {json.dumps(key, ensure_ascii=False): page for key, page in build_pages(records, store.now()).items()}
     path = config.HOME / "groups.json"
     try:
         state = json.loads(path.read_text())
@@ -108,10 +98,13 @@ def refresh(records):
         state = {}
     current = {r["id"]: r["group"] for r in records if r.get("group")}
     wanted = {}
-    for key, page in pages.items():
-        name, shown = page["name"], page["cards"]
-        state_key = json.dumps(key, ensure_ascii=False)
+    for state_key in dict.fromkeys([*pages, *state]):
+        name, shown = pages.get(state_key, ("", []))
         previous = state.get(state_key)
+        if previous is None and len(shown) < 2:
+            continue
+        # Past readers can still open the address after the Slack buttons disappear.
+        page = {"name": PAGE_TITLE, "cards": shown}
         fingerprint = hashlib.sha256(json.dumps(page, sort_keys=True).encode()).hexdigest()
         try:
             if previous is None:
@@ -120,22 +113,19 @@ def refresh(records):
             if previous.get("fingerprint") != fingerprint:
                 with tempfile.TemporaryDirectory(prefix="approvals-group-") as folder:
                     journey.write_html(folder, page)
-                    url = slackapi.share_page(folder, name, f"{len(shown)} cards · Part of {name}", slug=previous["slug"])
+                    url = slackapi.share_page(folder, PAGE_TITLE, "Journeys from related approval cards.", slug=previous["slug"])
                 if not url:
                     raise RuntimeError("page_share_command is unset")
                 state[state_key] = {**previous, "url": url, "fingerprint": fingerprint}
                 _save_state(path, state)
         except (OSError, RuntimeError, subprocess.SubprocessError) as e:
             state[state_key] = previous
-            log.warning("group page for %s failed, will retry: %s", name, e)
-            # Keep existing links to the last published page for cards still in that group.
-            for card in shown:
-                rid = card["id"]
-                if rid in current and current[rid]["url"] == previous.get("url"):
-                    wanted[rid] = current[rid]
+            log.warning("group page for %s failed, will retry: %s", name or previous["slug"], e)
+            # The previous page may include a journey that no longer belongs here.
             continue
-        group = {"url": state[state_key]["url"], "count": len(shown), "name": name}
-        wanted.update((card["id"], group) for card in shown)
+        if len(shown) >= 2:
+            group = {"url": state[state_key]["url"], "count": len(shown), "name": name}
+            wanted.update((card["id"], group) for card in shown)
 
     changed = []
     for rid in sorted(current.keys() | wanted.keys()):

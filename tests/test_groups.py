@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from approvals import cards, cli, config, core, groups, hub, journey, listener, reader, slackapi, store
+from approvals import cards, cli, config, core, groups, hub, listener, reader, slackapi, store
 from test_cards_store import make_rec
 from test_journey import page_data
 from test_kinds import slack
@@ -40,6 +40,10 @@ def card(n, name="Library search", *, days=0, settled=None, journey=True, **kw):
 
 
 def ids(page):
+    return [c["id"] for c in page[1]]
+
+
+def published_ids(page):
     return [c["id"] for c in page["cards"]]
 
 
@@ -66,11 +70,10 @@ def test_group_shows_only_eligible_cards_and_keeps_channels_and_tests_apart():
     ]
     pages = groups.build_pages(recs, NOW)
     key = (config.target()["channel"], False, "library search")
-    assert list(pages) == [key]
     page = pages[key]
     assert ids(page) == [condition["id"], pending["id"], answered["id"]]
-    assert [c["waiting"] for c in page["cards"]] == [True, True, False]
-    assert page["without_journey"] == [{"link": without_journey["link"], "title": without_journey["title"]}]
+    assert ids(pages[key[:1] + (True, key[2])]) == ["AP-0012"]
+    assert ids(pages["alternate-channel", False, key[2]]) == ["AP-0013"]
 
     pages = groups.build_pages(recs + [card(14, test=True), card(15, target="alternate"), card(16, target="same-channel")], NOW)
     assert ids(pages[key])[0] == "AP-0016"
@@ -83,34 +86,45 @@ def test_seven_days_and_twenty_answered_cards_newest_first():
     on_boundary = card(23, settled=cutoff)
     too_old = card(24, settled=cutoff - timedelta(seconds=1))
     page, = groups.build_pages([too_old, on_boundary, card(25)], NOW).values()
-    assert ids(page) == ["AP-0025", "AP-0023"] and page["omitted"] == 0
+    assert ids(page) == ["AP-0025", "AP-0023"]
 
     settled = [card(n, settled=NOW - timedelta(hours=n)) for n in range(1, 23)]
     page, = groups.build_pages([too_old, on_boundary, *reversed(settled), card(25)], NOW).values()
     assert ids(page) == ["AP-0025", *(r["id"] for r in settled[:20])]
-    assert page["omitted"] == 3
 
 
-def test_group_page_reuses_decisions_statuses_and_each_versions_images(tmp_path):
+def test_group_page_contains_only_the_published_journeys(published):
     pending = card(1)
     answered = card(2, settled=NOW - timedelta(hours=1))
     answered["versions"].append(dict(answered["versions"][0], n=2, journey_url="https://example.com/latest/"))
-    core.add_status(answered, "First line")
-    core.add_status(answered, "Confirm <label> & spacing", kind="next")
-    page, = groups.build_pages([pending, answered], NOW).values()
-    folder = tmp_path / "page"
-    folder.mkdir()
-    journey.write_html(folder, page)
-    assert list(folder.iterdir()) == [folder / "index.html"]
-    assert page_data(folder) == page
+    answered["decision"]["why"] = "Private decision"
+    answered["versions"][-1]["journey_data"]["link"] = "https://example.com/private-journey-field"
+    core.add_status(answered, "Private Slack reply", kind="next")
+    unpublished = card(3, journey=False)
+    for rec in (pending, answered, unpublished):
+        store.save(rec)
+
+    assert groups.refresh(store.all_records()) == ["AP-0001", "AP-0002"]
+    page, _ = published[0]
+    assert page["name"] == "Related approvals"
+    assert published_ids(page) == ["AP-0001", "AP-0002"]
     first, second = page["cards"]
     assert first["image_base"] == "https://example.com/journeys/AP-0001/"
     assert second["image_base"] == "https://example.com/latest/"
     assert first["entries"] == second["entries"] == STEPS
     assert first["images"] == second["images"] == ["today.jpg", "after.jpg"]
-    assert second["version"] == 2 and second["link"] == answered["link"]
-    assert second["state"] == cards.decision_line(answered, answered["versions"][-1]["card"])
-    assert second["status"] == {"text": "⏳ Confirm <label> & spacing", "at": cards.when(NOW)}
+    assert second["journey_url"] == "https://example.com/latest/"
+    assert set(second) == {"id", "title", "journey_url", "image_base", "entries", "images"}
+    assert set(page) == {"name", "cards"}
+    assert "group" not in store.load(unpublished["id"])
+
+
+def test_group_only_embeds_journeys_from_configured_public_origins():
+    config.CONFIG.write_text(json.dumps(dict(config.settings(), group_journey_origins=["https://example.com"])))
+    internal = card(3)
+    internal["versions"][0]["journey_url"] = "https://internal.example.com/private/index.html"
+    page, = groups.build_pages([card(1), card(2), internal], NOW).values()
+    assert ids(page) == ["AP-0002", "AP-0001"]
 
 
 @pytest.mark.parametrize(("name", "short"), [
@@ -143,9 +157,10 @@ def published(monkeypatch):
 
     def share(folder, title, description, slug):
         page = page_data(folder)
-        assert title == page["name"] and str(len(page["cards"])) in description
+        assert title == page["name"] == "Related approvals"
+        assert description == "Journeys from related approval cards."
         calls.append((page, slug))
-        return f"https://example.com/group/{len(calls)}/"
+        return f"https://example.com/group/{slug}/"
 
     monkeypatch.setattr(slackapi, "share_page", share)
     return calls
@@ -176,18 +191,21 @@ def test_hub_sweep_changes_buttons_when_pages_change_and_regroups_after_a_move(m
 
     store.update(one["id"], lambda r: core.add_status(r, "The search box is ready"))
     service.sweep()
-    assert len(published) == 3 and published[2][1] == published[0][1]
-    assert store.load(one["id"])["group"]["url"] != first["url"]
+    assert len(published) == 2
+    assert store.load(one["id"])["group"]["url"] == first["url"]
     service.sweep()
-    assert len(published) == 3
+    assert len(published) == 2
 
     cli.main(["status", one["id"], "--part-of", "Reading history"])
     service.sweep()
-    assert len(published) == 4 and published[3][1] == published[1][1]
+    assert len(published) == 4
+    pages = {slug: page for page, slug in published[2:]}
+    assert published_ids(pages[published[0][1]]) == [two["id"]]
+    assert set(published_ids(pages[published[1][1]])) == {one["id"], three["id"], four["id"]}
     assert "group" not in store.load(two["id"])
     for rec in (one, three, four):
         assert store.load(rec["id"])["group"] == {
-            "name": "Reading history", "url": "https://example.com/group/4/", "count": 3,
+            "name": "Reading history", "url": other["url"], "count": 3,
         }
     latest = {p["update"]: p["blocks"] for p in slack}
     assert any(b.get("block_id") == "links" for b in latest[one["thread_ts"]])
@@ -201,7 +219,7 @@ def test_failed_publish_waits_for_next_sweep_and_keeps_the_slug(monkeypatch, cap
     failed = []
 
     def fail_first(folder, title, description, slug):
-        if title == "Library search" and not failed:
+        if "AP-0001" in published_ids(page_data(folder)) and not failed:
             failed.append(slug)
             raise RuntimeError("publisher unavailable")
         return share(folder, title, description, slug)
@@ -213,20 +231,19 @@ def test_failed_publish_waits_for_next_sweep_and_keeps_the_slug(monkeypatch, cap
     assert published[-1][1] == failed[0]
 
 
-def test_status_change_republishes_at_the_same_address_without_changing_buttons(monkeypatch, published):
+def test_published_revision_refreshes_the_same_address_without_changing_buttons(published):
     for rec in (card(1), card(2)):
         store.save(rec)
-    share = slackapi.share_page
-
-    def fixed_address(folder, title, description, slug):
-        share(folder, title, description, slug)
-        return f"https://example.com/group/{slug}/"
-
-    monkeypatch.setattr(slackapi, "share_page", fixed_address)
     assert groups.refresh(store.all_records()) == ["AP-0001", "AP-0002"]
-    store.update("AP-0001", lambda r: core.add_status(r, "Search is ready"))
+
+    def revise(rec):
+        rec["versions"].append(dict(rec["versions"][-1], n=2, journey_url="https://example.com/revised/index.html"))
+
+    store.update("AP-0001", revise)
     assert groups.refresh(store.all_records()) == []
     assert len(published) == 2 and published[0][1] == published[1][1]
+    page = published[1][0]
+    assert any(c["journey_url"] == "https://example.com/revised/index.html" for c in page["cards"])
 
 
 def test_age_and_withdrawal_clear_buttons_and_keep_the_group_address(monkeypatch, published):
@@ -243,16 +260,43 @@ def test_age_and_withdrawal_clear_buttons_and_keep_the_group_address(monkeypatch
     store.update(three["id"], lambda r: r.update(status="withdrawn"))
     assert groups.refresh(store.all_records()) == ["AP-0001", "AP-0003"]
     assert all("group" not in r for r in store.all_records())
+    page, updated_slug = published[-1]
+    assert published_ids(page) == [one["id"]] and updated_slug == slug
 
+    store.update(one["id"], lambda r: r.update(status="withdrawn"))
+    assert groups.refresh(store.all_records()) == []
+    assert published[-1] == ({"name": "Related approvals", "cards": []}, slug)
+    calls = len(published)
+    assert groups.refresh(store.all_records()) == [] and len(published) == calls
+
+    store.save(one)
     store.save(card(4))
     assert groups.refresh(store.all_records()) == ["AP-0001", "AP-0004"]
     assert published[-1][1] == slug
 
 
+def test_failed_membership_change_clears_stale_buttons_and_retries_same_url(monkeypatch, published):
+    for rec in (card(1), card(2), card(3)):
+        store.save(rec)
+    assert groups.refresh(store.all_records()) == ["AP-0001", "AP-0002", "AP-0003"]
+    url = store.load("AP-0001")["group"]["url"]
+    store.update("AP-0003", lambda r: r.update(status="withdrawn"))
+    with monkeypatch.context() as patch:
+        def unavailable(*args, **kwargs):
+            raise RuntimeError("publisher unavailable")
+
+        patch.setattr(slackapi, "share_page", unavailable)
+        assert groups.refresh(store.all_records()) == ["AP-0001", "AP-0002", "AP-0003"]
+    assert all("group" not in r for r in store.all_records())
+    assert groups.refresh(store.all_records()) == ["AP-0001", "AP-0002"]
+    assert store.load("AP-0001")["group"]["url"] == url
+    assert set(published_ids(published[-1][0])) == {"AP-0001", "AP-0002"}
+
+
 def test_only_the_hub_runs_the_group_pass(monkeypatch):
     service = listener.Listener()
     monkeypatch.setattr(config, "is_hub", lambda: False)
-    monkeypatch.setattr(store, "all_records", lambda: [])
+    monkeypatch.setattr(store, "all_records", lambda *, shared: [])
     monkeypatch.setattr(groups, "refresh", lambda records: pytest.fail("a delivery machine ran the group pass"))
     service.sweep()
 
@@ -332,7 +376,7 @@ def test_submit_names_excludes_the_new_card_and_prints_the_move_command(monkeypa
            "approves": "The search hint", "does_not_approve": "A new search engine"}
     path = tmp_path / "card.json"
     path.write_text(json.dumps(req))
-    cli.main(["submit", str(path)])
+    cli.main(["submit", "--agent", "Library tester", str(path)])
     result = capsys.readouterr()
     assert result.out.splitlines()[0] == "AP-0002"
     assert "Library search · 1 card · Tester · Library change 1" in result.err
@@ -340,5 +384,5 @@ def test_submit_names_excludes_the_new_card_and_prints_the_move_command(monkeypa
     assert "Search help · " not in result.err
 
     path.write_text(json.dumps(dict(req, about="X-13", part_of="library   search")))
-    cli.main(["submit", str(path)])
+    cli.main(["submit", "--agent", "Library tester", str(path)])
     assert capsys.readouterr().err == ""

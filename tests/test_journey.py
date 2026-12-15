@@ -244,7 +244,7 @@ print(f'URL: https://example.com/journey/{n}')
         return upload(items, ts, comment)
 
     monkeypatch.setattr(slackapi, "upload_pictures_to_thread", upload_after_publishing)
-    cli.main(["submit", str(path)])
+    cli.main(["submit", "--test", "--agent", "Journey tester", str(path)])
     path.write_text(json.dumps(dict(card, changes="Clearer screen labels.", answers="correction: The Library screen was labeled Home.")))
     cli.main(["revise", "AP-0001", str(path)])
     rec = store.load("AP-0001")
