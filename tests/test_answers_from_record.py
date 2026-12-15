@@ -1246,24 +1246,18 @@ def test_review_stops_before_submission(repair, record, monkeypatch, case):
     assert not record.rows and store.load(RID)["status"] == "pending"
 
 
-@pytest.mark.parametrize("result", ["missing", "failed", "timeout", "bad JSON", {"state": "closed"}, {"draft": True},
-                                    {"html_url": "https://github.com/example/other/pull/12"}, {"draft": None},
-                                    {"head": {"sha": "b" * 40}}, {"head": None}])
-def test_live_head_required_before_record_submission(repair, record, monkeypatch, result):
+def test_record_checks_the_live_head(repair, record, monkeypatch, capsys):
     review, argv = repair
-    def github(args, **kw):
-        if result == "missing":
-            raise FileNotFoundError("gh")
-        if result == "timeout":
-            raise subprocess.TimeoutExpired(args, 15)
-        if result == "failed":
-            raise subprocess.CalledProcessError(1, args)
-        data = dict(html_url=review["pr"], head=dict(sha=review["head"]), state="open", draft=False)
-        output = "invalid" if result == "bad JSON" else json.dumps(data | result)
-        return subprocess.CompletedProcess(args, 0, stdout=output)
-    monkeypatch.setattr(cli.subprocess, "run", github)
+
+    def refuse(answer):
+        assert answer["detail"]["repair_review"] == review
+        raise store.Refused("The pull request changed after review.")
+
+    monkeypatch.setattr(record, "take", refuse)
+    monkeypatch.setattr(cli.subprocess, "run", lambda *a, **kw: pytest.fail("unexpected local GitHub request"))
     with pytest.raises(SystemExit):
         cli.main([*argv, "--approve"])
+    assert "The pull request changed after review." in capsys.readouterr().err
     assert not record.rows and store.load(RID)["status"] == "pending"
 
 
@@ -1271,7 +1265,5 @@ def test_live_head_required_before_record_submission(repair, record, monkeypatch
                                 "https://github.com/example/project/pull/12?ref=x",
                                 "https://github.com/example/%2e%2e/pull/12",
                                 "https://github.com@other.test/example/project/pull/12"])
-def test_only_canonical_github_urls_are_used_for_head_check(pr, monkeypatch):
-    monkeypatch.setattr(cli.subprocess, "run", lambda *a, **kw: pytest.fail("unexpected GitHub request"))
-    with pytest.raises(SystemExit):
-        cli._verify_repair_head({"pr": pr, "head": "a" * 40})
+def test_repair_head_addresses_must_be_canonical_github_urls(pr):
+    assert not core.REPAIR_PR.fullmatch(pr)

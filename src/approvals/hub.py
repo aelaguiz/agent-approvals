@@ -143,7 +143,10 @@ class Client:
                 if e.code in (404, 409, *answers):
                     return e.code, json.loads(text or "{}")
                 if e.code == 422:
-                    raise store.Refused(json.loads(text)["refused"])
+                    refusal = json.loads(text)
+                    if existing := refusal.get("existing_submission"):
+                        raise store.ExistingSubmission(existing)
+                    raise store.Refused(refusal["refused"])
                 if attempt < len(RETRY_DELAYS) and _retryable_hub_http(method, e.code, text):
                     time.sleep(RETRY_DELAYS[attempt])
                     continue
@@ -535,6 +538,9 @@ class Handler(BaseHTTPRequestHandler):
                     store.local_delete(rid)
                     return self._send(200, {})
             return self._send(404, {"error": f"no {method} {url.path}"})
+        except store.ExistingSubmission as existing:
+            # Older submitters must also avoid posting a second Slack message.
+            return self._send(422, {"refused": str(existing), "existing_submission": existing.record})
         except store.Refused as refused:
             # The record's own words, whole: a card it refuses is refused to the agent on its own machine as it is here.
             return self._send(422, {"refused": str(refused)})

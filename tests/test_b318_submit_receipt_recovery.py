@@ -182,11 +182,8 @@ def test_crash_without_local_receipt_blocks_duplicate_and_recovers_with_explicit
         rid = store.all_records()[0]["id"]
         assert not cli._pending_receipt_path(rid).exists()
 
-        # Duplicate submit is refused.
-        with pytest.raises(SystemExit) as dup_exc:
-            cli.main(["submit", "--test", "--unlinked-reason", "Isolated test", str(card_path)])
-        assert dup_exc.value.code == 1
-        assert rid in capsys.readouterr().err
+        cli.main(["submit", "--test", "--unlinked-reason", "Isolated test", str(card_path)])
+        assert rid in capsys.readouterr().out
         assert len(slack_posts) == 1
 
         # Recover without --ts or local file refuses cleanly instead of posting a duplicate.
@@ -364,11 +361,9 @@ def test_set_partial_receipt_failure_reports_posted_cards_and_recovers_without_d
         assert recs[0]["set_id"] in err_out
         assert "approvals recover" in err_out
 
-        # Blind retry of the set refuses Card 1 and NEVER double-posts Card 1 or Card 2.
-        with pytest.raises(SystemExit) as retry_exc:
-            cli.main(["submit", "--test", "--unlinked-reason", "Isolated set test", str(c1), str(c2)])
-        assert retry_exc.value.code == 1
-        assert recs[0]["id"] in capsys.readouterr().err
+        cli.main(["submit", "--test", "--unlinked-reason", "Isolated set test", str(c1), str(c2)])
+        out = capsys.readouterr().out
+        assert recs[0]["id"] in out and recs[1]["id"] in out
         assert len(slack_posts) == 2
 
         # Recover Card 2 by original ID attaches its receipt with zero additional Slack posts.
@@ -379,7 +374,7 @@ def test_set_partial_receipt_failure_reports_posted_cards_and_recovers_without_d
         assert rec2["set_id"] == recs[0]["set_id"]
 
 
-def test_revise_refuses_unlinked_submit_and_post_uncertain_without_mutating_record(tmp_path, monkeypatch):
+def test_revise_saves_versions_without_posting_a_second_root(tmp_path, monkeypatch):
     with _isolated_hub(tmp_path, monkeypatch):
         slack_posts = []
         monkeypatch.setattr(
@@ -388,8 +383,7 @@ def test_revise_refuses_unlinked_submit_and_post_uncertain_without_mutating_reco
         )
         monkeypatch.setattr(slackapi, "permalink", lambda ts, **kw: f"https://slack.test/p/{ts}")
 
-        # Case A: submit succeeds in Slack, all 3 receipt updates fail (no post_uncertain), and we simulate
-        # another machine (no local pending receipt). cmd_revise MUST refuse WITHOUT writing v2 or posting again.
+        # The post succeeded, but the machine revising it has no Slack receipt.
         orig_update = store.update
         fail_receipt = [True]
         monkeypatch.setattr(
@@ -409,22 +403,23 @@ def test_revise_refuses_unlinked_submit_and_post_uncertain_without_mutating_reco
             "type": "budget", "title": "Unlinked revise v2", "why": "Test", "approves": "Ship v2",
             "amount": "$10", "facts": [["What", "Test"]], "answers": "Retry",
         }))
-        with pytest.raises(store.Refused, match="no saved Slack receipt"):
-            cli.cmd_revise(SimpleNamespace(id=rid, card=str(v2_path), answer=None))
+        cli.cmd_revise(SimpleNamespace(id=rid, card=str(v2_path), answer=None))
         assert len(slack_posts) == 1
-        unchanged = store.load(rid)
-        assert len(unchanged["versions"]) == 1
-        assert unchanged["events"] == []
-        assert unchanged["thread_ts"] is None
+        revised = store.load(rid)
+        assert len(revised["versions"]) == 2
+        assert revised["events"][-1]["kind"] == "revised"
+        assert revised["thread_ts"] is None
 
-        # Case B: post_uncertain set -> cmd_revise ALSO refuses BEFORE writing v2 or revised event.
+        # A transport timeout likewise leaves room to revise the same record.
         orig_update(rid, lambda r: r.update(post_uncertain={"at": store.iso(), "error": "timed out"}))
-        with pytest.raises(store.Refused, match="no saved Slack receipt"):
-            cli.cmd_revise(SimpleNamespace(id=rid, card=str(v2_path), answer=None))
+        draft = json.loads(v2_path.read_text())
+        v2_path.write_text(json.dumps(draft | {"title": "Unlinked revise v3"}))
+        cli.cmd_revise(SimpleNamespace(id=rid, card=str(v2_path), answer=None))
         assert len(slack_posts) == 1
-        unchanged2 = store.load(rid)
-        assert len(unchanged2["versions"]) == 1
-        assert unchanged2["events"] == []
+        revised = store.load(rid)
+        assert len(revised["versions"]) == 3
+        assert revised["events"][-1]["version"] == 3
+        assert revised["thread_ts"] is None
 
 
 def test_failed_set_card1_blocks_standalone_and_reordered_set_while_allowing_independent_card(tmp_path, monkeypatch, capsys):
@@ -455,19 +450,15 @@ def test_failed_set_card1_blocks_standalone_and_reordered_set_while_allowing_ind
         assert len(slack_posts) == 1
         card1_id = store.all_records()[0]["id"]
 
-        # Restore Hub: submitting identical Card 1 ALONE must be refused (same submit_key, zero 2nd Slack root).
+        # The identical card reuses its saved ID and local Slack receipt.
         fail_receipt[0] = False
-        with pytest.raises(SystemExit) as solo_exc:
-            cli.main(["submit", "--test", "--unlinked-reason", "Isolated solo test", str(c1)])
-        assert solo_exc.value.code == 1
-        assert card1_id in capsys.readouterr().err
+        cli.main(["submit", "--test", "--unlinked-reason", "Isolated solo test", str(c1)])
+        assert card1_id in capsys.readouterr().out
         assert len(slack_posts) == 1
 
-        # Submitting reordered set [c2, c1]: c2 posts cleanly, then c1 is refused (zero 2nd Slack root for c1).
-        with pytest.raises(SystemExit) as reordered_exc:
-            cli.main(["submit", "--test", "--unlinked-reason", "Isolated reordered set", str(c2), str(c1)])
-        assert reordered_exc.value.code == 1
-        assert card1_id in capsys.readouterr().err
+        # The new sibling posts while the first card retains its original thread.
+        cli.main(["submit", "--test", "--unlinked-reason", "Isolated reordered set", str(c2), str(c1)])
+        assert card1_id in capsys.readouterr().out
         assert len(slack_posts) == 2
 
         # Submitting a legitimate independent request c3 succeeds cleanly.
@@ -611,13 +602,11 @@ def test_set_resubmit_after_16_minutes_blocks_member_repeat_while_preserving_val
         assert len(recs) == 2
         assert len(slack_posts) == 2
 
-        # Advance clock by 16 minutes (past 15-minute window) and resubmit the same set:
-        # Card 1 MUST be refused instead of creating a 3rd pending card!
+        # The same set can recover its original cards after the 15-minute window.
         clock[0] = base_time + timedelta(minutes=16)
-        with pytest.raises(SystemExit) as late_exc:
-            cli.main(["submit", "--test", str(c1), str(c2)])
-        assert late_exc.value.code == 1
-        assert recs[0]["id"] in capsys.readouterr().err
+        cli.main(["submit", "--test", str(c1), str(c2)])
+        out = capsys.readouterr().out
+        assert recs[0]["id"] in out and recs[1]["id"] in out
         assert len(store.all_records()) == 2
         assert len(slack_posts) == 2
 

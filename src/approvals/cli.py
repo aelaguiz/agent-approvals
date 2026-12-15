@@ -96,7 +96,9 @@ def _approval_asker(*, required=False, terminal=False):
     if terminal and isinstance(asker, dict) and all(asker.get(k) for k in ("proof", "member", "agent", "actor")):
         return asker
     if not isinstance(asker, dict) or not all(asker.get(key) for key in ("proof", "member", "agent", "tool", "session")):
-        raise store.Refused("Pod Base could not verify the chat asking for this approval. Sign in from this chat and retry.")
+        if required:
+            raise store.Refused("Pod Base could not verify the chat asking for this approval. Sign in from this chat and retry.")
+        return {}
     return asker
 
 
@@ -876,6 +878,17 @@ def _submit_one(card, a, set_pos, thread=None):
     try:
         with store.approval_asker(asker.get("proof")):
             rec = store.create(rec, media)
+    except store.ExistingSubmission as existing:
+        rec = existing.record
+        if not rec.get("thread_ts") and (receipt := _load_pending_receipt(rec["id"])) and receipt.get("ts"):
+            rec = _attach_slack_receipt(rec["id"], receipt["ts"], receipt.get("link"))
+            if rec.get("card_dirty"):
+                core.refresh_and_clear(rec["id"])
+        print(rec["id"])
+        print(rec.get("link") or "")
+        if not rec.get("thread_ts"):
+            print(f"{rec['id']} is saved. Its Slack post has yet to be confirmed.", file=sys.stderr)
+        return rec
     except store.Refused:
         raise
     except store.StoreError as e:
@@ -900,9 +913,8 @@ def _submit_one(card, a, set_pos, thread=None):
             err_msg = str(exc)[:300]
 
             def _on_definite_rejection(r):
-                if r.get("status") != "pending" or r.get("decision") or r.get("calls") or r.get("thread_ts"):
-                    if not r.get("thread_ts"):
-                        r["post_uncertain"] = {"at": store.iso(), "error": err_msg}
+                if (r.get("status") != "pending" or r.get("decision") or r.get("calls")
+                        or r.get("thread_ts") or len(r["versions"]) != 1):
                     return
                 reason = f"Slack rejected post: {err_msg}"
                 r["status"] = "withdrawn"
@@ -948,6 +960,7 @@ def _submit_one(card, a, set_pos, thread=None):
     _publish_journey(rec, 1)
     if card.get("journey") or cards.pictures(card):
         _share_pictures(rec["id"], 1)
+    if rec.get("card_dirty") or card.get("journey") or cards.pictures(card):
         core.refresh_and_clear(rec["id"])
     _video_in_thread(rec["id"], 1)
     _post_evidence(rec, card.get("evidence"))
@@ -1095,17 +1108,6 @@ def _verify_slack_root_for_card(rec, ts):
         )
 
 
-def _revise_blocked_unlinked(r):
-    if r.get("thread_ts"):
-        return None
-    if r.get("post_uncertain") or r.get("submit_key") or _load_pending_receipt(r["id"]):
-        return (
-            f"{r['id']} has no saved Slack receipt yet (its initial Slack post may have succeeded or still be in flight). "
-            f"Check Slack and run `approvals recover {r['id']}` (or `--ts <slack_ts>`) before revising so you do not post a duplicate."
-        )
-    return None
-
-
 def cmd_recover(a):
     """Attach a missing Slack receipt to an existing request by original ID without posting a second Slack card."""
     rid = a.id
@@ -1159,6 +1161,7 @@ def cmd_recover(a):
     _publish_journey(rec, 1)
     if card.get("journey") or cards.pictures(card):
         _share_pictures(rid, 1)
+    if rec.get("card_dirty") or card.get("journey") or cards.pictures(card):
         core.refresh_and_clear(rid)
     _video_in_thread(rid, 1)
     print(rec["id"])
@@ -1189,7 +1192,7 @@ def _bind_process_seat(rec, me):
 def _owns_card(rec, me):
     old = rec.get("reach") or {}
     if old.get("record_only"):
-        return me.get("session_id") == old.get("session_id")
+        return bool(me.get("session_id") and me["session_id"] == old.get("session_id"))
     _bind_process_seat(rec, me)
     if rec.get("transferred_from"):
         return bool(me.get("session_id") and pods.same(old.get("seat"), me.get("seat"))
@@ -1329,13 +1332,15 @@ def cmd_revise(a):
     card = _load_card(a.card, about=about)
     me = reach.capture()
     record_only = bool((rec.get("reach") or {}).get("record_only"))
-    asker = _approval_asker(required=record_only)
-    if asker:
+    same_session = _owns_card(rec, me) if record_only else False
+    managed = not me.get("seat") and any(os.environ.get(k) for k in ("PD_OWNER_MEMBER", "PD_OWNER_SEAT", "AGENT_ID"))
+    asker = _approval_asker(required=record_only and not same_session, terminal=managed and not record_only)
+    if asker.get("actor"):
+        me.update(agent=asker["agent"])
+    elif asker:
         me.update(agent=asker["agent"], session_id=asker["session"], runtime=asker["tool"], seat=None)
     if not record_only:
         _check_owner(rec, me)
-    if msg := _revise_blocked_unlinked(rec):
-        raise store.Refused(msg)
     new_round = _check_revision(rec)
     answers = card.get("answers")
     if (not new_round or "answers" in card) and not cards._text(answers, 400):
@@ -1360,8 +1365,6 @@ def cmd_revise(a):
     reply = bool(a.answer) or _answers_a_reply(rec)
 
     def add(r):
-        if msg := _revise_blocked_unlinked(r):
-            raise store.Refused(msg)
         if _check_revision(r, prev["n"]) != new_round:
             raise store.Refused(f"{a.id} changed state while this version was being prepared. Run the revision again.")
         if not record_only:
@@ -1398,6 +1401,7 @@ def cmd_revise(a):
         hours = card.get("deadline_hours") or cards.TYPES[card["type"]]["hours"]
         r["deadline"] = store.iso(core.target_deadline(store.now(), hours, r.get("target")))
         r["title"] = card["title"]
+        r["card_dirty"] = True
         store.event(r, "revised", version=n)
         send = cards.also_on(r, n - 1)
         if not new_round and send and send.get("handed") and not (send.get("returned_at") or send.get("handed_back_at")):
@@ -1425,8 +1429,11 @@ def cmd_revise(a):
     # A version posted on its own goes at the bottom of the thread, where he reads; an earlier copy there shrinks to a line.
     rec = store.load(a.id)
     if not rec.get("thread_ts"):
-        if msg := _revise_blocked_unlinked(rec):
-            raise store.Refused(msg)
+        if rec.get("post_uncertain") or rec.get("submit_key") or _load_pending_receipt(a.id):
+            print(f"{a.id} v{n} is saved. Its Slack card will show the revision when the original post is confirmed.")
+            if a.answer:
+                print("The Slack reply needs the original thread.", file=sys.stderr)
+            return
         # Card was orphaned before its initial Slack post: post v{n} as the root message and heal thread_ts + events.
         ts_root = slackapi.post(cards.card_blocks(rec, n, "open"), cards.card_text(rec, n), **config.channel_args(rec))
         link = slackapi.permalink(ts_root, **config.channel_args(rec))
@@ -1581,12 +1588,7 @@ def _post_transfer(rec, line):
 
 def _transferable(rec):
     # The deputy returned a bounced card to its requester for revision.
-    return rec["status"] in store.IN_PROGRESS or rec["status"] == "bounced" or (
-        rec["status"] == "expired"
-        and any(item["kind"] == "expired" and not item.get("to")
-                and not (item.get("delivered_at") or item.get("seen_by_agent") or item.get("acked_at"))
-                for item in rec.get("outbox", []))
-    )
+    return rec["status"] in store.IN_PROGRESS or rec["status"] in ("bounced", "expired")
 
 
 def cmd_transfer(a):
@@ -1597,7 +1599,7 @@ def cmd_transfer(a):
 
     def transfer(r):
         if not _transferable(r):
-            raise store.Refused(f"{a.id} is {r['status']}. A transfer needs an open card or an unread expiry notice.")
+            raise store.Refused(f"{a.id} is {r['status']}. A transfer needs an open or expired card.")
         expected = getattr(a, "if_current", None)
         if expected is not None and tuple(expected) != (r["versions"][-1]["n"], r.get("owner_revision", 0)):
             raise store.Refused(f"{a.id} changed version or requester. Read the current card before transferring it.")
@@ -1901,26 +1903,6 @@ def cmd_deputy(a):
 WHY_MAX = 300
 
 
-def _verify_repair_head(review):
-    """Check the live pull request as well as the record, whose mirror may still show an earlier commit."""
-    match = core.REPAIR_PR.fullmatch(review["pr"])
-    if not match:
-        _die("The repair review needs a canonical GitHub pull request URL.")
-    owner, repo, number = match.groups()
-    try:
-        result = subprocess.run(
-            ["gh", "api", "--hostname", "github.com", f"repos/{owner}/{repo}/pulls/{number}"],
-            capture_output=True, timeout=15, check=True,
-        )
-        pr = json.loads(result.stdout)
-    except (OSError, subprocess.SubprocessError, ValueError):
-        _die("Could not verify the live pull request on GitHub. The repair was not approved.")
-    if (not isinstance(pr, dict) or pr.get("html_url") != review["pr"]
-            or pr.get("state") != "open" or pr.get("draft") is not False
-            or not isinstance(pr.get("head"), dict) or pr["head"].get("sha") != review["head"]):
-        _die("The live pull request must be open, ready for review and still at the exact reviewed commit.")
-
-
 def cmd_call(a):
     """The deputy's call on a card's newest version: approve it for the approver, or leave it for him. Recorded and
     shown on the card either way; an approve is his yes only when auto-approval is on."""
@@ -1930,8 +1912,6 @@ def cmd_call(a):
         _die("Use --repair-review only with --approve and --why.")
     d = store.deputy()
     me = reach.capture()
-    if repair is not None and (not d or not me["session_id"] or me["session_id"] != d["reach"].get("session_id")):
-        _die("Only the registered deputy session can submit a repair review.")
     if not d or not me["session_id"] or not _holds(d, me, store.set_deputy):
         _die("Only the deputy's own session can make a call" + (f", and that is {d['reach']['agent']}'s session. If this "
              f"session has taken over its work, run `approvals deputy --agent \"{d['reach']['agent']}\"` here first." if d else
@@ -1962,8 +1942,6 @@ def cmd_call(a):
                 _die(f"Cannot read the repair review: {error}")
             if error := core.repair_review_error(rec, d, review):
                 _die(error)
-            who = core.who(rec)
-            _verify_repair_head(review)
             detail["repair_review"] = review
         try:
             store.give({"card": a.id, "version": len(rec["versions"]), "what": f"call:{what}",

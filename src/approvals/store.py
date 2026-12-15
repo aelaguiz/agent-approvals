@@ -111,6 +111,14 @@ class Refused(StoreError):
     """The record refused a write or an answer by its rules, in its own words: the words the giver is shown."""
 
 
+class ExistingSubmission(Refused):
+    """The existing record for this submit attempt. Only its first caller can post it."""
+
+    def __init__(self, record):
+        self.record = record
+        super().__init__(f"This submission already has {record['id']} ({record['status']}).")
+
+
 def now():
     return datetime.now(timezone.utc)
 
@@ -554,8 +562,7 @@ def _check_new_ask(new, target, records):
 
 
 def _check_submit_key(rec, records):
-    """Refuse duplicate submits sharing a submit_key so an in-flight, crashed, or failed-receipt submit
-    can never post a second Slack card. Withdrawn drafts (e.g. after definite Slack rejection) are skipped."""
+    """Find an existing card before the caller can start a second Slack post."""
     key = rec.get("submit_key")
     if not key:
         return
@@ -565,37 +572,21 @@ def _check_submit_key(rec, records):
             continue
         if existing.get("status") == "withdrawn":
             continue
-        if existing.get("post_uncertain") and not existing.get("thread_ts"):
-            raise Refused(
-                f"A prior submit for {existing['id']} had an uncertain Slack post; "
-                f"check Slack and `approvals show {existing['id']}` before retrying so you do not post a duplicate. "
-                f"If it is already in Slack, run `approvals recover {existing['id']}` (or pass --ts <slack_ts>)."
-            )
         if (not existing.get("thread_ts")
-                and (existing.get("status") != "pending" or existing.get("decision") or existing.get("calls"))):
-            raise Refused(
-                f"A prior submit for {existing['id']} already has a decision or non-pending status ({existing.get('status')}) "
-                f"without a Slack link; check `approvals show {existing['id']}` instead of posting a duplicate."
-            )
-        if not existing.get("thread_ts") and existing.get("status") == "pending":
-            raise Refused(
-                f"A prior submit already created {existing['id']} without a saved Slack receipt "
-                f"(it may still be posting, or Slack may have accepted it before the receipt write failed). "
-                f"Check Slack and `approvals show {existing['id']}` instead of posting a duplicate; "
-                f"run `approvals recover {existing['id']}` to attach its receipt or `approvals withdraw {existing['id']}` if nothing was posted."
-            )
-        if (existing.get("status") not in ("done", "declined", "withdrawn")
+                or existing.get("status") not in ("done", "declined", "withdrawn")
                 and (
                     (rec.get("set_id") and rec["set_id"] == existing.get("set_id"))
                     or (existing.get("created") and parse(existing["created"]) >= cutoff)
                 )):
-            if target := _decision_target(rec):
-                _check_new_ask(rec, target, [existing])
-            raise Refused(
-                f"This exact card was already created as {existing['id']} "
-                f"(a prior submit already succeeded). "
-                f"Check `approvals show {existing['id']}` or `approvals list --open` instead of posting a duplicate."
-            )
+            original = (existing.get("versions") or [{}])[0].get("card") or {}
+            proposed = (rec.get("versions") or [{}])[0].get("card") or {}
+            if (existing.get("target") != rec.get("target")
+                    or original.get("about") and proposed.get("about") and original["about"] != proposed["about"]
+                    or {k: v for k, v in original.items() if k != "about"}
+                    != {k: v for k, v in proposed.items() if k != "about"}):
+                raise Refused(f"This submission already has {existing['id']} with different card details. "
+                              f"Use `approvals revise {existing['id']} <card.json>` to change it.")
+            raise ExistingSubmission(existing)
 
 
 def local_create(rec_without_id, media=None):

@@ -161,16 +161,15 @@ def test_free_form_about_and_explicit_sets_do_not_collide_but_a_single_card_does
     assert "already has AP-0003" in refuse(["submit", c], capsys)
 
 
-def test_identical_free_form_retry_is_refused_without_extra_record_or_slack_root(slack, tmp_path, capsys):
+def test_identical_free_form_retry_reuses_the_card(slack, tmp_path, capsys):
     _, posts, _, _ = slack
     submit(tmp_path, title="Explore F-72 pricing options", about="F-72 and other ideas")
     assert len(posts) == 1
     assert len(store.local_all()) == 1
-    err = refuse(
-        ["submit", payload(tmp_path / "retry.json", title="Explore F-72 pricing options", about="F-72 and other ideas")],
-        capsys,
-    )
-    assert "already created as AP-0001" in err
+    capsys.readouterr()
+    cli.main(["submit", payload(tmp_path / "retry.json", title="Explore F-72 pricing options",
+                               about="F-72 and other ideas")])
+    assert "AP-0001" in capsys.readouterr().out
     assert len(posts) == 1
     assert len(store.local_all()) == 1
 
