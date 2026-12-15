@@ -126,6 +126,7 @@ class Result:
     reach: dict = field(default_factory=dict)   # fields to update on the record's reach
     moves: list = field(default_factory=list)   # [old_id, new_id] pairs seen
     elsewhere: bool = False          # inbox because the session isn't on this machine; another machine may have it
+    before_typing: bool = False       # retry was returned before attempting to write the answer
 
 
 def _claude_sid_in_pane(h, pane):
@@ -412,14 +413,14 @@ def deliver(reach, text, ref, request_id=None, run=subprocess.run, sleep=time.sl
         try:
             tab = pods.now(seat)
         except pods.Unreadable as e:
-            return Result("retry", f"couldn't read who runs in its tab: {e}")
+            return Result("retry", f"couldn't read who runs in its tab: {e}", before_typing=True)
         if not tab:
             return Result("waiting", "nothing is running in its tab", reach={"seat": seat})
         found, pane = tab
         hs = seat.get("herdr_session") or reach.get("herdr_session") or config.settings()["default_herdr_session"]
         found = found or session_in_pane(Herdr(hs, run=run), pane, runtime)
         if not found:
-            return Result("retry", "couldn't read which session runs in its tab")
+            return Result("retry", "couldn't read which session runs in its tab", before_typing=True)
         if not store.same_family(sid, found):
             return Result("waiting", "its tab holds a session of another fork family", reach={"seat": seat})
         updates["seat"] = seat
@@ -436,12 +437,13 @@ def deliver(reach, text, ref, request_id=None, run=subprocess.run, sleep=time.sl
             runtime = resolved
             updates["runtime"] = resolved
     if found and not pane:
-        return Result("retry", "the session is open outside Herdr, so it can't be typed into; trying again later", moves=moves)
+        return Result("retry", "the session is open outside Herdr, so it can't be typed into; trying again later",
+                      moves=moves, before_typing=True)
 
     if pane:
         h = Herdr(hs, run=run)
         if usage_menu_showing(h, pane):
-            return Result("retry", STOPPED, moves=moves)
+            return Result("retry", STOPPED, moves=moves, before_typing=True)
         queued = runtime == "agy" and queued_in_agy(h, pane, text)
         if not queued:
             h.send(pane, text)
@@ -450,7 +452,7 @@ def deliver(reach, text, ref, request_id=None, run=subprocess.run, sleep=time.sl
     else:
         if not resume or seat:
             if live:   # running, but stopped at its usage limit
-                return Result("retry", STOPPED, moves=moves)
+                return Result("retry", STOPPED, moves=moves, before_typing=True)
             return Result("waiting", "its session isn't running", moves=moves)
         # The session it ran in, if that Herdr server is still up; else this tool's own, started if need be.
         default = config.settings()["default_herdr_session"]
@@ -460,13 +462,13 @@ def deliver(reach, text, ref, request_id=None, run=subprocess.run, sleep=time.sl
             try:
                 ensure_herdr(hs, run=run, popen=popen, sleep=sleep)
             except HerdrError as e:
-                return Result("retry", f"couldn't start Herdr: {e}", moves=moves)
+                return Result("retry", f"couldn't start Herdr: {e}", moves=moves, before_typing=True)
         h = Herdr(hs, run=run)
         running = {x[0] for x in live}
         choices = (transcripts.claude_copies(sid, reach.get("cwd"), request_id) if runtime == "claude" else []) + [sid]
         target = next((c for c in choices if c not in running and not transcripts.stopped_for_usage(runtime, c)), None)
         if not target:
-            return Result("retry", STOPPED, moves=moves)
+            return Result("retry", STOPPED, moves=moves, before_typing=True)
         if target != sid:
             moves.append([sid, target])
         workspace = reach.get("herdr_workspace")
@@ -489,7 +491,7 @@ def deliver(reach, text, ref, request_id=None, run=subprocess.run, sleep=time.sl
                 ensure_herdr(default, run=run, popen=popen, sleep=sleep)
                 pane, tab, workspace = h.new_workspace(cwd, label)
             except HerdrError:
-                return Result("retry", f"couldn't open a Herdr pane: {e}", moves=moves)
+                return Result("retry", f"couldn't open a Herdr pane: {e}", moves=moves, before_typing=True)
         if runtime == "claude":
             cmd = f"cd {shlex.quote(cwd)} && aim claude resume {target}"
         elif runtime == "codex":
@@ -522,7 +524,7 @@ def deliver(reach, text, ref, request_id=None, run=subprocess.run, sleep=time.sl
                 screen = h.read(pane, 15)
                 if transcripts.USAGE_MENU in screen:
                     h.close(pane)   # the account is out of usage; this pane can't take the message
-                    return Result("retry", STOPPED, moves=moves)
+                    return Result("retry", STOPPED, moves=moves, before_typing=True)
                 if TRUST_PROMPT in screen:
                     # The session worked in this folder already, but a run with no prompt never answered this.
                     h.call("pane", "send-keys", pane, "Down", "Enter")
@@ -556,7 +558,7 @@ def deliver(reach, text, ref, request_id=None, run=subprocess.run, sleep=time.sl
                 if timed_sid != target:
                     moves.append([target, timed_sid])
             return Result("retry", "the resumed session didn't come up: " + h.read(pane, 8)[-300:], moves=moves,
-                          reach=retry_reach)
+                          reach=retry_reach, before_typing=True)
         if real and not store.same_family(target, real):
             h.close(pane)
             return Result("waiting", "the resumed session belongs to a different fork family")

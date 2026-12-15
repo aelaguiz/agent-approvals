@@ -2198,9 +2198,24 @@ def cmd_inbox(a):
         return _reconcile_inbox_return(a.reconcile)
     me = reach.capture(a.agent)
     asker = _approval_asker(terminal=True) if me.get("session_id") and me.get("herdr_pane") else {}
+    identity = (asker.get("member"), asker.get("actor"), asker.get("terminal"),
+                me.get("machine"), me.get("herdr_pane"), me.get("session_id"))
     shown = 0
     roles = {to: bool(role and me.get("session_id")) and _holds(role, me, put)
              for to, role, put in (("reviewer", store.reviewer(), store.set_reviewer), ("deputy", store.deputy(), store.set_deputy))}
+
+    def registered_here(rec, item, route):
+        target = core.registered_asker_destination(rec, item, route)
+        return target and (target["member"], target["seat"], target["terminal"],
+                           target["machine"], target["pane"], target["provider_session"]) == identity
+
+    def route_refs(rec, theirs):
+        registered = bool(asker.get("member")) and asker["member"] == rec.get("asker")
+        if not (theirs or registered):
+            return set()
+        return {item["ref"] for item in rec.get("outbox", []) if core.needs_job_route(rec, item)
+                and not item.get("delivered_at") and not item.get("seen_by_agent")
+                and (theirs or core.registered_asker_unread(rec, item))}
 
     def take(rec, own, theirs, ordinary_decisions, routes):
         """The answers taken; printed once the record is saved, since a change can be made more than once. The
@@ -2219,12 +2234,7 @@ def cmd_inbox(a):
                 continue
             route = routes.get(f"{rec['id']}:{item['ref']}")
             if (route or {}).get("registered_asker"):
-                target = core.registered_asker_destination(rec, item, route)
-                if not target or (target["member"], target["seat"], target["terminal"],
-                                  target["machine"], target["pane"], target["provider_session"]) != (
-                    asker.get("member"), asker.get("actor"), asker.get("terminal"),
-                    me.get("machine"), me.get("herdr_pane"), me.get("session_id")
-                ):
+                if not registered_here(rec, item, route):
                     continue
             else:
                 if item.get("job_decision_target") or (
@@ -2254,20 +2264,32 @@ def cmd_inbox(a):
         theirs = a.all or (same_family and (own or not (r.get("seat") or me.get("seat")) and r.get("agent") == me["agent"]))
         if rec.get("transferred_from") and not a.all:
             own = theirs = _owns_card(rec, me)
-        registered = bool(asker.get("member")) and asker["member"] == rec.get("asker")
-        if theirs or registered:
-            refs = {item["ref"] for item in rec.get("outbox", []) if core.needs_job_route(rec, item)
-                    and not item.get("delivered_at") and not item.get("seen_by_agent")
-                    and (theirs or core.registered_asker_unread(rec, item))}
-            candidates.extend({"card": rec["id"], "ref": ref} for ref in refs)
-        else:
-            refs = set()
+        refs = route_refs(rec, theirs)
+        candidates.extend({"card": rec["id"], "ref": ref} for ref in refs)
         if theirs or refs or any(roles.values()):
             waiting_cards.append((rec, own or a.all, theirs, refs))
     routes = store.decision_routes(candidates)
+
+    def claim(rid, own, theirs, refs):
+        first = True
+
+        def apply(doc):
+            nonlocal first
+            card_refs, card_routes = refs, routes
+            # Registry sessions can move without changing this card's revision.
+            # Recheck before a registered claim and whenever the card write conflicts.
+            if not first or any(registered_here(doc, item, routes.get(f"{rid}:{item['ref']}"))
+                                for item in doc.get("outbox", [])):
+                card_refs = route_refs(doc, theirs)
+                card_routes = store.decision_routes([{"card": rid, "ref": ref} for ref in card_refs])
+            first = False
+            ordinary = {ref for ref in card_refs if f"{rid}:{ref}" not in card_routes}
+            return take(doc, own, theirs, ordinary, card_routes)
+
+        return store.update(rid, apply)
+
     for rec, own, theirs, refs in waiting_cards:
-        ordinary = {ref for ref in refs if f"{rec['id']}:{ref}" not in routes}
-        taken = store.update(rec["id"], lambda x: take(x, own, theirs, ordinary, routes))
+        taken = claim(rec["id"], own, theirs, refs)
         for text, react_ts in taken:
             print(text)
             shown += 1

@@ -1189,13 +1189,21 @@ class Listener:
             self.record(rid, ref, router.Result("delivered", "seen in the transcript"), owner)
             return
         start = time.monotonic()
-        if not store.update(rid, lambda r: self._sending(r, ref, owner)):
+        attempt = store.update(rid, lambda r: self._sending(r, ref, owner))
+        if not attempt:
             return
+        _, first_send = attempt
         saved = time.monotonic()
-        res = router.deliver(reach, item["text"], ref, request_id=rid, resume=False, confirm=False)
+        try:
+            res = router.deliver(reach, item["text"], ref, request_id=rid, resume=False, confirm=False)
+        except router.HerdrError as error:
+            if error.code != "agent_blocked":
+                raise
+            res = router.Result("retry", router.STOPPED, before_typing=True)
         log.info("%s %s%s: %s (%s); saving took %.1fs, typing %.1fs", rid, ref, f" ({to})" if to else "", res.status,
                  res.reason, saved - start, time.monotonic() - saved)
-        if res.status == "waiting" and not to and self.follow(dict(rec, reach={**reach, **res.reach}), ref):
+        if (res.status == "waiting" and not to and first_send
+                and self.follow(dict(rec, reach={**reach, **res.reach}), ref)):
             return
         sid = res.reach.get("session_id")
         if to:
@@ -1204,7 +1212,7 @@ class Listener:
                 # The role's member runs in a new session in its tab now, so the role is that session's.
                 {"reviewer": store.set_reviewer, "deputy": store.set_deputy}[to](dict(now, reach={**reach, **res.reach}))
             res.reach, res.moves = {}, []   # where the reviewer or the deputy is moves nothing of the asker's
-        self.record(rid, ref, res, owner)
+        self.record(rid, ref, res, owner, attempt=attempt)
         if res.status == "sent":
             self.awaiting[(rid, ref)] = (reach.get("runtime"), sid, time.monotonic(), owner)
         if res.status in ("sent", "delivered"):
@@ -1381,9 +1389,9 @@ class Listener:
             self.record(*key, res, *owner)
             self.awaiting.pop(key, None)
 
-    def record(self, rid, ref, res, owner=None):
+    def record(self, rid, ref, res, owner=None, *, attempt=None):
         """Save what happened to one message, then 📨 it if it landed, or post the note a failure calls for."""
-        saved, note = store.update(rid, lambda r: self._return_result(r, ref, res, owner))
+        saved, note = store.update(rid, lambda r: self._return_result(r, ref, res, owner, attempt))
         if not saved:
             return
         rec = store.load(rid)
@@ -1407,16 +1415,20 @@ class Listener:
         if ("return_owner_revision" in item or item.get("job_decision_obsolete_at")
                 or item.get("delivered_at") or item.get("seen_by_agent") or item.get("acked_at")):
             return False
+        first_send = not (item.get("sent_at") or item.get("typed_at"))
         item["sent_at"] = store.iso()
         if owner is not None and r.get("transferred_from"):
             item["return_owner_revision"] = owner
             item["return_receipt"] = core.return_receipt(r.get("reach") or {})
-        return True
+        return item["sent_at"], first_send
 
-    def _return_result(self, r, ref, res, owner):
+    def _return_result(self, r, ref, res, owner, attempt):
         item = next(i for i in r["outbox"] if i["ref"] == ref)
         if item.get("delivered_at") or item.get("job_decision_obsolete_at"):
             return False, None
+        # A failed retry says nothing about an earlier send whose receipt is still missing.
+        untouched = ((res.before_typing or res.status in ("waiting", "inbox"))
+                     and (attempt is None or attempt == (item.get("sent_at"), True)))
         if item.get("return_owner_revision") == owner and "return_owner_revision" in item:
             previous = r.get("owner_revision", 0) != owner
             if res.status == "sent":
@@ -1430,7 +1442,7 @@ class Listener:
                 if previous:
                     item["delivered_owner_revision"] = owner
                     res = router.Result("delivered", res.reason)
-            elif res.status in ("waiting", "inbox") or not item.get("typed_at"):
+            elif untouched:
                 if previous:
                     core.requeue_return(item)
                     return False, None
@@ -1442,10 +1454,10 @@ class Listener:
                 return False, None
         elif owner is not None and r.get("owner_revision", 0) != owner:
             return False, None
-        return True, self._after(r, ref, res)
+        return True, self._after(r, ref, res, untouched=untouched)
 
     @staticmethod
-    def _after(r, ref, res):
+    def _after(r, ref, res, *, untouched=False):
         item = next(i for i in r["outbox"] if i["ref"] == ref)
         for old, new in res.moves:
             if [old, new] not in r.setdefault("moves", []):
@@ -1466,9 +1478,10 @@ class Listener:
             item["delivered_at"] = store.iso()
             store.event(r, "delivered", ref=ref, **({"to": item["to"]} if item.get("to") else {}))
             return None
-        item.pop("typed_at", None)
-        if res.status in ("waiting", "inbox"):
-            item.pop("sent_at", None)   # nothing was typed
+        if untouched or item.get("sent_at"):
+            item.pop("typed_at", None)  # the queue can back off; sent_at still protects against a second copy
+        if untouched:
+            item.pop("sent_at", None)
         if res.status == "waiting":
             # The approver decides when an agent runs, so a stopped one isn't started for an answer, and isn't
             # typed into when it's back either: it finds the answer itself, with `approvals inbox`.

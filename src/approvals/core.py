@@ -1942,6 +1942,8 @@ def needs_job_route(rec, item):
     reach = rec.get("reach") or {}
     if (reach.get("seat") or {}).get("registry_member"):
         return True
+    if registered_asker_notice(rec, item):
+        return True
     if item["kind"] not in REPLIES and item["kind"] != "decision":
         return False
     # An older machine session can have a recorded successor even when its
@@ -1964,11 +1966,15 @@ def process_owns_route(route):
     return process_route_state(route) in ("ready", "pending-owner", "unresolved", "handled", "resolved")
 
 
+def registered_asker_notice(rec, item):
+    return (bool(rec.get("asker")) and not item.get("to") and item["kind"] in REPLIES | {"decision", "taken_back"}
+            and not rec.get("transferred_from") and not replies_in_record(rec, item))
+
+
 def registered_asker_unread(rec, item):
-    return (not item.get("to") and item["kind"] in REPLIES | {"decision", "taken_back"}
-            and not suppressed_for_asker(rec, item) and not rec.get("transferred_from")
+    return (registered_asker_notice(rec, item) and not suppressed_for_asker(rec, item)
             and not (item["kind"] == "decision" and rec.get("taken_back"))
-            and not replies_in_record(rec, item) and not sent(item) and not item.get("acked_at")
+            and not sent(item) and not item.get("acked_at")
             and not item.get("typed_at") and not item.get("job_decision_obsolete_at")
             and not item.get("job_decision_target") and "return_owner_revision" not in item)
 
@@ -1998,7 +2004,7 @@ def decision_candidates(records):
             reply_timestamp = item["kind"] in REPLIES and item.get("react_ts")
             if needs_job_route(rec, item) and (process_pending or (
                 not item.get("delivered_at") and not item.get("job_decision_obsolete_at")
-                and (registered_asker_unread(rec, item) and rec.get("asker")
+                and (registered_asker_notice(rec, item)
                      or item.get("decision_event") is not None or reply_timestamp or process_origin(rec)
                      or item.get("stray") or item is head and due(item))
             )):
