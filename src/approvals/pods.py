@@ -8,6 +8,7 @@ it is kept in one place; nothing here decides who a member is.
 A seat is how a card, a role or a sent email names the member: {"pod_command", "herdr_session", "pod", "copy"}, the
 copy being the tab's label (writer, writer-2)."""
 import functools
+import json
 import os
 import re
 import subprocess
@@ -374,9 +375,25 @@ def of(reach, listings=None):
     return None
 
 
+def registry_member(handle):
+    """A named Pod Base seat exists independently of a running session."""
+    try:
+        result = subprocess.run(["pd", "registry", "find", handle, "--json"],
+                                capture_output=True, text=True, timeout=10, check=True)
+        matches = [row for row in json.loads(result.stdout)["agents"]
+                   if row["handle"] == handle and not row["retired"] and not row["seat_off"]]
+    except (OSError, subprocess.SubprocessError, KeyError, ValueError, TypeError) as exc:
+        raise Unreadable(f"Could not verify {handle} with Pod Base.") from exc
+    if len(matches) != 1:
+        raise Unreadable(f"Can't find one active Pod Base seat named {handle}.")
+    return matches[0]
+
+
 def now(seat):
     """(session id or None when ./pod can't read it, pane) of the session running in the seat's tab now, or None when
     nothing runs there. Raises Unreadable."""
+    if seat.get("registry_member"):
+        return None  # Only the card service can route to a registered terminal.
     key = (seat["pod"], seat["copy"])
     hs = seat.get("herdr_session")
     hit = listed(seat["pod_command"], hs).get(key)

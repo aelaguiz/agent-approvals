@@ -1165,7 +1165,11 @@ def cmd_recover(a):
 def _card_actor(rec):
     """A process owner works outside the roster. Pod Base identifies its current terminal."""
     actor = pods.name(pods.here())
-    if actor or not os.environ.get("PD_PROCESS") or not (rec.get("reach") or {}).get("seat"):
+    seat = (rec.get("reach") or {}).get("seat") or {}
+    if seat.get("registry_member"):
+        asker = _approval_asker(terminal=True)
+        return asker.get("actor") if asker.get("member") == seat["registry_member"] else None
+    if actor or not os.environ.get("PD_PROCESS") or not seat:
         return actor
     asker = _approval_asker(terminal=True)
     if asker.get("member") == os.environ.get("PD_OWNER_MEMBER"):
@@ -1177,6 +1181,12 @@ def _bind_process_seat(rec, me):
     old = rec.get("reach") or {}
     # Keep the exact seat already on the card, including hyphens in either
     # part of its name. A signed process owner has no legacy pod directory.
+    if (old.get("seat") or {}).get("registry_member"):
+        if store.ACTOR.get() == pods.name(old["seat"]):
+            me.update(seat=old["seat"], agent=store.ACTOR.get())
+        else:
+            me["seat"] = None
+        return
     if (not me.get("seat") and old.get("seat") and os.environ.get("PD_PROCESS")
             and store.ACTOR.get() == pods.name(old["seat"])):
         me.update(seat=old["seat"], agent=store.ACTOR.get())
@@ -1521,6 +1531,14 @@ def cmd_withdraw(a):
 def _destination(name, me, rec):
     if pods.name(me.get("seat")) == name:
         return me
+    managed = re.fullmatch(r"(area|pod-[0-9]+)-(.*)", name)
+    if managed:
+        try:
+            member = pods.registry_member(name)
+        except pods.Unreadable as error:
+            raise store.Refused(str(error)) from error
+        pod, copy = managed.groups()
+        return {"seat": {"pod": pod, "copy": copy, "registry_member": member["member"]}}
     old = rec.get("reach") or {}
     here = me.get("seat") or {}
     found = pods.command(me.get("cwd"))
@@ -2670,7 +2688,7 @@ def main(argv=None):
         if a.cmd in {"ask", "revise", "answer", "ack", "done", "withdraw", "transfer", "reopen", "record", "status", "note", "show", "pictures"}:
             rec = store.load(a.id)
             config.card_target(rec)
-        actor = (_card_actor(rec) if a.cmd in {"revise", "answer", "ack", "done", "withdraw", "transfer", "reopen"}
+        actor = (_card_actor(rec) if a.cmd in {"revise", "answer", "ack", "done", "withdraw", "transfer", "reopen", "record", "status"}
                  else pods.name(pods.here()))
         acting = store.ACTOR.set(actor)
         try:
