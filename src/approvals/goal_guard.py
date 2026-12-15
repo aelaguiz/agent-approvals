@@ -2,8 +2,8 @@
 
 When a card either omits `about` / `part_of` or points at a Pod Base record whose `pd open` header prints
 "Missing: what it is for." (`line.top = None`), require a 1-line commercial, loss, or obligation rationale via
-`--unlinked-reason` (or top-level `"unlinked_reason"` in card JSON). Real P0 incidents (`INC-*`), leadership
-asks (`D-*`), goals (`G-*`), people (`PER-*`), and corrections (`C-*`) pass without friction, and Pod Base
+`--unlinked-reason` (or top-level `"unlinked_reason"` in card JSON). Real P0 incidents (`INC-*`),
+goals (`G-*`), people (`PER-*`), and corrections (`C-*`) pass without friction, and Pod Base
 outages fail open so urgent escalations are never blocked.
 """
 from __future__ import annotations
@@ -13,6 +13,7 @@ import shutil
 import subprocess
 
 RECORD_ID = re.compile(r"\b([A-Z]+-[0-9]+)\b")
+# Older cards can still name a legacy top-level ask. This checks filing only, never permission.
 TOP_OR_ESCALATION_PREFIXES = frozenset({"D", "G", "INC", "PER", "C"})
 MISSING_FOR_MARKER = "Missing: what it is for."
 MIN_RATIONALE_CHARS = 10
@@ -69,7 +70,7 @@ def check_card_goal_link(
             return [], [f"Unlinked card rationale noted (no Pod Base `about` record): {reason}"]
         return [
             "Card has no Pod Base `about` record linking it to a revenue goal or leadership ask. "
-            'Set `"about": "<G-…|D-…|B-…|F-…|ST-…>"` on the card, or—for a genuine active loss, '
+            'Set `"about": "<G-…|B-…|F-…|ST-…>"` on the card, or—for a genuine active loss, '
             "legal/processor obligation, or P0 escalation with no goal yet—pass "
             f'`--unlinked-reason "<1-line commercial or loss rationale>"` (at least {MIN_RATIONALE_CHARS} chars).'
         ], []
@@ -84,7 +85,7 @@ def check_card_goal_link(
             return [], [f"Unlinked card rationale noted ({target_id} has no linked goal or leadership ask): {reason}"]
         return [
             f"`{target_id}` has no linked revenue goal or leadership ask in Pod Base "
-            f"(`{MISSING_FOR_MARKER}`). Link it first (`pd change {target_id} for <G-…|D-…> -`), "
+            f"(`{MISSING_FOR_MARKER}`). Link it first (`pd change {target_id} for <goal-or-parent-id> -`), "
             "or—for a genuine active loss, legal/processor obligation, or P0 escalation—pass "
             f'`--unlinked-reason "<1-line commercial or loss rationale>"` (at least {MIN_RATIONALE_CHARS} chars).'
         ], []

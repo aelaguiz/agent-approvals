@@ -85,12 +85,12 @@ def build_policy_diff_proposal(
             f"Turning case: {card_id} — {card_title}",
             f"+ other_edge: {reason}",
             f"+ must_ask_example: {card_id} ({reason})",
-            "Action: tighten existing policy in place (never create a duplicate POL-*) and re-activate only after founder approval card (D-*).",
+            "Action: tighten existing policy in place (never create a duplicate POL-*) and reactivate only when the founder approves that change.",
         ]
         proposal_title = f"Tighten {pol_id or 'auto-approval policy'} after {card_id} Undo"
         cli_hint = (
-            f"pd policy set {pol_id} --agreed-in <D-*> --other-edge \"{reason}\""
-            if pol_id else "pd policy new --agreed-in <D-*> ..."
+            f"pd policy set {pol_id} --agreed-in <source> --other-edge \"{reason}\""
+            if pol_id else "pd policy new --agreed-in <source> ..."
         )
     else:
         target_label = f"{pol_id} v{pol_version}" if pol_id and pol_version else f"candidate POL-* from {card_id}"
@@ -99,12 +99,12 @@ def build_policy_diff_proposal(
             f"Source case: {card_id} — {card_title}",
             f"+ allow_when / edge: {reason}",
             f"+ example: {card_id}",
-            "Action: deepen existing matching POL-* in place (or mint new POL-* if none fits) via founder approval card (D-*).",
+            "Action: deepen existing matching POL-* in place (or mint new POL-* if none fits) within the scope the founder approves for this policy.",
         ]
         proposal_title = f"Train deputy policy from {card_id}"
         cli_hint = (
-            f"pd policy set {pol_id} --agreed-in <D-*> --allow-when \"{reason}\""
-            if pol_id else f"pd policy new --agreed-in <D-*> --title \"{card_title[:80]}\""
+            f"pd policy set {pol_id} --agreed-in <source> --allow-when \"{reason}\""
+            if pol_id else f"pd policy new --agreed-in <source> --title \"{card_title[:80]}\""
         )
 
     proposal = {
@@ -135,6 +135,6 @@ def build_policy_diff_proposal(
         f"*Closed-loop policy proposal ({kind}) for {card_id}:*",
         *[f"• {line}" for line in diff_lines],
         f"• {replay_line}",
-        f"• Next: submit AP-* card for founder yes -> `{cli_hint}`",
+        f"• Use the founder’s approval for this policy change as <source> (card, answered question or work record). `{cli_hint}`",
     ])
     return proposal

@@ -693,7 +693,7 @@ def record_answer(rec, verdict, words, where, part=None, choice=None, *, by_owne
     where_l = (where or "").strip().lower()
     if where_l == "deputy" or "auto-approv" in where_l:
         return "deputy auto-approvals must go through `approvals call --approve --pol POL-...`, never `approvals record`"
-    if where_l == "slack thread" or "dashboard" in where_l:
+    if where_l in ("slack thread", "pod dashboard", "dashboard"):
         reply = next((e for e in reversed(rec.get("events", [])) if e["kind"] in ("feedback", "answer", "comment")), {})
         if reply.get("version") == n and cards.teammate(rec, reply):
             by = reply["by"]
@@ -1184,10 +1184,12 @@ REPAIR_FIELDS = REPAIR_CHECKS | {"decision", "card", "version", "target", "pr", 
 
 def repair_review_error(rec, deputy, review):
     """Check the receipt against the version in hand. The record verifies the grant and the linked PR."""
+    prefix = re.escape(rec.get("id", "").partition("-")[0])
     if (not isinstance(review, dict) or review.keys() != REPAIR_FIELDS
             or any(review[k] is not True for k in REPAIR_CHECKS)
             or any(not isinstance(review[k], str) for k in REPAIR_FIELDS - REPAIR_CHECKS - {"version"})
-            or review["scope"] != "repair_release_only" or not re.fullmatch(r"D-[1-9][0-9]*", review["decision"])
+            or review["scope"] != "repair_release_only"
+            or not re.fullmatch(rf"(?:{prefix}-0*|D-)[1-9][0-9]*", review["decision"])
             or type(review["version"]) is not int):
         return "The repair review needs the exact delegation, release scope and all four verified checks."
     n = len(rec["versions"])
