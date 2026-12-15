@@ -152,10 +152,12 @@ def test_verified_chat_revises_under_its_own_name_and_keeps_the_asker(tmp_path, 
     original_reach = {"record_only": True, "session_id": "first-chat", "agent": rec["agent"]}
     rec["reach"] = original_reach
     store.save(rec)
-    monkeypatch.setattr(cli, "_approval_asker", lambda *, required: {
-        "agent": "Revision chat", "session": "second-chat", "tool": "codex",
-        "member": "M-42", "proof": "verified-by-pod-base",
-    } if required else pytest.fail("This approval requires verified chat attribution"))
+    def verify(*, required, terminal):
+        assert required and not terminal
+        return {"agent": "Revision chat", "session": "second-chat", "tool": "codex",
+                "member": "M-42", "proof": "verified-by-pod-base"}
+
+    monkeypatch.setattr(cli, "_approval_asker", verify)
     cli.main(["revise", "AP-0001", card_file(tmp_path, **MONEY_REVISION)])
     revised = store.load("AP-0001")
     assert revised["reach"] == original_reach

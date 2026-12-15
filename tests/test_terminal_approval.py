@@ -37,5 +37,14 @@ def test_submit_uses_the_verified_actor_and_preserves_native_return_path(monkeyp
         cli._submit_one(card, args, None)
     assert store.ASKER_PROOF.get() is None
     monkeypatch.setattr(cli.subprocess, "run", lambda *a, **kw: SimpleNamespace(returncode=0, stdout="{}"))
-    with pytest.raises(store.Refused, match="could not verify"):
+
+    def capture_fallback(record, media):
+        assert record["agent"] == "An unrelated display name"
+        assert record["versions"][0].get("actor") != "inbox-lead"
+        assert record["reach"]["session_id"] == "active-conversation"
+        assert store.ASKER_PROOF.get() is None
+        raise store.Refused("stopped before creating anything")
+
+    monkeypatch.setattr(store, "create", capture_fallback)
+    with pytest.raises(store.Refused, match="stopped before creating"):
         cli._submit_one(card, args, None)

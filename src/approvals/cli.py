@@ -906,6 +906,8 @@ def _submit_one(card, a, set_pos, thread=None):
             def _on_definite_rejection(r):
                 if (r.get("status") != "pending" or r.get("decision") or r.get("calls")
                         or r.get("thread_ts") or len(r["versions"]) != 1):
+                    if not r.get("thread_ts"):
+                        r["post_uncertain"] = {"at": store.iso(), "error": err_msg}
                     return
                 reason = f"Slack rejected post: {err_msg}"
                 r["status"] = "withdrawn"

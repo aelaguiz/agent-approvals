@@ -116,7 +116,12 @@ class ExistingSubmission(Refused):
 
     def __init__(self, record):
         self.record = record
-        super().__init__(f"This submission already has {record['id']} ({record['status']}).")
+        rid = record["id"]
+        if record.get("thread_ts"):
+            next_step = f"See `approvals show {rid}` or `approvals list --open`."
+        else:
+            next_step = f"Check Slack for the original post and attach it with `approvals recover {rid}`."
+        super().__init__(f"This submission already has {rid} ({record['status']}). {next_step}")
 
 
 def now():
