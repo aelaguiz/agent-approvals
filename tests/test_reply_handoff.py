@@ -174,3 +174,56 @@ def test_current_asker_can_reply_without_posting_outside_a_missing_thread(hub, r
     assert response["kind"] == ("ack" if command == "ack" else "answered")
     assert response["text"] == "All of this week's checks." and not response.get("ts")
     assert not slack.notes and not slack.posts and not slack.updates
+
+
+@pytest.mark.parametrize("initially_online", [True, False])
+@pytest.mark.parametrize("first", [None, "bounced", "expired"])
+def test_registry_transfer_reaches_current_session(hub, record, slack, monkeypatch, initially_online, first):
+    ordinary_card(thread=False)
+    handle = "pod-1226-job-eng" if initially_online else "area-growth"
+    monkeypatch.setattr(cli.pods, "registry_member", lambda name: {"member": "M-4"})
+    rec = store.load(RID)
+    if first:
+        rec["status"] = first
+        core.enqueue(rec, first, "Prior notice")
+        assert cli._transferable(rec)
+    cli._assign(rec, cli._destination(handle, {}, rec), "Carry this request.")
+    store.save(rec)
+    routes = {}
+
+    def lookup(batch):
+        keys = {f"{item['card']}:{item['ref']}" for item in batch}
+        return {key: routes[key] for key in keys if key in routes}
+
+    monkeypatch.setattr(record, "decision_routes", lookup, raising=False)
+    assert carried(hub, record, "comment", words="Check the chart.") is None
+    notice = next(i for i in store.load(RID)["outbox"] if not i.get("to"))
+    target = dict(registered_transfer=True, owner_revision=rec["owner_revision"], machine=hub.me,
+                  member="M-4", seat=handle, terminal="term-1", provider_session="sid-recipient", pane="w5:p1")
+    sent = []
+
+    class Terminal:
+        def __init__(self, server):
+            self.server = server
+
+        def call(self, namespace, action, pane, *args, **kwargs):
+            agent = dict(name=handle, pane_id=pane, agent="codex", agent_session={"value": "sid-recipient"},
+                         terminal_id="term-1" if self.server == "pods" else "another-terminal")
+            if action == "prompt":
+                sent.append((self.server, pane, args[0]))
+            return {"result": {"type": "agent_prompted", "agent": agent}}
+
+    monkeypatch.setattr(router, "Herdr", Terminal)
+    monkeypatch.setattr(router, "herdr_sessions", lambda: ["default", "pods"])
+    if not initially_online:
+        hub.deliver_one(RID, notice["ref"])
+        assert not sent
+    notices = [i for i in store.load(RID)["outbox"] if not i.get("to")]
+    assert len(notices) == (2 if first else 1)
+    for item in notices:
+        routes[f"{RID}:{item['ref']}"] = target
+    for item in notices:
+        hub.deliver_due()
+        assert (RID, item["ref"]) in hub.in_flight
+        hub.deliver_one(RID, item["ref"])
+    assert sent == [("pods", "w5:p1", item["text"]) for item in notices]

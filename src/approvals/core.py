@@ -1929,11 +1929,17 @@ def overdue(records, now, decision_routes=None):
 
 
 def needs_job_route(rec, item):
-    if item.get("to") or item["kind"] not in REPLIES and item["kind"] != "decision":
+    if item.get("to"):
+        return False
+    # The registered recipient owns the entire requester queue, including
+    # a bounce or unread expiry ahead of the next human comment.
+    reach = rec.get("reach") or {}
+    if (reach.get("seat") or {}).get("registry_member"):
+        return True
+    if item["kind"] not in REPLIES and item["kind"] != "decision":
         return False
     # An older machine session can have a recorded successor even when its
     # card predates the subject link. The record decides which route applies.
-    reach = rec.get("reach") or {}
     return (process_origin(rec) is not None or store._decision_target(rec) is not None
             or bool(reach.get("machine") and reach.get("session_id") and not reach.get("record_only")))
 

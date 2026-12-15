@@ -87,3 +87,51 @@ def test_approval_transfer_checks_snapshot_inside_the_write(bounced_card, monkey
     assert card["agent"] == "feature-lead"
     assert len(card["events"]) == 1
     assert sent == []
+
+
+@pytest.mark.parametrize("handle", ["area-growth", "pod-1226-job-eng"])
+def test_registered_transfer(monkeypatch, handle):
+    import json
+    from types import SimpleNamespace
+
+    member = {"handle": handle, "member": "M-4", "retired": False, "seat_off": False, "sessions": []}
+    monkeypatch.setattr(cli.subprocess, "run", lambda *a, **kw: SimpleNamespace(stdout=json.dumps({"agents": [member]})))
+    monkeypatch.setattr(cli.pods, "listed", lambda *a: pytest.fail("legacy scan"))
+    dest = cli._destination(handle, {}, {})
+    assert cli.pods.name(dest["seat"]) == handle
+    assert cli.pods.now(dest["seat"]) is None
+    rec = {"reach": dest, "transferred_from": "before"}
+    for identity, allowed in [("M-4", True), ("M-5", False)]:
+        monkeypatch.setattr(cli, "_approval_asker", lambda **kw: {"member": identity, "actor": handle})
+        token = store.ACTOR.set(cli._card_actor(rec))
+        try:
+            assert cli._owns_card(rec, {"session_id": "new"}) is allowed
+        finally:
+            store.ACTOR.reset(token)
+    with pytest.raises(store.Refused):
+        cli._destination(handle + "-unknown", {}, {})
+    member["retired"] = True
+    with pytest.raises(store.Refused):
+        cli._destination(handle, {}, {})
+
+
+@pytest.mark.parametrize("args", [["status", "AP-100", "Updated"],
+                                  ["record", "AP-100", "--declined", "--where", "chat", "--words", "no"]])
+def test_registered_owner_commands(bounced_card, monkeypatch, args):
+    card, _ = bounced_card
+    card.update(agent="area-growth", transferred_from="feature-lead", status="pending",
+                reach={"seat": {"pod": "area", "copy": "growth", "registry_member": "M-4"}})
+    monkeypatch.setattr(cli.pods, "here", lambda: None)
+    monkeypatch.setattr(reach, "capture", lambda: {"session_id": "new"})
+    monkeypatch.setattr(store, "keeps_answers", lambda: True)
+    writes = []
+    monkeypatch.setattr(store, "give", lambda *a: writes.append(store.ACTOR.get()))
+    monkeypatch.setattr(core, "add_status", lambda *a: writes.append(store.ACTOR.get()))
+    for member in ("M-5", "M-4"):
+        monkeypatch.setattr(cli, "_approval_asker", lambda **kw: {"member": member, "actor": "area-growth"})
+        if member == "M-5":
+            with pytest.raises(SystemExit):
+                cli.main(args)
+        else:
+            cli.main(args)
+    assert writes == ["area-growth"]

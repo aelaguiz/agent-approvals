@@ -1226,6 +1226,8 @@ class Listener:
             return
         pinned = item.get("job_decision_target")
         target = job_destination(pinned or route)
+        if target.get("registered_transfer") and not pinned and target["owner_revision"] != rec.get("owner_revision"):
+            return
         if target.get("machine") != self.me:
             return
         if pinned:
@@ -1245,6 +1247,8 @@ class Listener:
             if (not current or current["ref"] != ref or current.get("sent_at") or current.get("job_decision_target")
                     or current.get("seen_by_agent")):
                 return False
+            if target.get("registered_transfer") and doc.get("owner_revision") != target["owner_revision"]:
+                return False
             current.update(job_decision_target=target, sent_at=store.iso())
             if "process_notice" in route and not current.get("process_route"):
                 current["process_notice_pending"] = True
@@ -1259,7 +1263,7 @@ class Listener:
                 current.pop("job_decision_target")
                 current.pop("sent_at")
 
-        text = self.job_decision_prompt(rec, item, target)
+        text = item["text"] if target.get("registered_transfer") else self.job_decision_prompt(rec, item, target)
         try:
             sent = sender(text, lambda: job_destination(self.job_decision_route(rid, ref)) == target)
         except store.StoreError:
