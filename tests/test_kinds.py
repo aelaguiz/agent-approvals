@@ -619,7 +619,7 @@ def test_the_launchers_name_wins_over_the_agents_own(tmp_path, monkeypatch, slac
     monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "sid-from")
     monkeypatch.setenv("APPROVALS_FROM", "AI pod · lead")
     p = tmp_path / "card.json"
-    p.write_text(json.dumps(KINDS["before_after"]))
+    p.write_text(json.dumps(dict(KINDS["before_after"], about="D-1")))
     cli.main(["submit", str(p), "--agent", "lead"])
     rec = store.load("AP-0001")
     assert rec["agent"] == "AI pod · lead"

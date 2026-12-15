@@ -313,7 +313,8 @@ def test_answering_a_teammates_reply_reopens_the_card_with_the_teammate(team, sl
     assert st["listed"] == [] and st["team"] == [RID]
     body = next(b for ts, b, _ in reversed(slack.updates) if ts == st["ts"])
     assert "Nothing is waiting on you · 1 with your team" in txt(body)
-    assert "Tester · with Riley since 12:00 pm · Riley responded 1:00 pm" in txt(body)
+    assert "Sender unknown" in txt(body)
+    assert "with Riley since 12:00 pm · Riley responded 1:00 pm" in txt(body)
     summary = txt(digest.summary(store.deputy(), NOW - timedelta(days=1), [rec]))
     assert "Riley · handed by you · 💬 replied" in summary
 
@@ -399,7 +400,8 @@ def test_the_list_crosses_off_hand_offs_and_counts_only_cards_with_the_approver(
     body = txt(blocks)
     assert "1 card is waiting on you" in body
     assert body.index("|AP-0002>") < body.index("⏳ *With your team*") < body.index(f"|{RID}>")
-    assert "Tester · with Riley since 12:00 pm · back to you 3:00 pm" in body
+    assert "Sender unknown" in body
+    assert "with Riley since 12:00 pm · back to you 3:00 pm" in body
     assert f"{RID}|1|approve" in values(blocks) and f"{RID}|1|remove" in values(blocks)
     assert [o["value"] for o in menu(blocks)[-1]["options"]] == [f"{RID}|1|hand:riley", f"{RID}|1|hand:morgan"]
     click("approve", user=APPROVER, channel=CHANNEL)

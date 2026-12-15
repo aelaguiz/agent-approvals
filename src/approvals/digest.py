@@ -490,8 +490,8 @@ def summary(d, since, records, until=None):
     for r, c in sorted(yeses, key=lambda x: x[0]["id"]):
         link = _card_ref(r)
         version = c.get("version") or 0
-        card = r["versions"][version - 1]["card"] if 0 < version <= len(r["versions"]) else None
-        title = " ".join(str(card["title"] if card else r["title"]).split())
+        title = r["versions"][version - 1]["card"]["title"] if 0 < version < len(r["versions"]) else r["title"]
+        title = " ".join(str(title).split())
         line = f"{link} {cards.esc(title if len(title) <= 90 else title[:89].rstrip() + '…')} — {cards.esc(core.one_line(c['why']))}"
         pick = (r.get("decision") or {}).get("choice") if live and cards.auto_approved(r) else None
         if pick:
@@ -536,7 +536,7 @@ def summary(d, since, records, until=None):
             rlink = cards.review_link(r)
             rlink_suffix = f" · {rlink}" if rlink else ""
             sender = cards.sender_line(r, send["version"], visual=True)
-            team_lines.append(f"• {link} {title}\n{sender} · {cards.esc(send['name'])}{handed} · {_team_outcome(r, send)}{rlink_suffix}")
+            team_lines.append(f"• {link} {title} · {cards.esc(send['name'])}{handed} · {_team_outcome(r, send)}{rlink_suffix}\n{sender}")
         team_lines[0] = f"👥 *{count} card{'s' if count != 1 else ''} also went to your team since yesterday morning*\n" + team_lines[0]
         part, left = _summary_sections(team_lines, room - len(body))
         body += part

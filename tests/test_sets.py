@@ -52,11 +52,13 @@ def posting(monkeypatch):
     return posts
 
 
-def card_files(tmp_path, n, broken=None):
+def card_files(tmp_path, n, broken=None, *, about=None):
     paths = []
     for i in range(1, n + 1):
         p = tmp_path / f"c{i}.json"
         card = dict(SAMPLES["money"], title=f"Reply to person {i}", part_of="Answer people waiting on us")
+        if about:
+            card["about"] = about
         if i == broken:
             card.pop("why")
         p.write_text(json.dumps(card))
@@ -65,13 +67,13 @@ def card_files(tmp_path, n, broken=None):
 
 
 def test_several_cards_go_out_together_each_its_own_decision_showing_its_place(tmp_path, posting):
-    cli.main(["submit", *card_files(tmp_path, 3)])
+    cli.main(["submit", *card_files(tmp_path, 3, about="D-1"), "--agent", "Support · lead"])
     recs = sorted(store.all_records(), key=lambda r: r["id"])
     assert [r["set"] for r in recs] == [{"n": 1, "of": 3}, {"n": 2, "of": 3}, {"n": 3, "of": 3}]
     assert [p["text"].splitlines()[0] for p in posting] == [
         "🏦 Reply to person 1 · 1 of 3", "🏦 Reply to person 2 · 2 of 3", "🏦 Reply to person 3 · 3 of 3"]
     frame = json.dumps(posting[1]["blocks"][1])
-    assert "Part of Answer people waiting on us" in frame and "2 of 3" in frame
+    assert "Decides Answer people waiting on us" in frame and "2 of 3" in frame
     assert all(r["thread_ts"] for r in recs) and len({r["thread_ts"] for r in recs}) == 3
 
 
