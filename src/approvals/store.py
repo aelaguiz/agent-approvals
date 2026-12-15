@@ -89,15 +89,18 @@ ACTOR = contextvars.ContextVar("actor", default=None)
 # marks that answer carried out in the same write, and only once.
 ANSWER = contextvars.ContextVar("answer", default=None)
 ASKER_PROOF = contextvars.ContextVar("asker_proof", default=None)
+ASKER_OPTIONAL = contextvars.ContextVar("asker_optional", default=False)
 ASKER_HEADER = "X-Pd-Approval-Asker"
 
 
 @contextlib.contextmanager
-def approval_asker(proof):
+def approval_asker(proof, *, optional=False):
     token = ASKER_PROOF.set(proof)
+    flag = ASKER_OPTIONAL.set(optional)
     try:
         yield
     finally:
+        ASKER_OPTIONAL.reset(flag)
         ASKER_PROOF.reset(token)
 
 
@@ -610,7 +613,7 @@ def local_create(rec_without_id, media=None):
     """Check continuity wherever the hub creates a card, before it can get a number or a Slack post."""
     target = _decision_target(rec_without_id)
     held = record()
-    if ASKER_PROOF.get() and not held:
+    if ASKER_PROOF.get() and not held and not ASKER_OPTIONAL.get():
         raise Refused("This approvals hub does not keep cards in Pod Base.")
     if not target:
         _check_new_ask(rec_without_id, None, ())
@@ -651,7 +654,7 @@ def local_put(rec, rev=None, media=None):
     revision, or None when it changed."""
     if record():
         return record().put(rec, rev, media)
-    if ASKER_PROOF.get():
+    if ASKER_PROOF.get() and not ASKER_OPTIONAL.get():
         raise Refused("This approvals hub does not keep cards in Pod Base.")
     with locked():
         if rev is not None:
@@ -935,7 +938,7 @@ class Record:
     def came_from(body):
         """Carry the record's frame-line facts for display. Put sends the card without them."""
         rec = body["record"]
-        for key in ("asker", "from", "decides"):
+        for key in ("asker", "from", "decides", "sender_evidence"):
             if body.get(key):
                 rec[key] = body[key]
         return rec
@@ -985,7 +988,7 @@ class Record:
     def put(self, rec, rev=None, media=None):
         """The new revision, or None when the card changed since rev. Without rev, written over what is there."""
         self.keep_views(rec)
-        doc = {k: v for k, v in rec.items() if k not in ("asker", "from", "decides")}
+        doc = {k: v for k, v in rec.items() if k not in ("asker", "from", "decides", "sender_evidence")}
         while True:
             at = rev if rev is not None else self.read(rec["id"])[1]
             code, body = self.call("PUT", f"/api/cards/{rec['id']}", {"record": doc, "rev": at, "media": media or []})

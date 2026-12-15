@@ -203,6 +203,12 @@ def read_thread(thread):
     text = html.unescape(text)
     thread["text"] = text
     thread["user"] = msg.get("user")
+    if thread["user"] and not msg.get("bot_id") and msg.get("subtype") != "bot_message":
+        try:
+            user = c.users_info(user=thread["user"])["user"]
+            thread["requester"] = user.get("real_name") or (user.get("profile") or {}).get("display_name") or user.get("name")
+        except Exception:
+            pass
     thread["approver"] = msg.get("user") == config.settings().get("approver")
     thread["readable"] = True
     return thread

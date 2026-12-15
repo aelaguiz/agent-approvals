@@ -231,7 +231,7 @@ def test_urgent_sends_go_at_once_and_explain_a_bypassed_hold(team, slack, monkey
     rec, send = latest()
     assert slack.opens == [USER] and len(slack.posts) == 1 and send["sent_at"] == store.iso(now)
     blocks = slack.posts[0][1]
-    intro = "Tester asks Sam, and you can answer it too."
+    intro = "You can answer this card for Sam too."
     notice = "Sent outside your working hours because it can't wait for morning."
     assert blocks[0] == cards.ctx(intro + ("\n" + notice if held else ""))
     assert txt(blocks).count(notice) == int(held)
@@ -305,11 +305,12 @@ def test_the_open_dm_reuses_the_card_without_the_source_quote_or_deputy_line(tea
     listener.Listener().sweep()
     rec, send = latest()
     blocks = slack.posts[0][1]
-    assert "Tester asks Sam, and you can answer it too." in txt(blocks[0])
+    assert "You can answer this card for Sam too." in txt(blocks[0])
     assert txt(blocks[-1]).count("Sam has this card too. Whoever answers first has answered.") == 1
     assert f"<{rec['link']}|Open it in #approvals>" in txt(blocks[-1])
     assert "*Why you:* " + WHY in txt(blocks)
-    assert "origin" not in txt(blocks) and "left this for you" not in txt(blocks)
+    assert "Original request" in txt(blocks) and "Approver's original words" not in txt(blocks)
+    assert "left this for you" not in txt(blocks)
     assert "Your yes covers" in txt(blocks) and "image" in [b["type"] for b in blocks]
     assert f"{RID}|1|pol_train" not in values(blocks)
     assert set(values(blocks)) == (set(values(cards.card_blocks(rec, 1))) - {f"{RID}|1|pol_train"}) | {f"{RID}|1|notmine"}
@@ -415,8 +416,8 @@ def test_cli_submitted_50_block_card_stays_within_limit_after_deputy_leave_and_h
 
 
 @pytest.mark.parametrize("state,line", [
-    ("approved", "Approved by Sam"), ("declined", "Declined by Sam"), ("done", "Done by Tester"),
-    ("withdrawn", "Withdrawn by Tester"), ("removed", "Removed from your list by Sam"),
+    ("approved", "Approved by Sam"), ("declined", "Declined by Sam"), ("done", "Done"),
+    ("withdrawn", "Withdrawn"), ("removed", "Removed from your list by Sam"),
     ("revising", "Riley replied"), ("expired", "No answer by"), ("handed back", "You handed it back to Sam"),
     ("replaced", "A newer version replaced this one."),
 ])

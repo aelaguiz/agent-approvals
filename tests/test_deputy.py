@@ -557,7 +557,10 @@ def test_the_summary_in_a_dry_run_says_what_he_did_with_each_card_it_would_have_
     be_deputy()
     as_session(monkeypatch, "sid-dep")
     for n in range(1, 8):
-        card(f"AP-{n:04d}", agent="Pricing" if n % 2 else "Ads")
+        rid = f"AP-{n:04d}"
+        role = "Pricing" if n % 2 else "Ads"
+        card(rid, agent=role)
+        store.update(rid, lambda rec: rec["versions"][0].update(sender={"role": role, "team": "review team"}))
     for n in range(1, 7):
         call(f"AP-{n:04d}", "--approve", "--why", f"Routine {n}.")
     call("AP-0007", "--his", "--why", "New.")
@@ -571,7 +574,7 @@ def test_the_summary_in_a_dry_run_says_what_he_did_with_each_card_it_would_have_
     body = summary_text(blocks)
     assert text == "🤖 Dry run: Exec · approver would have approved 6 of the 7 cards since yesterday morning"
     assert ("Of those 6, you approved 1 without a word, replied on or declined 2, and 3 are still open or were withdrawn" in body)
-    assert body.index("*Ads*") < body.index("*Pricing*")
+    assert body.index("*Ads for the review team*") < body.index("*Pricing for the review team*")
     assert "• <https://x.slack.com/p1.1|AP-0001> Add $250 to the search ads learning budget — Routine 1. · ✅ you approved it" in body
     for label in ("❌ you declined it", "💬 you replied", "↩️ the agent withdrew it", "⏳ still open"):
         assert label in body

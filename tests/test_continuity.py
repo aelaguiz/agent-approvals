@@ -461,7 +461,7 @@ def test_reopen_archives_the_settled_version_and_requires_a_new_one(slack, tmp_p
     for key in ("decision", "answers", "withdrawn", "done"):
         assert rec["versions"][0].get(key) == before.get(key) and key not in rec
     assert rec["reopened"] == {"version": 1, "from_status": state, "kind": kind, "reason": "We checked the missing case.",
-                               "at": rec["events"][-1]["at"]}
+                               "at": rec["events"][-1]["at"], "sender": {}}
     assert rec["events"][:-1] == before["events"]
     assert rec["events"][-1]["kind"] == "reopened" and rec["events"][-1]["text"] == "We checked the missing case."
     assert rec["events"][-1]["from_status"] == state and rec["events"][-1]["reopen_kind"] == kind
@@ -524,7 +524,7 @@ def test_revise_settled_card_posts_a_new_round_under_the_original_receipt(slack,
         f"{RID}|2|approve", f"{RID}|2|change", f"{RID}|2|decline"}
     receipt = [blocks for ts, blocks in slack[2] if ts == thread][-1]
     assert len(receipt) == 1 and receipt[0]["accessory"]["value"] == f"{RID}|1|see"
-    assert receipt[0]["text"]["text"] in rendered
+    assert json.dumps(receipt[0]["text"]["text"], ensure_ascii=False)[1:-1] in rendered
     assert digest.waiting(rec)
     assert core.decide(rec, 2, "approved", "UAPPROVER") == "ok"
 

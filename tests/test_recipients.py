@@ -136,11 +136,11 @@ def test_a_message_on_x_filed_as_an_email_says_on_x_not_email_on_its_line():
     """AP-2251: an email card whose yes sends a message on X read ✉️ on his phone. Its line now says where from its
     recipients' place; a card naming none keeps its type's emoji."""
     on_x = card("email", title="Point El Riviera to Analysis", recipients=[{"place": "x", "handle": "@ElRivieraPoker"}])
-    assert cards.card_text(rec_of(on_x), 1).startswith("💬 On X · Social lead: Point El Riviera to Analysis")
+    assert cards.card_text(rec_of(on_x), 1).startswith("💬 On X · Point El Riviera to Analysis")
     old = card("email", title="An email from before")
-    assert cards.card_text(rec_of(old), 1).startswith("✉️ Social lead: An email from before")
+    assert cards.card_text(rec_of(old), 1).startswith("✉️ An email from before")
     review = card("reply", title="Thank a reviewer", recipients=[{"place": "app store review", "handle": "11982735410"}])
-    assert cards.card_text(rec_of(review), 1).startswith("⭐ On the App Store · Social lead:")
+    assert cards.card_text(rec_of(review), 1).startswith("⭐ On the App Store · Thank a reviewer")
 
 
 def test_a_card_to_several_places_names_each_once_under_one_mark():

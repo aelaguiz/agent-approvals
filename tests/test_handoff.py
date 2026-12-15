@@ -722,7 +722,8 @@ def test_the_direct_message_says_who_handed_it_over_and_when_it_goes_back(team, 
     listener.Listener().sweep()
     rec, send = latest()
     blocks = slack.posts[-1][1]
-    assert "Sam handed you this card from Tester. It's yours to answer." in txt(blocks[0])
+    assert "Sam handed you this card. It's yours to answer." in txt(blocks[0])
+    assert "Sender unknown" in txt(blocks)
     assert "Why you" not in txt(blocks) and f"{RID}|1|notmine" not in values(blocks)
     assert f"{RID}|1|send_to_approver" in values(blocks) and f"{RID}|1|snooze_handoff" in values(blocks)
     assert f"If it's still waiting at Mon 3:00 pm, it goes back to Sam. · <{rec['link']}|Open it in #approvals>" in txt(blocks[-1])

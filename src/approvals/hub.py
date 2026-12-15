@@ -126,7 +126,9 @@ class Client:
         if proof and not self.supports_approval_asker:
             self.supports_approval_asker = self.call("GET", "/health")[1].get("approval_asker")
             if not self.supports_approval_asker:
-                raise store.Refused("The approvals hub has not enabled Pod Base chat attribution.")
+                if not store.ASKER_OPTIONAL.get():
+                    raise store.Refused("The approvals hub has not enabled Pod Base chat attribution.")
+                proof = None
         for attempt in range(len(RETRY_DELAYS) + 1):
             req = urllib.request.Request(self.url + path, data=data, method=method, headers=headers)
             if proof:
@@ -180,7 +182,8 @@ class Client:
 
     def put(self, rec, rev=None, media=None):
         """True when written; False when the record changed since it was read at rev."""
-        body = {"record": rec, "rev": rev, **({"media": media} if media else {})}
+        doc = {k: v for k, v in rec.items() if k != "sender_evidence"}
+        body = {"record": doc, "rev": rev, **({"media": media} if media else {})}
         return self.call("PUT", f"/records/{rec['id']}", body)[0] == 200
 
     def put_file(self, name, data, length=None):

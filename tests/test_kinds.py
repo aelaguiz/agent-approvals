@@ -67,8 +67,11 @@ def test_every_kind_validates_and_renders_within_slacks_limits(kind):
         txt(blocks)
     assert len(cards.see_view(rec, 1)["blocks"]) <= 100
     text = txt(cards.card_blocks(rec, 1, "open"))
-    frame = f"Part of: {card['part_of']}" if card["part_of"] else "Stands alone"
-    assert frame in text
+    if card["part_of"]:
+        assert f"Part of {card['part_of']}" in text
+    else:
+        assert "Part of" not in text
+    assert "Sender unknown" in text
     assert text.index("Your yes covers") < text.index("*Why:*")
 
 
@@ -125,7 +128,7 @@ def test_old_cards_without_the_new_fields_still_render():
     del rec["versions"][0]["card"]["part_of"]
     del rec["versions"][0]["card"]["stands"]
     blocks = cards.card_blocks(rec, 1, "open")
-    assert "Part of" not in txt(blocks) and "From Tester" in txt(blocks)
+    assert "Part of" not in txt(blocks) and "Sender unknown" in txt(blocks)
     assert values(blocks) == ["AP-0001|1|approve", "AP-0001|1|decline"]
 
 
@@ -604,12 +607,12 @@ def test_a_posted_card_gets_its_frame_and_status_lines_in_place(slack):
     assert len(rec["versions"]) == 1 and rec["decision"] is None and rec["outbox"] == []
     blocks = cards.card_blocks(rec, 1, "open")
     text = txt(blocks)
-    assert "Part of: Payers keep using what they paid for · Tester" in text and "From Tester" not in text
+    assert "Part of Payers keep using what they paid for" in text and "Sender unknown" in text
     assert "⏳ Waiting for the bank's cut-off" in text and values(blocks) == ["AP-0001|1|approve", "AP-0001|1|decline"]
     assert not [x for x in slack if "text" in x and "update" not in x]   # redrawn in place, nothing posted
     assert [x["update"] for x in slack if "update" in x] == ["1.1", "1.1"]
     cli.main(["status", "AP-0001", "--stands-alone"])
-    assert "Stands alone · Tester" in txt(cards.card_blocks(store.load("AP-0001"), 1, "open"))
+    assert "Part of" not in txt(cards.card_blocks(store.load("AP-0001"), 1, "open"))
 
 
 def test_the_launchers_name_wins_over_the_agents_own(tmp_path, monkeypatch, slack):

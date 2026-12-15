@@ -176,32 +176,34 @@ def _row_buttons(base, j, p, named):
 def _line(rec, day, detail=None, team=False, *, dashboard_links=False):
     """The card, linked, then one gray line; a card waiting on the approver's answer gets its buttons under them. A
     card no longer waiting is struck through."""
+    n = len(rec["versions"])
     emoji = cards.kind_mark(rec["versions"][-1]["card"])
+    sender = cards.sender_line(rec, n, visual=True)
     ts = core.card_ts(rec) if any(v.get("reopen_kind") for v in rec["versions"]) else rec["thread_ts"]
     link = f"<{slackapi.message_url(ts, **config.channel_args(rec))}|{rec['id']}>"
     rlink = cards.review_link(rec) if dashboard_links else None
     rlink_suffix = f" · {rlink}" if rlink else ""
     if team and cards.handed(rec):
-        send = cards.also_on(rec, len(rec["versions"]))
+        send = cards.also_on(rec, n)
         name = cards.esc(send["name"])
-        detail = f"{cards.esc(rec['agent'])} · with {name} since {_at(store.parse(send['at']), day)}"
+        detail = f"with {name} since {_at(store.parse(send['at']), day)}"
         if response := cards.responded(rec, send):
             detail += f" · {name} responded {_at(store.parse(response['at']), day)}"
         else:
             detail += f" · back to you {_at(store.parse(send['return_at']), day)}"
-        return [cards.md(f"{emoji} {link}  *{_title(rec)}*"), cards.ctx(detail + rlink_suffix), _buttons(rec)]
+        return [cards.md(f"{emoji} {link}  *{_title(rec)}*"), cards.ctx(f"{sender}\n{detail}{rlink_suffix}"), _buttons(rec)]
     if team or (detail is None and not waiting(rec)):
         outcome = "↩️ Back with you" if team and waiting(rec) else _outcome(rec, day)
-        return [cards.md(f"{emoji} ~{link}  {_title(rec)}~"), cards.ctx(outcome + rlink_suffix)]
+        return [cards.md(f"{emoji} ~{link}  {_title(rec)}~"), cards.ctx(f"{sender}\n{outcome}{rlink_suffix}")]
     if detail is None and rec["status"] not in WAITING:
-        detail = f"{cards.esc(rec['agent'])} · ⏳ waiting on you: {cards.esc(cards.on_you(rec)['text'])}"
+        detail = f"⏳ waiting on you: {cards.esc(cards.on_you(rec)['text'])}"
     buttons = []
     if detail is None:
         asked = "❓ asked you a question · " if rec["status"] == "question" else ""
-        detail = (f"{cards.esc(rec['agent'])} · {asked}since {_at(waiting_since(rec), day)}"
+        detail = (f"{asked}since {_at(waiting_since(rec), day)}"
                   f" · expires {_at(datetime.fromisoformat(rec['deadline']), day)}")
         buttons = [_buttons(rec)]
-    return [cards.md(f"{emoji} {link}  *{_title(rec)}*"), cards.ctx(detail + rlink_suffix)] + buttons
+    return [cards.md(f"{emoji} {link}  *{_title(rec)}*"), cards.ctx(f"{sender}\n{detail}{rlink_suffix}")] + buttons
 
 
 def render(st, records):
@@ -244,7 +246,8 @@ def render(st, records):
         head = [{"type": "divider"}, cards.md("⏰ *Closed with no answer since the last list*"),
                 cards.ctx("The agent dropped these. A reply in the card's thread reopens it.")] if i == 0 else []
         expired = _last(r, "expired") or datetime.fromisoformat(r["deadline"])
-        chunks.append(("closed", head + _line(r, day, None if r["status"] != "expired" else f"{cards.esc(r['agent'])} · closed {_at(expired, day)}", dashboard_links=use_dashboard_links)))
+        chunks.append(("closed", head + _line(r, day, None if r["status"] != "expired" else f"closed {_at(expired, day)}",
+                                             dashboard_links=use_dashboard_links)))
 
     top = [cards.ctx("🧪 *TEST list.* It covers TEST cards only and gets deleted after testing.")] if config.is_test_run() else []
     top.append(cards.md(f"{mention}{icon} *{headline}*"))
@@ -486,7 +489,9 @@ def summary(d, since, records, until=None):
     groups, counts = {}, {"A": 0, "B": 0, "C": 0}
     for r, c in sorted(yeses, key=lambda x: x[0]["id"]):
         link = _card_ref(r)
-        title = " ".join(str(r["title"]).split())
+        version = c.get("version") or 0
+        card = r["versions"][version - 1]["card"] if 0 < version <= len(r["versions"]) else None
+        title = " ".join(str(card["title"] if card else r["title"]).split())
         line = f"{link} {cards.esc(title if len(title) <= 90 else title[:89].rstrip() + '…')} — {cards.esc(core.one_line(c['why']))}"
         pick = (r.get("decision") or {}).get("choice") if live and cards.auto_approved(r) else None
         if pick:
@@ -499,7 +504,8 @@ def summary(d, since, records, until=None):
             line += f" · {label}"
         if rlink := cards.review_link(r):
             line += f" · {rlink}"
-        groups.setdefault(r["agent"], []).append(f"• {line}")
+        sender = cards.sender_line(r, version, visual=True)
+        groups.setdefault(sender, []).append(f"• {line}")
     n = len(yeses)
     if live:
         left = [(r, c) for r, c in latest.values() if c["call"] == "his"]
@@ -515,8 +521,9 @@ def summary(d, since, records, until=None):
                f"and {counts['C']} are still open or were withdrawn")
     top = [cards.ctx("🧪 *TEST summary.* It covers TEST cards only.")] if config.is_test_run() else []
     top += [cards.md(headline), cards.ctx(sub)]
-    # Each agent's name rides with its first line, so it never shows alone.
-    chunks = [(f"*{cards.esc(agent)}*\n" if i == 0 else "") + line for agent in sorted(groups) for i, line in enumerate(groups[agent])]
+    # Each sender's byline rides with its first card.
+    chunks = [(f"{sender}\n" if i == 0 else "") + line
+              for sender in sorted(groups) for i, line in enumerate(groups[sender])]
     room = cards.BLOCKS_MAX - len(top) - 3   # less "…and N more", the switch's line and its button
     body, more = _summary_sections(chunks, room - bool(team))
     if team:
@@ -528,7 +535,8 @@ def summary(d, since, records, until=None):
             handed = " · handed by you" if send.get("handed") else ""
             rlink = cards.review_link(r)
             rlink_suffix = f" · {rlink}" if rlink else ""
-            team_lines.append(f"• {link} {title} · {cards.esc(send['name'])}{handed} · {_team_outcome(r, send)}{rlink_suffix}")
+            sender = cards.sender_line(r, send["version"], visual=True)
+            team_lines.append(f"• {link} {title}\n{sender} · {cards.esc(send['name'])}{handed} · {_team_outcome(r, send)}{rlink_suffix}")
         team_lines[0] = f"👥 *{count} card{'s' if count != 1 else ''} also went to your team since yesterday morning*\n" + team_lines[0]
         part, left = _summary_sections(team_lines, room - len(body))
         body += part

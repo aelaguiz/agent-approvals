@@ -96,20 +96,20 @@ def test_cards_keep_origin_and_small_card_uses_main_buttons():
     rec = source_rec()
     rec["versions"][0]["card"]["quotes"] = [{"label": "Draft", "text": "hello " * 100, "edit": True}]
     full = cards.card_blocks(rec, 1)
-    assert "From your thread with Growth" in json.dumps(full) and "You:" in json.dumps(full)
+    assert "Original request" in json.dumps(full) and "You:" in json.dumps(full)
     small = cards.small_blocks(rec)
     main_buttons = cards._buttons(rec, 1)
     small_buttons = next(b["elements"] for b in small if b["type"] == "actions")
     assert small_buttons == main_buttons
     assert len(json.dumps(small)) < 5000
     rec["status"] = "revising"
-    assert "is changing it" in json.dumps(cards.small_blocks(rec))
+    assert "A revision is in progress" in json.dumps(cards.small_blocks(rec))
     rec["status"] = "pending"
     core.decide(rec, 1, "approved", "UAPPROVER")
     assert "Approved by" in json.dumps(cards.small_blocks(rec))
     rec["status"] = "done"
     rec["done"] = {"at": store.iso(), "text": "Posted"}
-    assert "Done by Tester" in json.dumps(cards.small_blocks(rec))
+    assert "Done" in json.dumps(cards.small_blocks(rec)) and "Sender unknown" in json.dumps(cards.small_blocks(rec))
     assert "A message" not in json.dumps(cards.card_blocks(rec, 1, "final"))
 
 
@@ -237,7 +237,7 @@ def test_small_terminal_states_name_who_or_deadline(status):
         rec["withdrawn"] = {"text": "Stopped", "at": store.iso(), **({"by": "UAPPROVER"} if status == "removed" else {})}
     text = json.dumps(cards.small_blocks(rec), ensure_ascii=False)
     expected = {"approved": "Approved by Sam", "declined": "Declined by Sam", "expired": "No answer by",
-                "withdrawn": "Withdrawn by Tester", "removed": "Removed from your list by Sam"}
+                "withdrawn": "Withdrawn", "removed": "Removed from your list by Sam"}
     assert expected[status] in text
     assert not any(b["type"] == "actions" for b in cards.small_blocks(rec))
 
@@ -261,11 +261,11 @@ def test_origin_quote_is_dropped_before_card_material():
         card["facts"] = [[str(i), "value"] for i in range(count)]
         base = dict(rec)
         base.pop("thread")
-        if len(cards.card_blocks(base, 1)) == 49:
+        if len(cards.card_blocks(base, 1)) == 50:
             break
     blocks = cards.card_blocks(rec, 1)
     assert len(blocks) <= 50 and "Your yes covers" in json.dumps(blocks)
-    assert "Open the thread" in json.dumps(blocks) and "A message" not in json.dumps(blocks)
+    assert rec["thread"]["link"] in json.dumps(blocks) and "A message" not in json.dumps(blocks)
 
 
 def test_refusal_for_small_button_goes_to_source_thread(monkeypatch):

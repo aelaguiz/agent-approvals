@@ -31,14 +31,14 @@ def submit(tmp_path, *flags, **card):
 
 def test_part_of_names_the_thing_the_card_decides(posts, tmp_path):
     submit(tmp_path, about="T-12")
-    assert "Part of: Pay the bills on time · T-12" in json.dumps(posts[0], ensure_ascii=False)
+    assert "Decides Pay the bills on time · T-12" in json.dumps(posts[0], ensure_ascii=False)
 
 
 def test_old_card_uses_dashboard_thing_when_redrawn(posts, tmp_path):
     rid = submit(tmp_path, about="T-12")
     store.update(rid, lambda r: r.update(basecamp=[{"url": "https://example.com/old-card"}]))
     rec = store.load(rid)
-    assert "Part of: Pay the bills on time · T-12" in json.dumps(cards.card_blocks(rec, 1, "final"), ensure_ascii=False)
+    assert "Decides Pay the bills on time · T-12" in json.dumps(cards.card_blocks(rec, 1, "final"), ensure_ascii=False)
     assert "https://example.com/old-card" not in json.dumps(cards.card_blocks(rec, 1, "final"))
 
 
@@ -67,38 +67,29 @@ def subject(**line):
             {"missing": False, "ask": None, "upkeep": None, "steps": [], **line}}
 
 
-def test_subject_with_a_top():
-    assert line(subject(steps=[{"id": "G-1", "title": "Keep the lights on"}])) == (
-        "Decides *Pay this bill* (T-12) · for *Keep the lights on* (G-1) · CFO")
-
-
-def test_subject_serving_amirs_ask():
-    assert line(subject(ask={"id": "A-1", "words": "Pay on time"})) == (
-        "Decides *Pay this bill* (T-12) · for Amir's ask “Pay on time” (A-1) · CFO")
-
-
-def test_subject_serving_company_upkeep():
-    assert line(subject(upkeep="tax")) == (
-        "Decides *Pay this bill* (T-12) · for the company's upkeep · a tax · CFO")
+@pytest.mark.parametrize("lineage", [
+    {"steps": [{"id": "G-1", "title": "Keep the lights on"}]},
+    {"ask": {"id": "A-1", "words": "Pay on time"}},
+    {"upkeep": "tax"},
+    {"missing": True},
+])
+def test_decision_line_names_its_subject_without_repeating_its_lineage(lineage):
+    assert line(subject(**lineage)).splitlines()[-1] == "Decides Pay this bill · T-12"
 
 
 def test_company_upkeep_as_subject():
-    assert line({"upkeep": "filing"}) == "Decides the company's upkeep · a filing · CFO"
-
-
-def test_subject_with_nothing_saying_what_it_is_for():
-    assert line(subject(missing=True)) == "Decides *Pay this bill* (T-12) · nothing says what T-12 is for · CFO"
+    assert line({"upkeep": "filing"}).splitlines()[-1] == "Decides company upkeep · a filing"
 
 
 def test_older_card_without_decides_keeps_part_of():
-    assert line(None) == "Part of: Pay the bills on time · T-12 · CFO"
+    assert line(None).splitlines()[-1] == "Decides Pay the bills on time · T-12"
 
 
-def test_process_stop_takes_precedence_over_subject():
+def test_process_stop_and_decision_are_independent():
     came = {"process": {"title": "Pay bills", "id": "PV-29"}, "stop": {"place": 4},
             "action": {"on": "Pay this bill"}}
-    assert line(subject(steps=[{"id": "G-1", "title": "Keep the lights on"}]), came) == (
-        "From Pay bills PV-29 · Stop 4 · Pay this bill · CFO")
+    assert line(subject(steps=[{"id": "G-1", "title": "Keep the lights on"}]), came).splitlines()[1:] == [
+        "Decides Pay this bill · T-12", "Process Pay bills · PV-29 · Stop 4 · Pay this bill"]
 
 
 def test_record_put_does_not_write_frame_line_facts(monkeypatch):

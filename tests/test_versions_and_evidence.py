@@ -155,7 +155,8 @@ def test_verified_chat_revises_under_its_own_name_and_keeps_the_asker(tmp_path, 
     def verify(*, required, terminal):
         assert required and not terminal
         return {"agent": "Revision chat", "session": "second-chat", "tool": "codex",
-                "member": "M-42", "proof": "verified-by-pod-base"}
+                "member": "M-42", "proof": "verified-by-pod-base",
+                "sender": {"member": "M-42", "role": "Editor", "team": "revision team"}}
 
     monkeypatch.setattr(cli, "_approval_asker", verify)
     cli.main(["revise", "AP-0001", card_file(tmp_path, **MONEY_REVISION)])
@@ -163,7 +164,7 @@ def test_verified_chat_revises_under_its_own_name_and_keeps_the_asker(tmp_path, 
     assert revised["reach"] == original_reach
     assert revised["agent"] == rec["agent"]
     assert revised["versions"][1]["author"] == "Revision chat"
-    assert any(p.get("broadcast") and p["text"].startswith("Revision chat posted v2") for p in slack)
+    assert any(p.get("broadcast") and p["text"].startswith("Editor for the revision team") for p in slack)
 
 
 def test_a_third_version_takes_down_the_second_ones_line_in_the_channel(tmp_path, slack, monkeypatch):
@@ -317,7 +318,7 @@ def test_a_version_after_his_reply_goes_under_it_as_one_line_not_a_whole_card(tm
     rec = store.load("AP-0001")
     assert not any(p.get("broadcast") for p in slack)   # no line in the channel
     posts = [p["text"] for p in slack if "text" in p]
-    assert posts == ["Tester updated the card (v2): Japan only, per your reply"]   # one line, no copy of the card
+    assert posts == [f"{cards.sender_line(rec, 2)} updated the card (v2): Japan only, per your reply"]
     v2 = rec["versions"][1]
     assert not v2.get("copy_ts") and not v2.get("line_ts")
     assert rec["events"][-1]["kind"] == "ack" and rec["events"][-1]["ts"]   # the dashboard shows the line once
