@@ -1207,7 +1207,8 @@ def repair_review_error(rec, deputy, review):
             or reach["session_id"] == (rec.get("reach") or {}).get("session_id")):
         return "Only the live deputy can review another agent's real repair release."
     c = card(rec)
-    if (rec.get("status") != "pending" or rec.get("type") != "feature" or c.get("type") != "feature"
+    card_type = rec.get("type")
+    if (rec.get("status") != "pending" or card_type not in ("feature", "content") or c.get("type") != card_type
             or any(c.get(k) for k in ("options", "parts", "items", "own_yes", "offer"))
             or rec.get("sleep") or rec.get("offer") or cards.also_on(rec, n) or _not_callable(rec, n)):
         return "A repair review covers a single pending release with no other decision or hold."

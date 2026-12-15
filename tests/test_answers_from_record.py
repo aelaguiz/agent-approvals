@@ -1096,8 +1096,21 @@ def repair(record, hub, monkeypatch, tmp_path):
     return review, ["call", RID, "--why", "The missing entry now appears.", "--repair-review", str(path)]
 
 
-def test_named_repair_needs_record_acceptance_and_shows_who_approved_it(repair, record, monkeypatch, capsys):
+@pytest.mark.parametrize("card_type,version,decision", [("feature", 1, "D-12"), ("content", 3, "AP-0012")])
+def test_named_repair_needs_record_acceptance_and_shows_who_approved_it(
+    repair, record, monkeypatch, capsys, card_type, version, decision,
+):
     review, argv = repair
+    if version == 3:
+        def content_release(rec):
+            rec["type"] = card_type
+            core.card(rec)["type"] = card_type
+            for n in (2, 3):
+                rec["versions"].append({**copy.deepcopy(rec["versions"][-1]), "n": n})
+        store.update(RID, content_release)
+        review.update(version=version, decision=decision)
+        with open(argv[-1], "w") as f:
+            json.dump(review, f)
     monkeypatch.setenv("PD_OWNER_SEAT", "area-approver")
     take = record.take
     def accept(request):
@@ -1117,6 +1130,31 @@ def test_named_repair_needs_record_acceptance_and_shows_who_approved_it(repair, 
     assert "Approved for Team lead by " + DEPUTY["agent"] in line
     assert review["decision"] in line and review["evidence"] in line
     assert record.rows[-1]["carried"] and not to(RID, "deputy")
+
+
+@pytest.mark.parametrize("document_type,card_type,parts", [
+    ("feature", "content", None),
+    ("content", "feature", None),
+    ("budget", "budget", None),
+    ("content", "content", [{"id": "extra", "title": "Approve a second decision"}]),
+])
+def test_repair_rejects_mixed_types_and_exclusions_at_submit_and_carry(
+    repair, hub, record, document_type, card_type, parts,
+):
+    review, argv = repair
+
+    def change_card(rec):
+        rec["type"] = document_type
+        core.card(rec).update(type=card_type, parts=parts)
+
+    store.update(RID, change_card)
+    with pytest.raises(SystemExit):
+        cli.main([*argv, "--approve"])
+    assert not record.rows
+    detail = dict(repair_review=review, deputy_agent=DEPUTY["agent"])
+    taken(record, "call:approve", via="deputy", detail=detail, words="Reviewed.")
+    hub.carry_waiting()
+    assert record.rows[-1].get("refused") and store.load(RID)["status"] == "pending"
 
 
 @pytest.mark.parametrize("args", [["--his"], ["--bounce"], ["--approve", "--pol", "POL-1"],
