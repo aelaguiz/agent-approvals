@@ -2029,7 +2029,10 @@ def process_comment_event(rec, item):
 
 
 def registered_asker_notice(rec, item):
-    return (bool(rec.get("asker")) and not item.get("to") and item["kind"] in REPLIES | {"decision", "taken_back"}
+    # A bounce is asked about only while the card is bounced. Only a retired maker's route names one.
+    return (bool(rec.get("asker")) and not item.get("to")
+            and (item["kind"] in REPLIES | {"decision", "taken_back"}
+                 or item["kind"] == "bounced" and rec.get("status") == "bounced")
             and not rec.get("transferred_from") and not replies_in_record(rec, item))
 
 
@@ -2042,8 +2045,9 @@ def registered_asker_unread(rec, item):
 
 
 def registered_asker_destination(rec, item, route):
+    # A retired maker's route names the card's current owner as member and the maker it was asked for as asker.
     if not ((route or {}).get("registered_asker") and registered_asker_unread(rec, item)
-            and route["member"] == rec.get("asker")):
+            and route.get("asker", route.get("member")) == rec.get("asker")):
         return None
     if "choice_event" in route and (route["choice_event"] != item.get("decision_event")
                                     or route["version"] != len(rec["versions"]) or rec["status"] != "approved"):

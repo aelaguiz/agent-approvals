@@ -2490,7 +2490,9 @@ def cmd_inbox(a):
                 and tuple(route[key] for key in fields) == identity)
 
     def route_refs(rec, theirs):
-        registered = bool(asker.get("member")) and asker["member"] == rec.get("asker")
+        # A retired maker's notices route to another seat, so a signed session asks about every card's unread ones.
+        # Only the record's route says which are this session's; the card list's own facts can be out of date.
+        registered = bool(asker.get("member"))
         if not (theirs or registered):
             return set()
         return {item["ref"] for item in rec.get("outbox", []) if core.needs_job_route(rec, item)
@@ -2564,6 +2566,11 @@ def cmd_inbox(a):
         if theirs or refs or any(roles.values()):
             waiting_cards.append((rec, own or a.all, theirs, refs))
     routes = store.decision_routes(candidates)
+    # Another seat's card is opened only when one of its notices routes to this session.
+    waiting_cards = [(rec, own, theirs, refs) for rec, own, theirs, refs in waiting_cards
+                     if theirs or any(roles.values()) or any(
+                         registered_here(rec, item, routes.get(f"{rec['id']}:{item['ref']}"))
+                         for item in rec.get("outbox", []) if item["ref"] in refs)]
 
     def claim(rid, own, theirs, refs):
         first = True
@@ -2605,6 +2612,9 @@ def cmd_show(a):
         v["card"] = dict(v.get("card") or {}, continues=prior)
     out = {"id": rec["id"], "approved_by": core.approved_by_text(rec)}
     out.update((k, v) for k, v in rec.items() if k not in out)
+    if owner := rec.get("continuing_owner"):
+        # A retired maker's card is reached through the owner its notices go to. The record keeps the maker's reach.
+        out["reach"] = {**owner, "continuing_owner": True}
     print(json.dumps(out, indent=1, ensure_ascii=False))
 
 
