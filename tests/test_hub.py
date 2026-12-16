@@ -6,6 +6,7 @@ own folder.
 """
 import io
 import json
+import threading
 from contextlib import redirect_stdout
 
 import pytest
@@ -23,6 +24,19 @@ def hubbox(tmp_home, monkeypatch):
     s.update(hub="hubbox", hub_url=f"http://127.0.0.1:{port}")
     config.CONFIG.write_text(json.dumps(s))
     monkeypatch.setenv("APPROVALS_MACHINE", "laptop")
+    in_hub = threading.local()
+    orig_handle = hub.Handler._handle
+    orig_machine = config.machine
+
+    def handle_as_hub(self, method):
+        in_hub.active = True
+        try:
+            return orig_handle(self, method)
+        finally:
+            in_hub.active = False
+
+    monkeypatch.setattr(hub.Handler, "_handle", handle_as_hub)
+    monkeypatch.setattr(config, "machine", lambda: "hubbox" if getattr(in_hub, "active", False) else orig_machine())
     yield srv
     srv.shutdown()
     srv.server_close()

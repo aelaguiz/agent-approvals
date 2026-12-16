@@ -774,12 +774,20 @@ def _write_role(path, role):
     os.replace(tmp, path)
 
 
+def _role_session(role):
+    return ((role or {}).get("reach") or {}).get("session_id")
+
+
 def local_reviewer():
     return _read_role(config.REVIEWER)
 
 
 def local_set_reviewer(rv):
+    prev = _role_session(local_reviewer())
     _write_role(config.REVIEWER, rv)
+    if (sid := _role_session(rv)) and sid != prev:
+        from . import core
+        core.requeue_role("reviewer")
 
 
 def local_deputy():
@@ -787,10 +795,14 @@ def local_deputy():
 
 
 def local_set_deputy(d):
+    prev = _role_session(local_deputy())
     if record():
         record().set_deputy(d)
     else:
         _write_role(config.DEPUTY, d)
+    if (sid := _role_session(d)) and sid != prev:
+        from . import core
+        core.requeue_role("deputy")
 
 
 def local_forks():
@@ -830,6 +842,7 @@ def forget_comment_post(answer_id):
 
 def local_inbox_count(session_id):
     """Count undelivered answers for a recorded session id without handing any out."""
+    from . import core
     families = local_forks()
     roles = {to: bool(role) and session_id == role["reach"].get("session_id")
              for to, role in (("reviewer", local_reviewer()), ("deputy", local_deputy()))}
@@ -840,6 +853,7 @@ def local_inbox_count(session_id):
                and families.get(r.get("session_id")) == families.get(session_id))
         count += sum(1 for i in rec.get("outbox", [])
                      if not i.get("delivered_at") and not i.get("seen_by_agent") and not i.get("job_decision_obsolete_at")
+                     and not core.suppressed(rec, i)
                      and (roles.get(i["to"], False) if i.get("to") else own))
     return count
 
