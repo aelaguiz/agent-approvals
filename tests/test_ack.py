@@ -154,3 +154,43 @@ def test_an_answer_or_ack_of_only_a_dash_or_nothing_is_refused_before_anything_p
             cli.main([cmd, "AP-0001", text])
         assert f"approvals {cmd} AP-0001 '<your line>'" in capsys.readouterr().err
     assert posted == []
+
+
+def test_a_warning_follows_the_signed_decision_not_the_support_seat():
+    rec = rec_with("decision")
+    item = rec["outbox"][-1]
+    route = {"member": "M-15"}
+    assert core.alarm_decision_scope(rec, item, route) == {
+        "version": 1, "decision_event": item["decision_event"], "decision_recipient": "M-15",
+    }
+    assert core.alarm_decision_scope(rec, dict(item, decision_event=999), route) == {}
+    assert core.alarm_decision_scope(rec, dict(item, to="a direct message"), route) == {}
+    item["delivered_at"] = store.iso()
+    actor = store.ACTOR.set("M-15")
+    try:
+        core.acknowledge(rec, "On it", "3.0")
+    finally:
+        store.ACTOR.reset(actor)
+    assert item["acked_by"] == "M-15"
+
+
+def test_real_action_quiets_only_that_warning_and_keeps_the_acknowledgment_separate(monkeypatch):
+    rec = rec_with("decision")
+    item = rec["outbox"][-1]
+    item["delivered_at"] = store.iso(store.now() - timedelta(minutes=30))
+    store.save(rec)
+    key = f"{rec['id']}:{item['ref']}"
+    calls, notes = [], []
+
+    def read(items, *, from_record, warnings):
+        calls.append((items, from_record, warnings))
+        return {key: {"obsolete": len(calls) == 1}}
+
+    monkeypatch.setattr(store, "decision_routes", read)
+    monkeypatch.setattr(listener.slackapi, "note", lambda ts, text, **kw: notes.append(text))
+    hub = listener.Listener.__new__(listener.Listener)
+    hub.warn_unacknowledged(store.load(rec["id"]))
+    assert calls == [([{"card": rec["id"], "ref": item["ref"]}], True, True)]
+    assert not notes and not store.load(rec["id"])["outbox"][-1].get("acked_at")
+    hub.warn_unacknowledged(store.load(rec["id"]))
+    assert len(notes) == 1

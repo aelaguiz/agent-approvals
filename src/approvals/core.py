@@ -270,6 +270,8 @@ def mark_acked(rec):
         unsent_bounce = item.get("kind") == "bounced" and rec.get("status") == "bounced"
         if item.get("needs_ack") and not item.get("acked_at") and (sent(item) or unsent_bounce):
             item["acked_at"] = now
+            if actor := store.ACTOR.get():
+                item["acked_by"] = actor
             if unsent_bounce and not item.get("delivered_at"):
                 item["delivered_at"] = now
             kinds.append(item["kind"])
@@ -1578,7 +1580,7 @@ def add_continuity_line(rec, prior):
 def take_replies(rec, replies, react_ts=None, by=None, pictures=(), comment_version=None):
     """replies: [(ts, text)] from one person who can answer, oldest first; pictures, the picture store names
     that came with them (a comment typed on the pod dashboard), given to the asker as `pd picture <name>` commands.
-    A comment_version keeps an explicit process chat on the version where the person wrote it."""
+    A comment_version records the conversation on that version without changing the decision or its open question."""
     texts = [t for _, t in replies]
     last_ts = react_ts or replies[-1][0]
     conversation_only = comment_version is not None
@@ -1924,6 +1926,8 @@ def overdue(records, now, decision_routes=None):
         paced = bool(head) and (rec["id"], head["ref"]) in hold
         for item in rec.get("outbox", []):
             route = decision_routes.get(f"{rec['id']}:{item['ref']}")
+            if (route or {}).get("obsolete"):
+                continue
             if (route or {}).get("registered_asker"):
                 target = registered_asker_destination(rec, item, route)
                 if (target and item.get("registered_asker_wake") != target and not item.get("alarmed_at")
@@ -1951,6 +1955,27 @@ def overdue(records, now, decision_routes=None):
                 continue
             out.append((rec, item, reason))
     return out
+
+
+def alarm_decision_scope(rec, item, route):
+    """The decision recipient can differ from the seat that receives the alarm."""
+    index = item.get("decision_event")
+    events = rec.get("events", [])
+    if (item.get("kind") != "decision" or item.get("to") or type(index) is not int
+            or not 0 <= index < len(events)):
+        return {}
+    event = events[index]
+    version = event.get("version")
+    if event.get("kind") not in ("decision", "part") or type(version) is not int:
+        return {}
+    destination = (item.get("job_decision_target") or item.get("process_route")
+                   or item.get("registered_asker_wake") or route or {})
+    recipient = destination.get("member")
+    if not recipient and not rec.get("transferred_from"):
+        recipient = rec.get("asker")
+    if not isinstance(recipient, str) or not re.fullmatch(r"M-[1-9][0-9]*", recipient):
+        return {}
+    return {"version": version, "decision_event": index, "decision_recipient": recipient}
 
 
 def needs_job_route(rec, item):

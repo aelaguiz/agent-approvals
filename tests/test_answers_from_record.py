@@ -69,6 +69,9 @@ class FakeRecord:
     def process_card_route(self, card):
         return None
 
+    def decision_routes(self, items, *, warnings=False):
+        return {}
+
     def process_notices(self, items):
         return {}
 
@@ -648,6 +651,46 @@ def test_a_comment_is_posted_in_the_thread_and_reaches_the_asker_as_his_reply(hu
     [said] = asker_texts()
     assert "replied on the pod dashboard" in said and "why does this need a backend change?" in said
     assert record.rows[0]["carried"]
+
+
+@pytest.mark.parametrize("quote,thread", [("reply_to", "1.1"), ("unresolved_reply_to", None), ("reply_event", "1.1")])
+def test_a_personal_reply_keeps_the_signed_round_and_open_question(hub, record, slack, monkeypatch, quote, thread):
+    card()
+    question = {"text": "What budget should we use?"}
+
+    def waiting(rec):
+        rec.update(status="question", open_question=question, thread_ts=thread)
+        rec["versions"].append({**rec["versions"][0], "n": 2})
+
+    store.update(RID, waiting)
+    posting(slack, monkeypatch)
+    monkeypatch.setattr(hub, "copy_to_source", lambda *_: pytest.fail("Copied a personal reply to the source thread"))
+    monkeypatch.setattr(core, "conversation_send", lambda *_: pytest.fail("Forwarded a personal reply to the delegate"))
+    detail = {quote: 42, "recipients": ["M-7"], "named_recipients": ["M-7"]}
+    aid = taken(record, "comment", n=1, words="Can you check the dates?", detail=detail)
+    hub.carry_waiting()
+    hub.carry_waiting()
+
+    rec = store.load(RID)
+    assert hub.outcomes[aid] is None and record.rows[0]["carried"] and record.rows[0]["detail"] == detail
+    assert rec["status"] == "question" and rec["open_question"] == question and rec["decision"] is None
+    [reply] = [event for event in rec["events"] if event.get("answer") == aid]
+    assert (reply["kind"], reply["version"], reply["ts"], reply["actor"], reply["text"]) == (
+        "comment", 1, "9.1" if thread else None, APPROVER, "Can you check the dates?")
+    item = reply_item(rec, "comment")
+    assert rec["events"][item["decision_event"]] == reply
+    assert slack.notes == ([(thread, "💬 Sam replied on the card:\n> Can you check the dates?")] if thread else [])
+
+
+def test_an_untargeted_comment_answers_the_open_question(hub, record, slack, monkeypatch):
+    card()
+    store.update(RID, lambda rec: rec.update(status="question", open_question={"text": "What budget should we use?"}))
+    posting(slack, monkeypatch)
+    assert carried(hub, record, "comment", words="$500") is None
+    rec = store.load(RID)
+    assert rec["status"] == "revising" and rec["open_question"] is None
+    reply = rec["events"][reply_item(rec, "answer")["decision_event"]]
+    assert (reply["kind"], reply["version"], reply["ts"], reply["text"]) == ("answer", 1, "9.1", "$500")
 
 
 def test_a_comments_pictures_are_posted_under_his_words_and_given_to_the_asker(hub, record, slack, monkeypatch):

@@ -1081,13 +1081,25 @@ class Listener:
                 and store.now() - datetime.fromisoformat(i["delivered_at"]) >= timedelta(minutes=ACK_MINUTES)]
         if not late:
             return
-        refs = {i["ref"] for i in late}
+        rid = rec["id"]
+        routes = store.decision_routes([
+            {"card": rid, "ref": item["ref"]} for item in late if item["kind"] == "decision"
+        ], from_record=True, warnings=True)
+        refs = {i["ref"] for i in late if not (routes.get(f"{rid}:{i['ref']}") or {}).get("obsolete")}
+        if not refs:
+            return
 
         def mark(r):
+            warned = []
             for i in r["outbox"]:
-                if i["ref"] in refs:
+                if (i["ref"] in refs and not i.get("acked_at")
+                        and not i.get("ack_warned") and not i.get("job_decision_target")):
                     i["ack_warned"] = True
-        store.update(rec["id"], mark)
+                    warned.append(i)
+            return warned
+        late = store.update(rid, mark)
+        if not late:
+            return
         first = min(datetime.fromisoformat(i["delivered_at"]) for i in late)
         names = {i.get("answerer") for i in late}
         whose = "your " if names == {None} else f"{late[0]['answerer']}'s " if len(names) == 1 else "the "
@@ -1551,7 +1563,9 @@ class Listener:
                 rec = store.load(rid)
                 what = self.hand_back_action(rec, what) if isinstance(what, str) else ""
                 if what == "comment":
-                    pictures = (a.get("detail") or {}).get("pictures") or []
+                    detail = a.get("detail") or {}
+                    pictures = detail.get("pictures") or []
+                    linked = any(key in detail for key in ("reply_to", "unresolved_reply_to", "reply_event"))
                     source = store.record() if via == "dashboard" else None
                     route = source.process_card_route(rid) if source else None
                     if core.process_owns_route(route):
@@ -1563,7 +1577,8 @@ class Listener:
                         store.update(rid, keep_comment)
                         r, follow_up = "ok", self.refresh_list
                     else:
-                        r, follow_up = self.comment(rec, user, words or "", a["id"], pictures)
+                        r, follow_up = self.comment(rec, user, words or "", a["id"], pictures,
+                                                    comment_version=n if linked else None)
                 elif what in ("change", "edit", "items", "send_to_approver") or re.fullmatch(r"p[1-9][0-9]*:change", what):
                     r, follow_up = self.submit(rec, n, what, words or "", user, f"answer:{a['id']}", a.get("items"))
                 else:
@@ -1698,10 +1713,10 @@ class Listener:
 
         return r, follow_up
 
-    def comment(self, rec, user, words, answer_id, pictures=()):
-        """A comment typed on the pod dashboard, which is to the asker his reply in the card's thread: posted in the
-        thread first, as the line the hub posts for a note from the dashboard, and that post's Slack id is the reply's,
-        so 📨 lands on it and the dashboard shows the line once. Then it is a reply like any other, by the card's state.
+    def comment(self, rec, user, words, answer_id, pictures=(), *, comment_version=None):
+        """Keep the dashboard comment, with a copy in the card's Slack thread if it has one. The event uses the
+        Slack post's id so the dashboard shows the line once. A signed reply to a message stays on its original
+        version and the record addresses it. Other replies follow the card's state.
         Slack refusing the post refuses the comment, in Slack's words. Posted once: the post's id is kept in the hub's
         own folder until the write that carries the comment out lands (store.comment_post), so a pass whose write
         couldn't be made, the record down or the hub restarted between the two, writes it on a later pass with that
@@ -1714,9 +1729,11 @@ class Listener:
         if not rec.get("thread_ts") and core.VIA.get() == "dashboard":
             # The record already holds the answer and pictures. There is no
             # provider message to post, identify, react to, or copy back.
-            store.update(rid, lambda r: core.take_replies(r, [(None, words)], by=user, pictures=pictures))
+            store.update(rid, lambda r: core.take_replies(r, [(None, words)], by=user, pictures=pictures,
+                                                          comment_version=comment_version))
             return "ok", self.refresh_list
-        name = core.answerer(rec, {"by": user, "version": len(rec["versions"])})
+        version = comment_version if comment_version is not None else len(rec["versions"])
+        name = core.answerer(rec, {"by": user, "version": version})
         images = [p for p in pictures if not cards.is_video(p)]
         videos = [p for p in pictures if cards.is_video(p)]
         text = f"💬 {cards.esc(name)} replied on the card:" + (f"\n{cards.quoted(words)}" if words else "")
@@ -1745,8 +1762,9 @@ class Listener:
                 return (resp.get("error") if hasattr(resp, "get") else None) or str(e), None
             store.keep_comment_post(answer_id, ts)
         def apply(r):
-            dm = core.conversation_send(r) if user == config.card_target(r)["approver"] else None
-            return core.take_replies(r, [(ts, words)], by=user, pictures=pictures), dm
+            dm = (core.conversation_send(r)
+                  if comment_version is None and user == config.card_target(r)["approver"] else None)
+            return core.take_replies(r, [(ts, words)], by=user, pictures=pictures, comment_version=comment_version), dm
         try:
             kind, dm = store.update(rid, apply)
         except store.Refused:   # the record refused the write: the answer is refused, and no pass comes back to it
@@ -1756,8 +1774,9 @@ class Listener:
         log.info("%s: comment from %s on the pod dashboard -> %s", rid, name, kind)
 
         def follow_up():
-            self.copy_to_source(store.load(rid), words, f"answer:{answer_id}", store.now(), name)
-            core.post_to_teammate(rid, dm, text)
+            if comment_version is None:
+                self.copy_to_source(store.load(rid), words, f"answer:{answer_id}", store.now(), name)
+                core.post_to_teammate(rid, dm, text)
             if store.load(rid).get("card_dirty"):
                 self.try_refresh(rid)
             self.refresh_list()
@@ -1922,11 +1941,18 @@ class Listener:
         now = store.now()
         routes = self.due_routes(records)
         record_failure = None
-        for rec, item, reason in core.overdue(records, now, routes):
+        overdue = core.overdue(records, now, routes)
+        decisions = store.decision_routes([
+            {"card": rec["id"], "ref": item["ref"]} for rec, item, _ in overdue if item["kind"] == "decision"
+        ], from_record=True, warnings=True)
+        for rec, item, reason in overdue:
             if rec.get("test") and not config.is_test_run():
                 continue
             rid, ref = rec["id"], item["ref"]
-            route = routes.get(f"{rid}:{ref}")
+            key = f"{rid}:{ref}"
+            route = decisions.get(key) or routes.get(key)
+            if (route or {}).get("obsolete"):
+                continue
 
             def mark(r):
                 i = next(i for i in r["outbox"] if i["ref"] == ref)
@@ -1972,6 +1998,7 @@ class Listener:
                     "message": paragraph,
                     "card_id": rid,
                     "machine": machine,
+                    **core.alarm_decision_scope(r, i, route),
                 }
                 try:
                     rec_store = store.record()
