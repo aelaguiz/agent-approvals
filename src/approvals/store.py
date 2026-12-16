@@ -176,28 +176,6 @@ def save(rec):
         local_put(rec)
 
 
-def local_update(rid, fn, media=None):
-    """Load, change with fn(rec), and save directly where the hub keeps records (never over hub_client).
-    Skips saving when fn returns False."""
-    if record():
-        h = _RecordAsHub()
-        for _ in range(UPDATE_TRIES):
-            rec, rev = h.read(rid)
-            result = fn(rec)
-            if result is False:
-                return False
-            if h.put(rec, rev, media):
-                return result
-        raise StoreError(f"{rid} kept changing on the hub while this tried to change it; try again")
-    with locked():
-        rec = local_read(rid)[0]
-        result = fn(rec)
-        if result is False:
-            return False
-        _write(rec)
-        return result
-
-
 def update(rid, fn, media=None):
     """Load, change with fn(rec), save. Returns fn's result. media goes with the write, as in create()."""
     h = hub_client()

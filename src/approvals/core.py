@@ -1846,17 +1846,14 @@ def _held_for_role(rec, item, to):
 def requeue_role(to):
     """Bring backed-off notices for a role forward when a new session takes over the role."""
     def _requeue(rec):
-        changed = False
         for item in rec.get("outbox", []):
             if _held_for_role(rec, item, to):
                 item.update(attempts=0, next_try=store.iso())
-                changed = True
-        return changed
 
     for rec in store.local_all(shared=True):
         if any(_held_for_role(rec, item, to) for item in rec.get("outbox", [])):
             try:
-                store.local_update(rec["id"], _requeue)
+                store.update(rec["id"], _requeue)
             except FileNotFoundError:
                 pass
 

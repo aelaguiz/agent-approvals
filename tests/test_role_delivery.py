@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from approvals import cli, config, core, listener, reach, router, store
+from approvals import cli, config, core, hub, listener, reach, router, store
 from samples import SAMPLES
 from test_answers_from_record import FakeRecord
 from test_cards_store import make_rec
@@ -123,7 +123,7 @@ def test_human_replies_decisions_withdrawals_and_takebacks_still_deliver_behind_
     assert _role_due(rec5) == [["AP-0005", dep_wd]]
 
 
-def test_new_deputy_session_drains_backed_off_notices_immediately_over_hub(hubbox):
+def test_new_deputy_session_drains_backed_off_notices_immediately_over_hub(hubbox, monkeypatch):
     """Backed-off notices become due at once on PUT /deputy when session changes,
     while decided postings, inbox_only items, and asker backoffs stay untouched."""
     store.set_deputy({"reach": dict(DEPUTY, machine="laptop"), "live": True, "test": False, "since": store.iso()})
@@ -161,8 +161,18 @@ def test_new_deputy_session_drains_backed_off_notices_immediately_over_hub(hubbo
     store.set_deputy({"reach": dict(DEPUTY, machine="laptop"), "live": False, "test": False, "since": store.iso()})
     assert client.due("laptop")[0] == []
 
-    # A NEW deputy session registers: backed-off open deputy notices drain immediately.
+    # A NEW deputy session registers: backed-off open deputy notices drain immediately,
+    # and the hub writes locally via store.update without looping back over HTTP.
+    http_calls = []
+    orig_call = hub.Client.call
+
+    def spy_call(self, method, path, *args, **kwargs):
+        http_calls.append((method, path))
+        return orig_call(self, method, path, *args, **kwargs)
+
+    monkeypatch.setattr(hub.Client, "call", spy_call)
     store.set_deputy({"reach": dict(DEPUTY, session_id="sid-dep-2", machine="laptop"), "live": True, "test": False, "since": store.iso()})
+    assert http_calls == [("PUT", "/deputy")]
     due_now = client.due("laptop")[0]
     p_ref = next(i["ref"] for i in store.load(pending["id"])["outbox"] if i.get("to") == "deputy")
     a_dep_ref = next(i["ref"] for i in store.load(with_asker["id"])["outbox"] if i.get("to") == "deputy")
@@ -201,7 +211,7 @@ def test_new_reviewer_session_and_record_backed_deputy_drain_immediately(tmp_hom
     })
     assert core.to_deliver([store.load("AP-0001")], "worker", store.reviewer(), None)[0] == [["AP-0001", rev_ref]]
 
-    # Record-backed hub drains via local_update -> _RecordAsHub.
+    # Record-backed hub drains via store.update -> _RecordAsHub.
     fake = FakeRecord()
     monkeypatch.setattr(store, "record", lambda: fake)
     config.forget_lists()
