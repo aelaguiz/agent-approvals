@@ -204,7 +204,7 @@ def test_cmd_read_withholds_receipt_when_experiment_model_missing(tmp_path, monk
     monkeypatch.setattr(
         reader,
         "run",
-        lambda brief, which: subprocess.CompletedProcess(
+        lambda brief, which, company: subprocess.CompletedProcess(
             ["claude"], 0, stdout="HE WOULD STOP AT:\nnowhere\nSHOULD THIS CARD EXIST YET: yes\n", stderr=""
         ),
     )

@@ -106,7 +106,7 @@ def draft_file(tmp_path, why, **fields):
 
 
 def test_read_gives_the_reader_citations_and_prints_the_same_attribution(prior, tmp_path, monkeypatch, capsys):
-    def run(brief, which):
+    def run(brief, which, company):
         assert ("<cited_cards>\n- AP-2801 (approved · approved for Owner by his deputy, Sam (deputy)): Run the preview\n"
                 "</cited_cards>\n\n<card>") in brief
         assert "AP-9999" not in brief.split("</cited_cards>", 1)[0]

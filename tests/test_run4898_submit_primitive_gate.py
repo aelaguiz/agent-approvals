@@ -122,7 +122,7 @@ def test_reader_auto_fallback_and_reader_unavailable_outage_escape(tmp_path, mon
 
     seen_backends = []
 
-    def fake_run(brief, which):
+    def fake_run(brief, which, company):
         seen_backends.append(which)
         if which == "claude":
             return subprocess.CompletedProcess(["claude"], 1, stdout="", stderr="Not logged in")
@@ -159,7 +159,7 @@ def test_cmd_read_does_not_record_receipt_without_valid_primitive_check(tmp_path
     monkeypatch.setattr(
         reader,
         "run",
-        lambda brief, which: subprocess.CompletedProcess(["reader"], 0, stdout="HE WOULD STOP AT:\nnowhere\n", stderr=""),
+        lambda brief, which, company: subprocess.CompletedProcess(["reader"], 0, stdout="HE WOULD STOP AT:\nnowhere\n", stderr=""),
     )
 
     # Card missing primitive_check: approvals read runs but writes NO receipt.
@@ -187,7 +187,7 @@ def test_cmd_read_withholds_receipt_and_exits_nonzero_when_reader_flags_no(tmp_p
     monkeypatch.setattr(
         reader,
         "run",
-        lambda brief, which: subprocess.CompletedProcess(
+        lambda brief, which, company: subprocess.CompletedProcess(
             ["reader"],
             0,
             stdout="HE WOULD STOP AT:\nnowhere\nSHOULD THIS CARD EXIST YET: no: upstream surface is being retired.\n",

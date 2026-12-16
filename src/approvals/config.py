@@ -200,6 +200,16 @@ def homes():
     return [ROOT] + sorted(p.parent for p in ROOT.glob("*/config.json"))
 
 
+def reader_company(settings):
+    """The selected workspace owns the read, even in the reader's empty temporary folder."""
+    if not CONFIG.is_file():
+        return None
+    if HOME == ROOT and settings.get("id_prefix") == "AP":
+        return "pokerskill"
+    if HOME == ROOT / "cratejoy" and settings.get("id_prefix") == "CJ":
+        return "cratejoy"
+
+
 def choose(request_id=None, cwd=None):
     """The folder of the workspace a command is for: the one whose numbers the request carries, else the one
     whose folders hold the agent's working folder, else session env signals, else fail closed on multi-tenant

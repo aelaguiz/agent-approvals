@@ -465,10 +465,11 @@ def cmd_read(a):
         raise SystemExit(2)
     which = a.reader or ("claude" if "CLAUDECODE" in os.environ else "codex")
     fallback = None if a.reader else ("codex" if which == "claude" else "claude")
+    company = config.reader_company(settings)
 
     def _run_with_fallback(brief):
         try:
-            res = reader.run(brief, which)
+            res = reader.run(brief, which, company)
             if res.returncode == 0 or not fallback:
                 return res
             first_err = f"{which} exited {res.returncode}"
@@ -477,7 +478,7 @@ def cmd_read(a):
                 raise
             first_err = str(e)
         print(f"Reader fallback: {which} failed ({first_err}); retrying with {fallback}.", file=sys.stderr)
-        return reader.run(brief, fallback)
+        return reader.run(brief, fallback, company)
 
     with ThreadPoolExecutor(max_workers=len(briefs)) as pool:
         futures = [pool.submit(_run_with_fallback, brief) for brief in briefs]

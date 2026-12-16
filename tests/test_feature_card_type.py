@@ -48,7 +48,7 @@ def test_read_with_type_feature_runs_6_intuition_preflight_and_lists_artifacts(t
 
     seen_briefs = []
 
-    def fake_run(brief, which):
+    def fake_run(brief, which, company):
         seen_briefs.append(brief)
         return subprocess.CompletedProcess(
             ["claude"],

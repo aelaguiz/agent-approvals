@@ -474,14 +474,25 @@ def brief(card, settings, cited=None):
     return out + suffix
 
 
-def run(brief_text, reader):
+def run(brief_text, reader, company=None):
     env = os.environ.copy()
     env["PD_LAUNCH_KIND"] = "approvals_cold_read"
-    if not env.get("PD_OWNER_SEAT") and env.get("AGENT_ID"):
-        env["PD_OWNER_SEAT"] = env["AGENT_ID"]
-    if not env.get("PD_OWNER_POD") and env.get("PD_OWNER_SEAT") and "-" in env["PD_OWNER_SEAT"]:
-        env["PD_OWNER_POD"] = env["PD_OWNER_SEAT"].split("-", 1)[0]
+    parent_company = env.pop("PD_OWNER_COMPANY", None)
+    if company:
+        env["PD_OWNER_COMPANY"] = company
+        # Work and process numbers are local to the commissioning company.
+        if parent_company != company:
+            for key in ("PD_OWNER_POD", "PD_OWNER_SEAT", "PD_OWNER_MEMBER", "PD_FOR", "PD_PROCESS"):
+                env.pop(key, None)
+    if not company or parent_company == company:
+        if not env.get("PD_OWNER_SEAT") and env.get("AGENT_ID"):
+            env["PD_OWNER_SEAT"] = env["AGENT_ID"]
+        # A standalone member's hyphenated seat does not name a pod.
+        if not env.get("PD_OWNER_POD") and not (company and env.get("PD_OWNER_MEMBER")):
+            if "-" in env.get("PD_OWNER_SEAT", ""):
+                env["PD_OWNER_POD"] = env["PD_OWNER_SEAT"].split("-", 1)[0]
     if reader == "claude":
+        env.pop("AIMGR_CLAUDE_LAUNCH_SCOPE", None)
         cmd = ["claude", "-p", "--model", "opus", "--effort", "medium", "--tools", "",
                "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}',
                "--permission-mode", "manual", "--permission-prompts", "none"]

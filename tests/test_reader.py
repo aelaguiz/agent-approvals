@@ -143,6 +143,48 @@ def test_reader_command_and_isolation(which, monkeypatch):
         assert cmd == start + ["exec", "--skip-git-repo-check", "-m", "gpt-6.1-terra", "-c", 'model_reasoning_effort="xhigh"', "-"]
 
 
+@pytest.mark.parametrize("folder,prefix,expected", [
+    ("cratejoy", "CJ", "cratejoy"), ("", "AP", "pokerskill"),
+    ("other", "CJ", None), ("cratejoy", "AP", None),
+])
+def test_read_fallbacks_keep_the_selected_workspace_and_standalone_seat(folder, prefix, expected, monkeypatch):
+    root = config.HOME
+    monkeypatch.setattr(config, "ROOT", root)
+    config.use(root / folder)
+    config.HOME.mkdir(exist_ok=True)
+    config.CONFIG.write_text(json.dumps({"id_prefix": prefix, "approver_name": "Sam"}))
+    monkeypatch.setenv("APPROVALS_HOME", str(config.HOME))
+    monkeypatch.setenv("PD_OWNER_COMPANY", "pokerskill")
+    monkeypatch.setenv("AIMGR_CLAUDE_LAUNCH_SCOPE", "parent's launch")
+    monkeypatch.setenv("PD_FOR", "ST-123")
+    monkeypatch.setenv("PD_PROCESS", "PV-4")
+    monkeypatch.setenv("PD_OWNER_MEMBER", "M-4")
+    monkeypatch.setenv("PD_OWNER_SEAT", "area-editor")
+    monkeypatch.delenv("PD_OWNER_POD", raising=False)
+    monkeypatch.delenv("CLAUDECODE", raising=False)
+    monkeypatch.setattr(reader.shutil, "which", lambda name: "aim")
+    calls = []
+
+    def run(cmd, *, env, cwd, **kw):
+        assert not list(Path(cwd).iterdir())
+        assert env["PD_LAUNCH_KIND"] == "approvals_cold_read"
+        assert env.get("PD_OWNER_COMPANY") == expected
+        assert env.get("PD_FOR") == (None if expected == "cratejoy" else "ST-123")
+        assert env.get("PD_PROCESS") == (None if expected == "cratejoy" else "PV-4")
+        if cmd[0] == "claude":
+            assert "AIMGR_CLAUDE_LAUNCH_SCOPE" not in env
+        assert env.get("PD_OWNER_MEMBER") == (None if expected == "cratejoy" else "M-4")
+        assert env.get("PD_OWNER_SEAT") == (None if expected == "cratejoy" else "area-editor")
+        assert env.get("PD_OWNER_POD") == (None if expected else "area")
+        calls.append(cmd[0])
+        return subprocess.CompletedProcess(cmd, int(cmd[0] != "claude"), stdout="read\n", stderr="")
+
+    monkeypatch.setattr(reader.subprocess, "run", run)
+    Path("card.json").write_text("{}")
+    cli.main(["read", "card.json"])
+    assert calls == ["aim", "codex", "claude"]
+
+
 def test_codex_reader_uses_the_machines_own_login_when_ai_manager_refuses(monkeypatch):
     calls = []
     pooled = SimpleNamespace(returncode=1, stdout="pooled output", stderr="pooled error")
@@ -218,11 +260,17 @@ def test_readers_run_together_and_results_are_in_file_order(tmp_path, monkeypatc
         (tmp_path / f"{name}.json").write_text(json.dumps({"title": name}))
     barrier = threading.Barrier(2, timeout=5)
     calls = []
-    def fake_run(brief, which):
-        calls.append(which)
+    directories = set()
+    def fake_run(cmd, *, input, env, cwd, **kw):
+        assert env["PD_OWNER_COMPANY"] == "pokerskill"
+        assert not list(Path(cwd).iterdir())
+        directories.add(cwd)
+        calls.append(cmd[0])
         barrier.wait()
-        return SimpleNamespace(returncode=0, stdout="first\n" if "TITLE: a" in brief else "second\n")
-    monkeypatch.setattr(reader, "run", fake_run)
+        return SimpleNamespace(returncode=0, stdout="first\n" if "TITLE: a" in input else "second\n")
+    monkeypatch.setattr(config, "ROOT", config.HOME)
+    monkeypatch.setattr(reader.shutil, "which", lambda name: None)
+    monkeypatch.setattr(reader.subprocess, "run", fake_run)
     monkeypatch.setenv("CLAUDECODE", "1")
     monkeypatch.delenv("SLACK_BOT_TOKEN", raising=False)
     monkeypatch.delenv("SLACK_APP_TOKEN", raising=False)
@@ -231,6 +279,7 @@ def test_readers_run_together_and_results_are_in_file_order(tmp_path, monkeypatc
     assert capsys.readouterr().out == "a.json:\nfirst\nb.json:\nsecond\n"
     cli.main(["read", "a.json", "b.json", "--with", "codex"])
     assert calls[-2:] == ["codex", "codex"]
+    assert len(directories) == 4 and not any(Path(d).exists() for d in directories)
 
 
 @pytest.mark.parametrize("error", [subprocess.TimeoutExpired("codex", 300, output=b"partial output"),
