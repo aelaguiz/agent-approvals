@@ -480,15 +480,15 @@ def run(brief_text, reader, company=None):
     parent_company = env.pop("PD_OWNER_COMPANY", None)
     if company:
         env["PD_OWNER_COMPANY"] = company
-        # Work and process numbers are local to the commissioning company.
-        if parent_company != company:
-            for key in ("PD_OWNER_POD", "PD_OWNER_SEAT", "PD_OWNER_MEMBER", "PD_FOR", "PD_PROCESS"):
-                env.pop(key, None)
-    if not company or parent_company == company:
+    # Scope IDs belong to the workspace that commissioned this read.
+    if not company or parent_company != company:
+        for key in ("PD_OWNER_POD", "PD_OWNER_SEAT", "PD_OWNER_MEMBER", "PD_FOR", "PD_PROCESS"):
+            env.pop(key, None)
+    else:
         if not env.get("PD_OWNER_SEAT") and env.get("AGENT_ID"):
             env["PD_OWNER_SEAT"] = env["AGENT_ID"]
         # A standalone member's hyphenated seat does not name a pod.
-        if not env.get("PD_OWNER_POD") and not (company and env.get("PD_OWNER_MEMBER")):
+        if not env.get("PD_OWNER_POD") and not env.get("PD_OWNER_MEMBER"):
             if "-" in env.get("PD_OWNER_SEAT", ""):
                 env["PD_OWNER_POD"] = env["PD_OWNER_SEAT"].split("-", 1)[0]
     if reader == "claude":

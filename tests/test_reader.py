@@ -160,6 +160,9 @@ def test_read_fallbacks_keep_the_selected_workspace_and_standalone_seat(folder, 
     monkeypatch.setenv("PD_PROCESS", "PV-4")
     monkeypatch.setenv("PD_OWNER_MEMBER", "M-4")
     monkeypatch.setenv("PD_OWNER_SEAT", "area-editor")
+    monkeypatch.setenv("AGENT_ID", "other-seat")
+    monkeypatch.setenv("POD_DASHBOARD_AGENT_TOKEN_FILE", "/cache/other-seat.txt")
+    monkeypatch.setenv("PD_PARENT_SESSION_ID", "parent-session")
     monkeypatch.delenv("PD_OWNER_POD", raising=False)
     monkeypatch.delenv("CLAUDECODE", raising=False)
     monkeypatch.setattr(reader.shutil, "which", lambda name: "aim")
@@ -169,13 +172,15 @@ def test_read_fallbacks_keep_the_selected_workspace_and_standalone_seat(folder, 
         assert not list(Path(cwd).iterdir())
         assert env["PD_LAUNCH_KIND"] == "approvals_cold_read"
         assert env.get("PD_OWNER_COMPANY") == expected
-        assert env.get("PD_FOR") == (None if expected == "cratejoy" else "ST-123")
-        assert env.get("PD_PROCESS") == (None if expected == "cratejoy" else "PV-4")
+        same_company = expected == "pokerskill"
+        assert env.get("PD_FOR") == ("ST-123" if same_company else None)
+        assert env.get("PD_PROCESS") == ("PV-4" if same_company else None)
         if cmd[0] == "claude":
             assert "AIMGR_CLAUDE_LAUNCH_SCOPE" not in env
-        assert env.get("PD_OWNER_MEMBER") == (None if expected == "cratejoy" else "M-4")
-        assert env.get("PD_OWNER_SEAT") == (None if expected == "cratejoy" else "area-editor")
-        assert env.get("PD_OWNER_POD") == (None if expected else "area")
+        assert env.get("PD_OWNER_MEMBER") == ("M-4" if same_company else None)
+        assert env.get("PD_OWNER_SEAT") == ("area-editor" if same_company else None)
+        assert env.get("PD_OWNER_POD") is None
+        assert env.get("PD_PARENT_SESSION_ID") == "parent-session"
         calls.append(cmd[0])
         return subprocess.CompletedProcess(cmd, int(cmd[0] != "claude"), stdout="read\n", stderr="")
 
