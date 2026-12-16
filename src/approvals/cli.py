@@ -1825,13 +1825,12 @@ def _answer_process_comment(a, rec):
     if not (hub.call("GET", "/health")[1].get("record") if hub else store.record()):
         raise store.Refused(f"Receipt {a.receipt} needs the shared approval card record.")
     asker = _approval_asker(terminal=True, reply=(a.id, a.receipt))
-    target = {"card": a.id, "line": a.receipt, "version": len(rec["versions"])}
-    if not asker.get("member") or asker.get("reply") != target:
+    target = asker.get("reply") or {}
+    member = asker.get("member")
+    if not member or (target.get("card"), target.get("line")) != (a.id, a.receipt):
         raise store.Refused(f"Reply to receipt {a.receipt} from its signed Pod Base seat.")
 
     def source(doc):
-        if len(doc["versions"]) != target["version"]:
-            raise store.Refused(f"{a.id} changed while posting the reply to receipt {a.receipt}. Try again.")
         matches = []
         for item in doc["outbox"]:
             route = item.get("process_route") or {}
@@ -1845,51 +1844,74 @@ def _answer_process_comment(a, rec):
         return matches[0]
 
     route, original = source(rec)
-    in_slack = original["via"] == "slack"
+    version = route.get("version") or original.get("version") or target.get("version")
 
-    def recorded(doc, ts=None):
+    def recorded(doc):
         return any(event.get("kind") == "answered" and event.get("receipt") == a.receipt
-                   and event.get("text") == a.text
-                   and (not in_slack or event.get("ts") and (ts is None or event["ts"] == ts))
+                   and event.get("member") == member and event.get("text") == a.text
                    for event in doc.get("events", []))
 
     if route["state"] == "handled" and recorded(rec):
         print(f"Approval reply posted: {a.id} receipt {a.receipt}")
         return
 
-    ts = post_key = None
-    if in_slack:
-        if not rec.get("thread_ts"):
-            raise store.Refused(f"Could not post the reply to {a.id} because the original Slack thread is missing.")
+    def find_slack_reply(address, ts):
+        try:
+            return slackapi.thread_reply(address["thread_ts"], ts, address["channel"])
+        except Exception as error:
+            log.warning("Could not verify Slack message %s for %s receipt %s: %s", ts, a.id, a.receipt, error)
+            return None
+
+    slack = asker.get("slack")
+    if ("slack" not in asker and original["via"] == "slack" and not original.get("copy_ts")
+            and rec.get("thread_ts") and original.get("ts")):
+        possible = {"channel": config.card_target(rec)["channel"], "thread_ts": rec["thread_ts"],
+                    "message_ts": original["ts"]}
+        if find_slack_reply(possible, original["ts"]):
+            slack = possible
+
+    ts = post_key = recovered_key = None
+    if slack:
+        thread, channel = slack["thread_ts"], slack["channel"]
         digest = hashlib.sha256(a.text.encode()).hexdigest()
-        post_key = f"reply:{a.id}:{a.receipt}:{digest}"
+        post_key = f"reply:{a.id}:{a.receipt}:{member}:{channel}:{thread}:{digest}"
         if not (ts := store.comment_post(post_key)):
-            blocks = cards.answer_blocks(rec, a.text, store.now(), author=asker["agent"])
-            try:
-                ts = slackapi.post(blocks, f"{asker['agent']}: {a.text}", thread_ts=rec["thread_ts"],
-                                   verify_thread=True, **config.channel_args(rec))
-            except Exception as error:
-                raise store.Refused(f"Could not post the reply in the Slack thread of {a.id}: {error}") from error
-            if not isinstance(ts, str) or not re.fullmatch(r"[0-9]+\.[0-9]{1,6}", ts):
-                raise store.Refused(f"Slack did not confirm the reply in the thread of {a.id}.")
-            # Keep the Slack post across a failed card write so a retry
-            # records that post instead of sending the words twice.
-            try:
-                store.keep_comment_post(post_key, ts)
-            except OSError:
-                log.exception("Saving the Slack posting receipt for %s receipt %s failed", a.id, a.receipt)
+            text = f"{asker['agent']}: {a.text}"
+            legacy_key = f"reply:{a.id}:{a.receipt}:{digest}"
+            if legacy_ts := store.comment_post(legacy_key):
+                existing = find_slack_reply(slack, legacy_ts) if route.get("member") == member else None
+                if existing and existing.get("text") == text:
+                    ts, recovered_key = legacy_ts, legacy_key
+                else:
+                    log.warning("Unconfirmed earlier Slack post for %s receipt %s; keeping the answer on the card",
+                                a.id, a.receipt)
+            else:
+                blocks = cards.answer_blocks(rec, a.text, store.now(), author=asker["agent"])
+                try:
+                    ts = slackapi.post(blocks, text, thread_ts=thread, channel_id=channel, verify_thread=True)
+                except Exception as error:
+                    raise store.Refused(f"Could not post the reply in the Slack thread of {a.id}: {error}") from error
+                if not isinstance(ts, str) or not re.fullmatch(r"[0-9]+\.[0-9]{1,6}", ts):
+                    raise store.Refused(f"Slack did not confirm the reply in the thread of {a.id}.")
+                # Keep the confirmed post if the card write fails.
+                try:
+                    store.keep_comment_post(post_key, ts)
+                except OSError:
+                    log.exception("Saving the Slack posting receipt for %s receipt %s failed", a.id, a.receipt)
 
     def finish(doc):
         current, _ = source(doc)
-        if current["state"] != "handled" or not recorded(doc, ts):
-            store.event(doc, "answered", text=a.text, ts=ts, receipt=a.receipt, member=asker["member"],
+        if not recorded(doc):
+            store.event(doc, "answered", text=a.text, ts=ts, receipt=a.receipt, member=member,
+                        **({"version": version} if version is not None else {}),
+                        **({"slack": slack} if ts and slack else {}),
                         **({"actor": asker["actor"]} if asker.get("actor") else {}))
-            current.update(state="handled", member=asker["member"])
+        current["state"] = "handled"
 
     store.update(a.id, finish)
-    if post_key:
+    if ts:
         try:
-            store.forget_comment_post(post_key)
+            store.forget_comment_post(recovered_key or post_key)
         except OSError:
             log.exception("Removing the Slack posting receipt for %s receipt %s failed", a.id, a.receipt)
     print(f"Approval reply posted: {a.id} receipt {a.receipt}")

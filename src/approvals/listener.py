@@ -1026,9 +1026,14 @@ class Listener:
                     notice = process_notice(route)
                     # A named inbox receipt stops redelivery. An answer on
                     # the card is what settles the comment.
-                    if notice.get("state") == "handled" and core.process_comment_event(rec, item):
+                    if (notice.get("state") == "handled" and not notice.get("answered_at")
+                            and core.process_comment_event(rec, item)):
                         notice = {**notice, "state": "received"}
-                    item.setdefault("process_route", notice)
+                    saved = item.setdefault("process_route", notice)
+                    if (notice.get("answered_at") and notice.get("receipt")
+                            and saved.get("receipt") == notice["receipt"]
+                            and saved.get("ref") == notice.get("ref") == item["ref"]):
+                        saved.update(state="handled", answered_at=notice["answered_at"])
                     item.pop("process_notice_pending", None)
                     if "process_notice" not in route and not item.get("delivered_at"):
                         item.setdefault("job_decision_obsolete_at", store.iso())
@@ -1081,8 +1086,11 @@ class Listener:
 
     def warn_unacknowledged(self, rec):
         """Delivery only means the message was typed into the session. Say so when the agent never confirms it."""
-        late = [i for i in rec.get("outbox", []) if i.get("needs_ack") and i.get("delivered_at") and not i.get("acked_at")
-                and not i.get("ack_warned") and not i.get("job_decision_target")
+        def unacknowledged(doc, item):
+            return (not item.get("acked_at") and not item.get("ack_warned") and not item.get("job_decision_target")
+                    and not ((item.get("process_route") or {}).get("receipt") and core.process_comment_event(doc, item)))
+
+        late = [i for i in rec.get("outbox", []) if i.get("needs_ack") and i.get("delivered_at") and unacknowledged(rec, i)
                 and store.now() - datetime.fromisoformat(i["delivered_at"]) >= timedelta(minutes=ACK_MINUTES)]
         if not late:
             return
@@ -1097,8 +1105,7 @@ class Listener:
         def mark(r):
             warned = []
             for i in r["outbox"]:
-                if (i["ref"] in refs and not i.get("acked_at")
-                        and not i.get("ack_warned") and not i.get("job_decision_target")):
+                if i["ref"] in refs and unacknowledged(r, i):
                     i["ack_warned"] = True
                     warned.append(i)
             return warned
