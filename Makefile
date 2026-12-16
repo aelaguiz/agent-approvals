@@ -24,6 +24,10 @@ SERVICE_PATH     := $(HOME)/.local/bin:$(TOOL_DIRS):/opt/homebrew/bin:/usr/local
 # On Linux the systemd units are $(UNIT) and $(UNIT)-<name>.
 label_for = if [ "$(1)" = "$(APPROVALS_HOME)" ]; then echo $(LABEL); else echo $(LABEL).$$(basename $(1)); fi
 unit_for = if [ "$(1)" = "$(APPROVALS_HOME)" ]; then echo $(UNIT); else echo $(UNIT)-$$(basename $(1)); fi
+# The launchd domain a service lives in: where it already runs, else the logged-in session's, else the user domain.
+# A Mac nobody is logged in to has no gui domain, and its sync job can't reach one: on Mini 3 on December 16, 2026
+# every install failed at bootstrap ("Domain does not support specified action") after the screen session ended.
+domain_for = if launchctl print gui/$(UID)/$(1) >/dev/null 2>&1; then echo gui/$(UID); elif launchctl print user/$(UID)/$(1) >/dev/null 2>&1; then echo user/$(UID); elif launchctl print gui/$(UID) >/dev/null 2>&1; then echo gui/$(UID); else echo user/$(UID); fi
 # A workspace gets a service on this machine only when this machine can post as its bot: the full service on the
 # workspace's hub, delivery to this machine's own sessions elsewhere. `approvals role` says which, or why neither.
 # Only a plain "none: why" takes a service away. A role that gives no answer stops the install and leaves the service as
@@ -77,24 +81,24 @@ service_tools:
 	@PATH="$(SERVICE_PATH)" command -v herdr >/dev/null || { echo "FAIL: herdr is not on the service's PATH ($(SERVICE_PATH)), so answers could not be typed into sessions here"; exit 1; }
 
 install_launchd:
-	@for l in $(LEGACY_LABELS); do launchctl bootout gui/$(UID)/$$l 2>/dev/null || true; rm -f "$(HOME)/Library/LaunchAgents/$$l.plist"; done
+	@for l in $(LEGACY_LABELS); do launchctl bootout $$($(call domain_for,$$l))/$$l 2>/dev/null || true; rm -f "$(HOME)/Library/LaunchAgents/$$l.plist"; done
 	@mkdir -p "$(HOME)/Library/LaunchAgents"
 	@# A running service whose definition is unchanged is only restarted. Registering one afresh (bootstrap) is
 	@# refused from some agent sessions, which left a workspace's service down after an install.
 	@for home in $(HOMES); do \
-		label=$$($(call label_for,$$home)); plist="$(HOME)/Library/LaunchAgents/$$label.plist"; \
-		if ! $(call served,$$home); then launchctl bootout gui/$(UID)/$$label 2>/dev/null || true; rm -f "$$plist"; continue; fi; \
+		label=$$($(call label_for,$$home)); plist="$(HOME)/Library/LaunchAgents/$$label.plist"; dom=$$($(call domain_for,$$label)); \
+		if ! $(call served,$$home); then launchctl bootout $$dom/$$label 2>/dev/null || true; rm -f "$$plist"; continue; fi; \
 		mkdir -p "$$home/logs"; \
 		new=$$(sed -e "s|@LABEL@|$$label|g" -e 's|@BIN@|$(BIN)|g' -e 's|@HOME@|$(HOME)|g' \
 		    -e "s|@APPROVALS_HOME@|$$home|g" -e 's|@PATH@|$(SERVICE_PATH)|g' launchd/listener.plist.in); \
-		if launchctl print gui/$(UID)/$$label >/dev/null 2>&1 && [ "$$new" = "$$(cat "$$plist" 2>/dev/null)" ]; then \
-			launchctl kickstart -k gui/$(UID)/$$label || { echo "FAIL: service $$label did not restart"; exit 1; }; \
+		if launchctl print $$dom/$$label >/dev/null 2>&1 && [ "$$new" = "$$(cat "$$plist" 2>/dev/null)" ]; then \
+			launchctl kickstart -k $$dom/$$label || { echo "FAIL: service $$label did not restart"; exit 1; }; \
 			echo "service $$label restarted"; continue; \
 		fi; \
-		launchctl bootout gui/$(UID)/$$label 2>/dev/null || true; \
-		for i in $$(seq 50); do launchctl print gui/$(UID)/$$label >/dev/null 2>&1 || break; sleep 0.2; done; \
+		launchctl bootout $$dom/$$label 2>/dev/null || true; \
+		for i in $$(seq 50); do launchctl print $$dom/$$label >/dev/null 2>&1 || break; sleep 0.2; done; \
 		printf '%s\n' "$$new" > "$$plist"; \
-		launchctl bootstrap gui/$(UID) "$$plist" || { echo "FAIL: service $$label did not start; run 'launchctl bootstrap gui/$(UID) $$plist' in a plain terminal"; exit 1; }; \
+		launchctl bootstrap $$dom "$$plist" || { echo "FAIL: service $$label did not start; run 'launchctl bootstrap $$dom $$plist' in a plain terminal"; exit 1; }; \
 		echo "service $$label started"; \
 	done
 
@@ -120,7 +124,7 @@ verify_install:
 		$(call served,$$home) || continue; \
 		label=$$($(call label_for,$$home)); unit=$$($(call unit_for,$$home)); \
 		if [ "$$(uname)" = "Darwin" ]; then \
-			launchctl print gui/$(UID)/$$label 2>/dev/null | grep -q 'state = running' || { echo "FAIL: service $$label is not running"; exit 1; }; \
+			launchctl print $$($(call domain_for,$$label))/$$label 2>/dev/null | grep -q 'state = running' || { echo "FAIL: service $$label is not running"; exit 1; }; \
 		else \
 			systemctl --user is-active --quiet $$unit || { echo "FAIL: service $$unit is not running"; exit 1; }; \
 		fi; \
@@ -132,7 +136,7 @@ uninstall:
 	@for home in $(HOMES); do \
 		label=$$($(call label_for,$$home)); unit=$$($(call unit_for,$$home)); \
 		if [ "$$(uname)" = "Darwin" ]; then \
-			launchctl bootout gui/$(UID)/$$label 2>/dev/null || true; rm -f "$(HOME)/Library/LaunchAgents/$$label.plist"; \
+			launchctl bootout $$($(call domain_for,$$label))/$$label 2>/dev/null || true; rm -f "$(HOME)/Library/LaunchAgents/$$label.plist"; \
 		else \
 			systemctl --user disable --now $$unit 2>/dev/null || true; rm -f "$(SYSTEMD_DIR)/$$unit.service"; \
 		fi; \
