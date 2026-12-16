@@ -1850,7 +1850,7 @@ def requeue_role(to):
             if _held_for_role(rec, item, to):
                 item.update(attempts=0, next_try=store.iso())
 
-    for rec in store.local_all(shared=True):
+    for rec in store.local_all(shared=True, fresh=True):
         if any(_held_for_role(rec, item, to) for item in rec.get("outbox", [])):
             try:
                 store.update(rec["id"], _requeue)
