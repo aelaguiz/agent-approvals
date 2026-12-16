@@ -2,7 +2,7 @@ from datetime import timedelta
 
 import pytest
 
-from approvals import config, core, listener, router, slackapi, store
+from approvals import cli, config, core, listener, router, slackapi, store
 from samples import SAMPLES
 from test_cards_store import make_rec
 
@@ -229,7 +229,7 @@ def test_job_and_process_receive_the_same_original_reply_independently(monkeypat
         assert item["delivered_at"] and core.decision_candidates([rec]) == [candidate]
         process["state"] = "ready"
     hub.deliver_due()
-    assert process_copies == [candidate] and item["process_route"]["state"] == "handled"
+    assert process_copies == [candidate] and item["process_route"]["state"] == "received"
     assert not item.get("job_decision_obsolete_at")
     if not job_first:
         assert core.to_deliver([rec], "job-host", decision_routes=store.decision_routes([candidate])) == ([[card, ref]], [])
@@ -239,3 +239,173 @@ def test_job_and_process_receive_the_same_original_reply_independently(monkeypat
     worker.deliver_one(card, ref)
     assert len(job_copies) == 1 and "The original words" in job_copies[0]
     assert process_copies == [candidate] and not core.decision_candidates([rec])
+
+
+def routed_comment(rec, receipt, via):
+    token = core.VIA.set(via)
+    try:
+        core.take_replies(rec, [("1.2" if via == "slack" else None, f"Question {receipt}")],
+                          by="UAPPROVER", comment_version=1 if via == "dashboard" else None)
+    finally:
+        core.VIA.reset(token)
+    item = rec["outbox"][-1]
+    candidate = {"card": rec["id"], "ref": item["ref"]}
+    route = {**candidate, "continuing": True, "receipt": receipt, "member": "M-7", "state": "handled"}
+    listener.Listener.keep_process_receipts([candidate], {f"{rec['id']}:{item['ref']}": route})
+    assert item["process_route"]["state"] == "received"
+    return item
+
+
+def route_reply_to_record(monkeypatch):
+    settings = config.settings()
+    monkeypatch.setattr(config, "settings", lambda **_: settings)
+    monkeypatch.setattr(store, "record", lambda: object())
+    monkeypatch.setattr(cli, "_approval_asker", lambda *, reply, **_: {
+        "member": "M-7", "agent": "Delivery lead", "actor": "delivery-lead",
+        "reply": {"card": reply[0], "line": reply[1], "version": 1},
+    })
+
+
+@pytest.mark.parametrize("via", ["dashboard", "slack"])
+def test_exact_route_is_settled_only_by_its_posted_reply(monkeypatch, capsys, via):
+    rec = make_rec(dict(SAMPLES["reply"], about="ST-8"), thread_ts="1.1")
+    monkeypatch.setattr(store, "load", lambda _: rec)
+    monkeypatch.setattr(store, "update", lambda _, fn: fn(rec))
+    first = routed_comment(rec, 41, via)
+    second = routed_comment(rec, 42, via)
+    route_reply_to_record(monkeypatch)
+    unrelated = {"ref": "unrelated", "kind": "decision", "sent_at": store.iso(), "acked_at": None}
+    rec["outbox"].append(unrelated)
+    posts = []
+    author = {"member": "M-8", "agent": "Delivery lead", "actor": "delivery-lead"}
+
+    def sign(*, terminal, reply):
+        assert terminal and reply == (rec["id"], 41)
+        return author
+
+    monkeypatch.setattr(cli, "_approval_asker", sign)
+
+    def post(blocks, text, **kwargs):
+        assert kwargs["verify_thread"]
+        posts.append((text, kwargs["thread_ts"]))
+        return "2.1"
+
+    monkeypatch.setattr(slackapi, "post", post)
+    command = ["answer", rec["id"], "--receipt", "41", "--", "The checklist is ready."]
+    before = list(rec["events"])
+    with pytest.raises(SystemExit):
+        cli.main(command)
+    assert rec["events"] == before and first["process_route"]["state"] == "received" and not posts
+
+    # The named recipient may have changed after the hub kept its receipt.
+    author["reply"] = {"card": rec["id"], "line": 41, "version": 1}
+    if via == "dashboard":
+        del author["actor"]  # Signed chats have a member and no terminal handle.
+    cli.main(command)
+    cli.main(command)
+    success = f"Approval reply posted: {rec['id']} receipt 41\n"
+    assert capsys.readouterr().out == success * 2
+    assert len(rec["events"]) == len(before) + 1
+    answer = rec["events"][-1]
+    assert (answer["kind"], answer["receipt"], answer["text"], answer["member"]) == (
+        "answered", 41, "The checklist is ready.", "M-8"
+    )
+    assert answer.get("actor") == ("delivery-lead" if via == "slack" else None)
+    assert answer["ts"] == ("2.1" if via == "slack" else None)
+    assert posts == ([("Delivery lead: The checklist is ready.", "1.1")] if via == "slack" else [])
+    assert first["process_route"]["state"] == "handled" and second["process_route"]["state"] == "received"
+    assert first["process_route"]["member"] == "M-8" and second["process_route"]["member"] == "M-7"
+    assert unrelated["acked_at"] is None
+
+
+def test_slack_must_confirm_the_reply_before_the_route_is_handled(monkeypatch, capsys):
+    rec = make_rec(dict(SAMPLES["reply"], about="ST-8"), thread_ts="1.1")
+    monkeypatch.setattr(store, "load", lambda _: rec)
+    monkeypatch.setattr(store, "update", lambda _, fn: fn(rec))
+    item = routed_comment(rec, 41, "slack")
+    route_reply_to_record(monkeypatch)
+    monkeypatch.setattr(slackapi, "post", lambda *args, **kwargs: None)
+
+    with pytest.raises(SystemExit):
+        cli.main(["answer", rec["id"], "--receipt", "41", "--", "The checklist is ready."])
+    out = capsys.readouterr()
+    assert not out.out and "Slack did not confirm the reply" in out.err
+    assert rec["events"][-1]["kind"] in core.REPLIES
+    assert item["process_route"]["state"] == "received"
+
+
+@pytest.mark.parametrize("thread_exists", [False, True])
+def test_a_top_level_slack_post_cannot_answer_a_thread_receipt(monkeypatch, capsys, thread_exists):
+    rec = make_rec(dict(SAMPLES["reply"], about="ST-8"), thread_ts="1.1")
+    monkeypatch.setattr(store, "load", lambda _: rec)
+    monkeypatch.setattr(store, "update", lambda _, fn: fn(rec))
+    item = routed_comment(rec, 41, "slack")
+    route_reply_to_record(monkeypatch)
+    posts = []
+
+    class Slack:
+        def conversations_replies(self, **_):
+            return {"messages": [{"ts": "1.1"}] if thread_exists else []}
+
+        def chat_postMessage(self, **kw):
+            posts.append(kw)
+            return {"ts": "2.1", "message": {"ts": "2.1"}}
+
+    monkeypatch.setattr(slackapi, "client", Slack)
+    with pytest.raises(SystemExit):
+        cli.main(["answer", rec["id"], "--receipt", "41", "--", "The checklist is ready."])
+    out = capsys.readouterr()
+    assert not out.out and "Slack" in out.err and "thread" in out.err
+    assert len(posts) == int(thread_exists)
+    assert item["process_route"]["state"] == "received"
+    assert rec["events"][-1]["kind"] in core.REPLIES
+
+
+def test_retry_after_card_write_fails_records_the_same_slack_reply(monkeypatch, capsys):
+    rec = make_rec(dict(SAMPLES["reply"], about="ST-8"), thread_ts="1.1")
+    monkeypatch.setattr(store, "load", lambda _: rec)
+
+    def update(_, fn):
+        return fn(rec)
+
+    monkeypatch.setattr(store, "update", update)
+    item = routed_comment(rec, 41, "slack")
+    route_reply_to_record(monkeypatch)
+    posts = []
+
+    def post(_blocks, text, **_):
+        posts.append(text)
+        return "2.1"
+
+    def unavailable(*_):
+        raise store.StoreError("The approval card could not be written.")
+
+    monkeypatch.setattr(slackapi, "post", post)
+    monkeypatch.setattr(store, "update", unavailable)
+    cmd = ["answer", rec["id"], "--receipt", "41", "--", "The checklist is ready."]
+    with pytest.raises(SystemExit):
+        cli.main(cmd)
+    assert "could not be written" in capsys.readouterr().err
+    assert item["process_route"]["state"] == "received"
+    assert rec["events"][-1]["kind"] in core.REPLIES
+
+    monkeypatch.setattr(store, "update", update)
+    cli.main(cmd)
+    assert capsys.readouterr().out == f"Approval reply posted: {rec['id']} receipt 41\n"
+    assert posts == ["Delivery lead: The checklist is ready."]
+    assert rec["events"][-1]["kind"] == "answered" and rec["events"][-1]["ts"] == "2.1"
+    assert item["process_route"]["state"] == "handled"
+
+
+def test_a_file_only_card_cannot_confirm_a_reply_to_a_pod_base_receipt(monkeypatch, capsys):
+    rec = make_rec(dict(SAMPLES["reply"], about="ST-8"))
+    monkeypatch.setattr(store, "load", lambda _: rec)
+    monkeypatch.setattr(store, "update", lambda _, fn: fn(rec))
+    item = routed_comment(rec, 41, "dashboard")
+    monkeypatch.setattr(store, "update", lambda *_: pytest.fail("A local card was changed"))
+
+    with pytest.raises(SystemExit):
+        cli.main(["answer", rec["id"], "--receipt", "41", "--", "The checklist is ready."])
+    out = capsys.readouterr()
+    assert not out.out and "needs the shared approval card record" in out.err
+    assert item["process_route"]["state"] == "received"

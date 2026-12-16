@@ -2432,7 +2432,7 @@ def bullets(text):
     return re.sub(r"(?m)^[ \t]*[-*][ \t]+", "• ", text)
 
 
-def answer_blocks(rec, text, at):
+def answer_blocks(rec, text, at, *, author=None):
     """An answer in the thread: its first sentence, the verdict, in bold, then the facts behind it, and who answered
     in the small line under it."""
     body = bullets(esc(text.strip()))
@@ -2440,7 +2440,7 @@ def answer_blocks(rec, text, at):
     if first and not body.startswith("*"):
         body = f"*{first.group(1)}*" + body[first.end(1):]
     blocks = [test_tag()] if rec.get("test") else []
-    byline = esc(signed(rec))
+    byline = esc(author or signed(rec))
     return blocks + [md(body), ctx(f"{byline} · answered · {rec['id']} · {when(at)}")]
 
 

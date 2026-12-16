@@ -88,13 +88,16 @@ def _die(msg):
     sys.exit(1)
 
 
-def _approval_asker(*, required=False, terminal=False):
+def _approval_asker(*, required=False, terminal=False, reply=None):
     home = Path(os.environ.get("POD_INTERACT_DIR") or "~/pod-interact").expanduser().resolve()
     if not (required or terminal or os.environ.get("POD_INTERACTIVE_OUTBOUND") == "1"
             or Path.cwd().resolve().is_relative_to(home)):
         return {}
     try:
-        run = subprocess.run(["pd", "_approval-asker"], capture_output=True, text=True, timeout=30)
+        command = ["pd", "_approval-asker"]
+        if reply is not None:
+            command.extend((reply[0], str(reply[1])))
+        run = subprocess.run(command, capture_output=True, text=True, timeout=30)
         asker = json.loads(run.stdout) if run.returncode == 0 else None
     except (OSError, ValueError, subprocess.TimeoutExpired):
         asker = None
@@ -1785,6 +1788,8 @@ def cmd_answer(a):
     """An answer in the thread, with the verdict first. It counts as the acknowledgement and reopens a card
     that was waiting on its agent, with no new version."""
     rec = store.load(a.id)
+    if a.receipt is not None:
+        return _answer_process_comment(a, rec)
     me = reach.capture(a.agent)
     _check_owner(rec, me)
     if rec.get("reopened") and rec["status"] == "revising":
@@ -1812,6 +1817,81 @@ def cmd_answer(a):
         core.refresh_and_clear(a.id)
         message += (". The card stays with the teammate" if handed else "; the card is back with the approver as it stands")
     print(message + ".")
+
+
+def _answer_process_comment(a, rec):
+    hub = store.hub_client()
+    if not (hub.call("GET", "/health")[1].get("record") if hub else store.record()):
+        raise store.Refused(f"Receipt {a.receipt} needs the shared approval card record.")
+    asker = _approval_asker(terminal=True, reply=(a.id, a.receipt))
+    target = {"card": a.id, "line": a.receipt, "version": len(rec["versions"])}
+    if not asker.get("member") or asker.get("reply") != target:
+        raise store.Refused(f"Reply to receipt {a.receipt} from its signed Pod Base seat.")
+
+    def source(doc):
+        if len(doc["versions"]) != target["version"]:
+            raise store.Refused(f"{a.id} changed while posting the reply to receipt {a.receipt}. Try again.")
+        matches = []
+        for item in doc["outbox"]:
+            route = item.get("process_route") or {}
+            if (route.get("receipt") != a.receipt or route.get("ref") != item["ref"]
+                    or core.process_route_state(route) not in ("received", "handled")):
+                continue
+            if original := core.process_comment_event(doc, item):
+                matches.append((route, original))
+        if len(matches) != 1:
+            raise store.Refused(f"{a.id} has no matching comment for receipt {a.receipt}.")
+        return matches[0]
+
+    route, original = source(rec)
+    in_slack = original["via"] == "slack"
+
+    def recorded(doc, ts=None):
+        return any(event.get("kind") == "answered" and event.get("receipt") == a.receipt
+                   and event.get("text") == a.text
+                   and (not in_slack or event.get("ts") and (ts is None or event["ts"] == ts))
+                   for event in doc.get("events", []))
+
+    if route["state"] == "handled" and recorded(rec):
+        print(f"Approval reply posted: {a.id} receipt {a.receipt}")
+        return
+
+    ts = post_key = None
+    if in_slack:
+        if not rec.get("thread_ts"):
+            raise store.Refused(f"Could not post the reply to {a.id} because the original Slack thread is missing.")
+        digest = hashlib.sha256(a.text.encode()).hexdigest()
+        post_key = f"reply:{a.id}:{a.receipt}:{digest}"
+        if not (ts := store.comment_post(post_key)):
+            blocks = cards.answer_blocks(rec, a.text, store.now(), author=asker["agent"])
+            try:
+                ts = slackapi.post(blocks, f"{asker['agent']}: {a.text}", thread_ts=rec["thread_ts"],
+                                   verify_thread=True, **config.channel_args(rec))
+            except Exception as error:
+                raise store.Refused(f"Could not post the reply in the Slack thread of {a.id}: {error}") from error
+            if not isinstance(ts, str) or not re.fullmatch(r"[0-9]+\.[0-9]{1,6}", ts):
+                raise store.Refused(f"Slack did not confirm the reply in the thread of {a.id}.")
+            # Keep the Slack post across a failed card write so a retry
+            # records that post instead of sending the words twice.
+            try:
+                store.keep_comment_post(post_key, ts)
+            except OSError:
+                log.exception("Saving the Slack posting receipt for %s receipt %s failed", a.id, a.receipt)
+
+    def finish(doc):
+        current, _ = source(doc)
+        if current["state"] != "handled" or not recorded(doc, ts):
+            store.event(doc, "answered", text=a.text, ts=ts, receipt=a.receipt, member=asker["member"],
+                        **({"actor": asker["actor"]} if asker.get("actor") else {}))
+            current.update(state="handled", member=asker["member"])
+
+    store.update(a.id, finish)
+    if post_key:
+        try:
+            store.forget_comment_post(post_key)
+        except OSError:
+            log.exception("Removing the Slack posting receipt for %s receipt %s failed", a.id, a.receipt)
+    print(f"Approval reply posted: {a.id} receipt {a.receipt}")
 
 
 def cmd_repoint(a):
@@ -2599,6 +2679,7 @@ def main(argv=None):
     s.add_argument("id")
     s.add_argument("text")
     s.add_argument("--agent")
+    s.add_argument("--receipt", type=int, help="reply to this exact Pod Base comment receipt")
     s.set_defaults(fn=cmd_answer)
 
     s = sub.add_parser("ack", help="one line, only when your reply will take a while: what is coming and when")
@@ -2827,8 +2908,11 @@ def main(argv=None):
         if a.cmd in {"ask", "revise", "answer", "ack", "done", "withdraw", "transfer", "reopen", "record", "status", "note", "show", "pictures"}:
             rec = store.load(a.id)
             config.card_target(rec)
-        actor = (_card_actor(rec) if a.cmd in {"revise", "answer", "ack", "done", "withdraw", "transfer", "reopen", "record", "status"}
-                 else pods.name(pods.here()))
+        if a.cmd == "answer" and a.receipt is not None:
+            actor = None  # The addressed seat signs its own reply.
+        else:
+            actor = (_card_actor(rec) if a.cmd in {"revise", "answer", "ack", "done", "withdraw", "transfer", "reopen", "record", "status"}
+                     else pods.name(pods.here()))
         acting = store.ACTOR.set(actor)
         try:
             a.fn(a)

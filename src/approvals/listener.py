@@ -1016,14 +1016,19 @@ class Listener:
         for item in candidates:
             card, ref = item["card"], item["ref"]
             route = routes.get(f"{card}:{ref}")
-            if core.process_route_state(process_notice(route)) in ("handled", "resolved"):
+            if core.process_route_state(process_notice(route)) in ("received", "handled", "resolved"):
                 by_card.setdefault(card, {})[ref] = route
 
         def keep(rec):
             receipts = by_card[rec["id"]]
             for item in rec["outbox"]:
                 if route := receipts.get(item["ref"]):
-                    item.setdefault("process_route", process_notice(route))
+                    notice = process_notice(route)
+                    # A named inbox receipt stops redelivery. An answer on
+                    # the card is what settles the comment.
+                    if notice.get("state") == "handled" and core.process_comment_event(rec, item):
+                        notice = {**notice, "state": "received"}
+                    item.setdefault("process_route", notice)
                     item.pop("process_notice_pending", None)
                     if "process_notice" not in route and not item.get("delivered_at"):
                         item.setdefault("job_decision_obsolete_at", store.iso())

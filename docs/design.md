@@ -160,6 +160,8 @@ Every request records how to reach the agent that asked. The `approvals` command
 
 For ordinary answers to a registered asker, Pod Base uses the member stored on the card and the member's current registered terminal. The listener prompts that session once per unread answer to run `approvals inbox`. The answer waits for that session to collect it, and a move can prompt the new session while the answer is still unread. An offline or ambiguous seat waits for a single current session. Process, job and transfer routes take precedence. A whole-card pick that leaves the process route unresolved can reach the same registered asker when the current card version, accepted button press and live signed decision all agree.
 
+When Pod Base assigns a card comment to a member by a named receipt, the hub records the route as `received`. The member can answer the exact receipt from their signed session. The reply adds an `answered` event with the receipt and marks that route `handled` in the same card update. For a comment from Slack, the reply command first obtains the Slack message timestamp.
+
 When there's a message for the agent, the listener:
 
 1. **Checks it isn't already there.** If the session's transcript already holds the message's reference code, it marks the message delivered and stops. That covers a restart between sending and recording.

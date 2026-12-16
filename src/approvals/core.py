@@ -2007,7 +2007,25 @@ def process_route_state(route):
 
 
 def process_owns_route(route):
-    return process_route_state(route) in ("ready", "pending-owner", "unresolved", "handled", "resolved")
+    return process_route_state(route) in ("ready", "pending-owner", "unresolved", "received", "handled", "resolved")
+
+
+def process_comment_event(rec, item):
+    """The original conversation line, including Slack replies filed as feedback or answers."""
+    kind = item["kind"]
+    if item.get("to") or kind not in REPLIES:
+        return
+    events = rec.get("events", [])
+    index = item.get("decision_event")
+    if type(index) is int and 0 <= index < len(events):
+        event = events[index]
+    elif index is None and item.get("react_ts"):
+        matches = [e for e in events if e.get("kind") == kind and e.get("ts") == item["react_ts"]]
+        event = matches[0] if len(matches) == 1 else {}
+    else:
+        return
+    if event.get("kind") == kind and event.get("via") in ("dashboard", "slack"):
+        return event
 
 
 def registered_asker_notice(rec, item):
