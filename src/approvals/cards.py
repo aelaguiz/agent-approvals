@@ -1181,6 +1181,11 @@ def call_line(rec, n):
             else:
                 line += f" · Also goes to {name}"
         return ctx(line)
+    if c["call"] == "bounce":
+        # A bounce goes back to its maker in either mode (core._call), so it is never shown as a dry run (B-378).
+        return ctx(f"↩️ {esc(c['by'])} returned this to its maker for changes: {esc(c['why'])}")
+    if c["live"]:
+        return ctx(f"🤖 {esc(c['by'])} approved this for you: {esc(c['why'])}")
     card = rec["versions"][n - 1]["card"]
     pick = f", taking the card's pick, {esc(card['pick'])}" if card.get("options") and card.get("pick") else ""
     return ctx(f"🤖 Dry run · {esc(c['by'])} would have approved this for you{pick}: {esc(c['why'])}")

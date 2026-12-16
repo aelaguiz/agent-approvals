@@ -194,6 +194,35 @@ def test_a_dry_run_approve_is_recorded_and_shown_and_approves_nothing(monkeypatc
     assert "AP-0001|1|approve" in values(blocks)   # still his to answer
 
 
+def test_a_bounce_shows_as_a_return_to_its_maker_in_either_mode_never_a_dry_run(monkeypatch, slack):
+    # B-378: CJ-2416 v1 was returned live for changes, and its card read "Dry run · ... would have approved this".
+    why = ("Not ready. The yes would deploy a change that has not been built or tested (PL-337 is at 0 of 2 steps). "
+           "Build and test it & attach the results.")
+    for rid, live in (("AP-0001", True), ("AP-0002", False)):
+        store.set_deputy(None)
+        be_deputy(live=live)
+        card(rid)
+        as_session(monkeypatch, "sid-dep")
+        call(rid, "--bounce", "--why", why)
+        rec = store.load(rid)
+        assert rec["status"] == "bounced" and [c["call"] for c in rec["calls"]] == ["bounce"]
+        assert core.mode_for(rec) == "open"
+        opened = txt(cards.card_blocks(rec, 1, "open"))
+        assert ("↩️ Exec · approver returned this to its maker for changes: " + cards.esc(why)) in opened
+        assert "Dry run" not in opened and "would have approved" not in opened
+
+
+def test_each_call_kind_has_its_own_line():
+    def line(call, live):
+        rec = make_rec(dict(SAMPLES["budget"]), calls=[{"version": 1, "call": call, "why": "Because.", "by": "Exec · approver", "live": live}])
+        return cards.call_line(rec, 1)["elements"][0]["text"]
+    for live in (False, True):
+        assert line("his", live) == "🤖 Exec · approver left this for you: Because."
+        assert line("bounce", live) == "↩️ Exec · approver returned this to its maker for changes: Because."
+    assert line("approve", False) == "🤖 Dry run · Exec · approver would have approved this for you: Because."
+    assert line("approve", True) == "🤖 Exec · approver approved this for you: Because."
+
+
 def test_his_call_shows_one_line_and_changes_nothing_in_either_mode(monkeypatch, slack):
     for live in (False, True):
         store.set_deputy(None)
