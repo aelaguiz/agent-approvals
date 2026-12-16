@@ -1217,7 +1217,7 @@ class Listener:
             return
         if (item.get("delivered_at") or item.get("acked_at") or item.get("seen_by_agent")
                 or core.just_typed(item)
-                or core.suppressed_for_asker(rec, item)):
+                or core.suppressed(rec, item)):
             return
         to = item.get("to")
         owner = None if to else rec.get("owner_revision", 0)
@@ -1301,7 +1301,7 @@ class Listener:
 
     def deliver_job_decision(self, rec, item, route):
         rid, ref = rec["id"], item["ref"]
-        if item.get("job_decision_obsolete_at") or core.suppressed_for_asker(rec, item):
+        if item.get("job_decision_obsolete_at") or core.suppressed(rec, item):
             return
         if route.get("obsolete"):
             def retire(doc):

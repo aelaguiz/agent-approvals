@@ -155,7 +155,7 @@ def enqueue(rec, kind, text, react_ts=None, to=None, member=None, by=None, decis
         "ref": ref, "kind": kind, "text": f"{text} (ref {ref})", "created": store.iso(),
         "react_ts": react_ts, "attempts": 0, "next_try": store.iso(), "delivered_at": None,
         "noted_failure": False, "seen_by_agent": False,
-        "needs_ack": kind not in ("expired", "review", "deputy", "handed", "again"), "acked_at": None, "ack_warned": False,
+        "needs_ack": not to and kind not in ("expired", "review", "deputy", "handed", "again"), "acked_at": None, "ack_warned": False,
         **({"asks_again": True} if kind in REPLIES and not to else {}),
         **({"to": to} if to else {}),
         **({"answerer": member} if member else {}),
@@ -164,7 +164,7 @@ def enqueue(rec, kind, text, react_ts=None, to=None, member=None, by=None, decis
     return ref
 
 
-def tell_deputy(rec, news):
+def tell_deputy(rec, news, *, kind="deputy"):
     """Every card reaches the deputy, which makes its own call on each: when it's posted, at each new version, with
     everything the approver says or does on it other than a plain yes (which it reads from the record), and when its
     agent withdraws it. Nothing waits on the deputy. TEST cards reach only a deputy set up in a test run, and the
@@ -173,7 +173,7 @@ def tell_deputy(rec, news):
     if (rec.get("target") is not None or not d or bool(rec.get("test")) != bool(d.get("test"))
             or (rec.get("reach") or {}).get("session_id") == d["reach"].get("session_id")):
         return
-    enqueue(rec, "deputy", f"{head(rec)} {news}", to="deputy")
+    enqueue(rec, kind, f"{head(rec)} {news}", to="deputy")
 
 
 def ensure_submitted(rec):
@@ -188,12 +188,14 @@ def ensure_submitted(rec):
     if not any(i.get("to") == "reviewer" for i in rec.get("outbox") or ()):
         before = len(rec.get("outbox") or ())
         tell_reviewer(rec, f"{rec['agent']} posted it for {who(rec)}'s answer. Your read goes in its thread with "
-                           f"`approvals note {rec['id']} --file <note.md>`; he may answer first, and nothing waits on it.")
+                           f"`approvals note {rec['id']} --file <note.md>`; he may answer first, and nothing waits on it.",
+                      kind="posted")
         if len(rec.get("outbox") or ()) > before:
             changed = True
     if not any(i.get("to") == "deputy" for i in rec.get("outbox") or ()):
         before = len(rec.get("outbox") or ())
-        tell_deputy(rec, f"a {rec['type']} card from {rec['agent']}, posted for {who(rec)}'s answer. {make_your_call(rec)}")
+        tell_deputy(rec, f"a {rec['type']} card from {rec['agent']}, posted for {who(rec)}'s answer. {make_your_call(rec)}",
+                    kind="posted")
         if len(rec.get("outbox") or ()) > before:
             changed = True
     return changed
@@ -223,7 +225,7 @@ def also_instruction(target=None):
             "add --urgent to send it at once when it can't.") if team and target is None else ""
 
 
-def tell_reviewer(rec, news):
+def tell_reviewer(rec, news, *, kind="review"):
     """A card of a type someone reviews (the CFO, for money) reaches that session too: when it's posted, at each new
     version, and with each of the approver's answers, so its read can be in the thread before he answers. The asker's
     side doesn't change, and nothing waits on the reviewer. TEST cards reach only a reviewer set up in a test run, and
@@ -232,8 +234,8 @@ def tell_reviewer(rec, news):
     if (not rv or rec["type"] not in rv["types"] or bool(rec.get("test")) != bool(rv.get("test"))
             or (rec.get("reach") or {}).get("session_id") == rv["reach"].get("session_id")):
         return
-    enqueue(rec, "review", f'{head(rec)} a {rec["type"]} card from {rec["agent"]}, which you review: {news} '
-                           f'`approvals show {rec["id"]}` reads it.', to="reviewer")
+    enqueue(rec, kind, f'{head(rec)} a {rec["type"]} card from {rec["agent"]}, which you review: {news} '
+                       f'`approvals show {rec["id"]}` reads it.', to="reviewer")
 
 
 def where_said(where):
@@ -1826,8 +1828,37 @@ def return_receipt(reach):
     return {key: reach.get(key) for key in ("machine", "runtime", "session_id")}
 
 
-def suppressed_for_asker(rec, item):
-    return not item.get("to") and item["kind"] in SKIP_ON_DONE and rec.get("status") in ("done", "withdrawn")
+def suppressed(rec, item):
+    to = item.get("to")
+    if to in ("deputy", "reviewer"):
+        return item["kind"] == "posted" and rec.get("status") in FINAL
+    return not to and item["kind"] in SKIP_ON_DONE and rec.get("status") in ("done", "withdrawn")
+
+
+def _held_for_role(rec, item, to):
+    return (item.get("to") == to
+            and not item.get("delivered_at") and not item.get("seen_by_agent") and not item.get("acked_at")
+            and not item.get("inbox_only") and not item.get("job_decision_obsolete_at")
+            and not just_typed(item) and not suppressed(rec, item)
+            and (not due(item) or (item.get("attempts") or 0) > 0))
+
+
+def requeue_role(to):
+    """Bring backed-off notices for a role forward when a new session takes over the role."""
+    def _requeue(rec):
+        changed = False
+        for item in rec.get("outbox", []):
+            if _held_for_role(rec, item, to):
+                item.update(attempts=0, next_try=store.iso())
+                changed = True
+        return changed
+
+    for rec in store.local_all(shared=True):
+        if any(_held_for_role(rec, item, to) for item in rec.get("outbox", [])):
+            try:
+                store.local_update(rec["id"], _requeue)
+            except FileNotFoundError:
+                pass
 
 
 def replies_in_record(rec, item):
@@ -1843,7 +1874,7 @@ def next_item(rec, to=None):
     return next((i for i in rec.get("outbox", []) if i.get("to") == to and not i.get("delivered_at")
                  and not i.get("inbox_only") and not i.get("job_decision_obsolete_at")
                  and "return_owner_revision" not in i and not just_typed(i)
-                 and not suppressed_for_asker(rec, i)), None)
+                 and not suppressed(rec, i)), None)
 
 
 PACE_SECONDS = 120   # the longest a decision waits for its agent to acknowledge the answer before it
@@ -2034,7 +2065,7 @@ def registered_asker_notice(rec, item):
 
 
 def registered_asker_unread(rec, item):
-    return (registered_asker_notice(rec, item) and not suppressed_for_asker(rec, item)
+    return (registered_asker_notice(rec, item) and not suppressed(rec, item)
             and not (item["kind"] == "decision" and rec.get("taken_back"))
             and not sent(item) and not item.get("acked_at")
             and not item.get("typed_at") and not item.get("job_decision_obsolete_at")
@@ -2203,7 +2234,7 @@ def to_deliver(records, machine, reviewer=None, deputy=None, decision_routes=Non
                     and "return_owner_revision" not in i
                     and not i.get("to") and not i.get("delivered_at") and not i.get("seen_by_agent")
                     and not replies_in_record(rec, i)
-                    and not suppressed_for_asker(rec, i)
+                    and not suppressed(rec, i)
                     and datetime.fromisoformat(i["created"]) >= cutoff):
                 strays.append([rec["id"], i["ref"], rec.get("reach") or {}])
     return due_now, strays

@@ -1445,9 +1445,11 @@ def cmd_revise(a):
             core.add_hand(r, n, handed["by"], person, hours=handed.get("hours"), directive=directive)
         author = r["versions"][n - 1].get("author") or r["agent"]
         core.tell_reviewer(r, f"{author} posted v{n}" + (f' ("{core.one_line(card["changes"])}")' if card.get("changes") else "")
-                              + f". If it changes your read, post it with `approvals note {r['id']} --file <note.md>`.")
+                              + f". If it changes your read, post it with `approvals note {r['id']} --file <note.md>`.",
+                           kind="posted")
         core.tell_deputy(r, f"{author} posted v{n}" + (f' ("{core.one_line(card["changes"])}")' if card.get("changes") else "")
-                            + f". Your call on v{n - 1}, if you made one, doesn't carry to this version. {core.make_your_call(r)}")
+                            + f". Your call on v{n - 1}, if you made one, doesn't carry to this version. {core.make_your_call(r)}",
+                         kind="posted")
         return r
     with store.approval_asker(asker.get("proof")):
         rec = store.update(a.id, add, media)
@@ -2511,7 +2513,8 @@ def cmd_inbox(a):
                 reach.refresh(rec, updated_me)
         for item in rec.get("outbox", []):
             if (item.get("delivered_at") or item.get("seen_by_agent") or item.get("acked_at")
-                    or item.get("job_decision_obsolete_at") or core.replies_in_record(rec, item)):
+                    or item.get("job_decision_obsolete_at") or core.replies_in_record(rec, item)
+                    or core.suppressed(rec, item)):
                 continue
             if "return_owner_revision" in item:
                 continue
