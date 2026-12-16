@@ -1,4 +1,5 @@
 from datetime import timedelta
+from hashlib import sha256
 
 import pytest
 
@@ -256,13 +257,14 @@ def routed_comment(rec, receipt, via):
     return item
 
 
-def route_reply_to_record(monkeypatch):
+def route_reply_to_record(monkeypatch, *, slack=False):
     settings = config.settings()
     monkeypatch.setattr(config, "settings", lambda **_: settings)
     monkeypatch.setattr(store, "record", lambda: object())
     monkeypatch.setattr(cli, "_approval_asker", lambda *, reply, **_: {
         "member": "M-7", "agent": "Delivery lead", "actor": "delivery-lead",
         "reply": {"card": reply[0], "line": reply[1], "version": 1},
+        "slack": {"channel": "CTEST", "thread_ts": "1.1", "message_ts": "1.2"} if slack else None,
     })
 
 
@@ -287,7 +289,7 @@ def test_exact_route_is_settled_only_by_its_posted_reply(monkeypatch, capsys, vi
 
     def post(blocks, text, **kwargs):
         assert kwargs["verify_thread"]
-        posts.append((text, kwargs["thread_ts"]))
+        posts.append((text, kwargs["channel_id"], kwargs["thread_ts"]))
         return "2.1"
 
     monkeypatch.setattr(slackapi, "post", post)
@@ -301,21 +303,128 @@ def test_exact_route_is_settled_only_by_its_posted_reply(monkeypatch, capsys, vi
     author["reply"] = {"card": rec["id"], "line": 41, "version": 1}
     if via == "dashboard":
         del author["actor"]  # Signed chats have a member and no terminal handle.
+        author["slack"] = None
+    else:
+        author["slack"] = {"team": "TOTHER", "channel": "COTHER", "thread_ts": "4.1", "message_ts": "4.2"}
+    rec["versions"].append({**rec["versions"][0], "n": 2})
     cli.main(command)
     cli.main(command)
     success = f"Approval reply posted: {rec['id']} receipt 41\n"
     assert capsys.readouterr().out == success * 2
     assert len(rec["events"]) == len(before) + 1
     answer = rec["events"][-1]
-    assert (answer["kind"], answer["receipt"], answer["text"], answer["member"]) == (
-        "answered", 41, "The checklist is ready.", "M-8"
+    assert (answer["kind"], answer["receipt"], answer["text"], answer["member"], answer["version"]) == (
+        "answered", 41, "The checklist is ready.", "M-8", 1
     )
     assert answer.get("actor") == ("delivery-lead" if via == "slack" else None)
     assert answer["ts"] == ("2.1" if via == "slack" else None)
-    assert posts == ([("Delivery lead: The checklist is ready.", "1.1")] if via == "slack" else [])
+    assert posts == ([("Delivery lead: The checklist is ready.", "COTHER", "4.1")] if via == "slack" else [])
+    assert answer.get("slack") == author["slack"]
     assert first["process_route"]["state"] == "handled" and second["process_route"]["state"] == "received"
-    assert first["process_route"]["member"] == "M-8" and second["process_route"]["member"] == "M-7"
+    assert first["process_route"]["member"] == second["process_route"]["member"] == "M-7"
     assert unrelated["acked_at"] is None
+
+
+def test_same_words_signed_by_two_members_have_separate_slack_receipts(monkeypatch):
+    rec = make_rec(dict(SAMPLES["reply"], about="ST-8"), thread_ts="1.1")
+    monkeypatch.setattr(store, "load", lambda _: rec)
+    monkeypatch.setattr(store, "update", lambda _, fn: fn(rec))
+    routed_comment(rec, 41, "slack")
+    route_reply_to_record(monkeypatch)
+    author = {"member": "M-7", "agent": "Delivery lead", "reply": {"card": rec["id"], "line": 41, "version": 1},
+              "slack": {"channel": "CTEST", "thread_ts": "1.1", "message_ts": "1.2"}}
+    monkeypatch.setattr(cli, "_approval_asker", lambda **_: author)
+    posts = []
+    monkeypatch.setattr(slackapi, "post", lambda _blocks, text, **_: posts.append(text) or f"2.{len(posts)}")
+
+    def fail_write(*_):
+        raise store.StoreError("Card write failed.")
+
+    monkeypatch.setattr(store, "update", fail_write)
+    cmd = ["answer", rec["id"], "--receipt", "41", "--", "Ready."]
+    with pytest.raises(SystemExit):
+        cli.main(cmd)
+
+    monkeypatch.setattr(store, "update", lambda _, fn: fn(rec))
+    author.update(member="M-8", agent="Second signer")
+    cli.main(cmd)
+    author.update(member="M-7", agent="Delivery lead")
+    cli.main(cmd)
+    assert posts == ["Delivery lead: Ready.", "Second signer: Ready."]
+    assert [(e["member"], e["ts"]) for e in rec["events"] if e.get("receipt") == 41] == [("M-8", "2.2"), ("M-7", "2.1")]
+
+
+@pytest.mark.parametrize("address", ["signed null", "legacy public", "legacy private", "legacy missing"])
+def test_slack_copy_requires_a_known_original_thread(monkeypatch, address):
+    rec = make_rec(dict(SAMPLES["reply"], about="ST-8"), thread_ts="1.1")
+    monkeypatch.setattr(store, "load", lambda _: rec)
+    monkeypatch.setattr(store, "update", lambda _, fn: fn(rec))
+    item = routed_comment(rec, 41, "slack")
+    if address == "legacy private":
+        rec["events"][item["decision_event"]]["copy_ts"] = "3.1"
+    route_reply_to_record(monkeypatch)
+    author = {"member": "M-7", "agent": "Delivery lead", "reply": {"card": rec["id"], "line": 41, "version": 1}}
+    if address == "signed null":
+        author["slack"] = None
+    monkeypatch.setattr(cli, "_approval_asker", lambda **_: author)
+    reads, posts = [], []
+
+    def read(thread, ts, channel):
+        reads.append((thread, ts, channel))
+        if address == "legacy public":
+            return {"text": "Question 41"}
+
+    monkeypatch.setattr(slackapi, "thread_reply", read)
+    monkeypatch.setattr(slackapi, "post", lambda *_args, **kw: posts.append(kw) or "2.1")
+    cli.main(["answer", rec["id"], "--receipt", "41", "--", "Ready."])
+    expected_read = address in ("legacy public", "legacy missing")
+    assert reads == ([("1.1", "1.2", "CTEST")] if expected_read else [])
+    assert bool(posts) == (address == "legacy public")
+    assert rec["events"][-1]["text"] == "Ready."
+    assert rec["events"][-1]["ts"] == ("2.1" if posts else None)
+
+
+@pytest.mark.parametrize("earlier", ["confirmed", "absent", "different byline", "different thread"])
+def test_older_slack_post_receipt_is_reconciled_without_a_repost(monkeypatch, earlier):
+    rec = make_rec(dict(SAMPLES["reply"], about="ST-8"), thread_ts="1.1")
+    monkeypatch.setattr(store, "load", lambda _: rec)
+    monkeypatch.setattr(store, "update", lambda _, fn: fn(rec))
+    routed_comment(rec, 41, "slack")
+    route_reply_to_record(monkeypatch, slack=True)
+    text = "Ready."
+    key = f"reply:{rec['id']}:41:{sha256(text.encode()).hexdigest()}"
+    store.keep_comment_post(key, "2.1")
+
+    class Slack:
+        def conversations_replies(self, *, channel, ts, oldest, latest, inclusive):
+            assert (channel, ts, oldest, latest, inclusive) == ("CTEST", "1.1", "2.1", "2.1", True)
+            if earlier == "absent":
+                return {"messages": []}
+            byline = "Another agent" if earlier == "different byline" else "Delivery lead"
+            thread = "3.1" if earlier == "different thread" else "1.1"
+            return {"messages": [{"ts": "2.1", "thread_ts": thread, "text": f"{byline}: {text}"}]}
+
+    monkeypatch.setattr(slackapi, "client", Slack)
+    monkeypatch.setattr(slackapi, "post", lambda *_args, **_kw: pytest.fail("Repeated the earlier Slack post"))
+    cli.main(["answer", rec["id"], "--receipt", "41", "--", text])
+    assert rec["events"][-1]["text"] == text
+    assert rec["events"][-1]["ts"] == ("2.1" if earlier == "confirmed" else None)
+    assert store.comment_post(key) == (None if earlier == "confirmed" else "2.1")
+
+
+def test_native_answer_marks_the_routed_comment_and_retires_its_hub_warning(monkeypatch):
+    rec = make_rec(dict(SAMPLES["reply"], about="ST-8"), thread_ts="1.1")
+    monkeypatch.setattr(store, "update", lambda _, fn: fn(rec))
+    item = routed_comment(rec, 41, "dashboard")
+    item["delivered_at"] = store.iso(store.now() - timedelta(days=1))
+    candidate = {"card": rec["id"], "ref": item["ref"]}
+    route = {**item["process_route"], "state": "handled", "answered_at": store.iso()}
+    listener.Listener.keep_process_receipts([candidate], {f"{rec['id']}:{item['ref']}": route})
+    assert item["process_route"] == route
+    worker = object.__new__(listener.Listener)
+    monkeypatch.setattr(slackapi, "note", lambda *_args, **_kw: pytest.fail("Warned the former route"))
+    worker.warn_unacknowledged(rec)
+    assert not item.get("ack_warned")
 
 
 def test_slack_must_confirm_the_reply_before_the_route_is_handled(monkeypatch, capsys):
@@ -323,7 +432,7 @@ def test_slack_must_confirm_the_reply_before_the_route_is_handled(monkeypatch, c
     monkeypatch.setattr(store, "load", lambda _: rec)
     monkeypatch.setattr(store, "update", lambda _, fn: fn(rec))
     item = routed_comment(rec, 41, "slack")
-    route_reply_to_record(monkeypatch)
+    route_reply_to_record(monkeypatch, slack=True)
     monkeypatch.setattr(slackapi, "post", lambda *args, **kwargs: None)
 
     with pytest.raises(SystemExit):
@@ -340,7 +449,7 @@ def test_a_top_level_slack_post_cannot_answer_a_thread_receipt(monkeypatch, caps
     monkeypatch.setattr(store, "load", lambda _: rec)
     monkeypatch.setattr(store, "update", lambda _, fn: fn(rec))
     item = routed_comment(rec, 41, "slack")
-    route_reply_to_record(monkeypatch)
+    route_reply_to_record(monkeypatch, slack=True)
     posts = []
 
     class Slack:
@@ -370,7 +479,7 @@ def test_retry_after_card_write_fails_records_the_same_slack_reply(monkeypatch, 
 
     monkeypatch.setattr(store, "update", update)
     item = routed_comment(rec, 41, "slack")
-    route_reply_to_record(monkeypatch)
+    route_reply_to_record(monkeypatch, slack=True)
     posts = []
 
     def post(_blocks, text, **_):

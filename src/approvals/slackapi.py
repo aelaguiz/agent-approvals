@@ -139,6 +139,14 @@ def replies(ts, oldest=None, channel_id=None):
     return client().conversations_replies(**kw)["messages"]
 
 
+def thread_reply(thread_ts, message_ts, channel_id):
+    """Read an exact reply, including the thread Slack says it belongs to."""
+    messages = client().conversations_replies(channel=channel_id, ts=thread_ts, oldest=message_ts,
+                                              latest=message_ts, inclusive=True)["messages"]
+    return next((message for message in messages
+                 if message.get("ts") == message_ts and message.get("thread_ts") == thread_ts), None)
+
+
 def permalink(ts, channel_id=None):
     return client().chat_getPermalink(channel=channel_id or channel(), message_ts=ts)["permalink"]
 
