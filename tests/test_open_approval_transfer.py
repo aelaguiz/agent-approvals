@@ -120,7 +120,7 @@ def test_retired_requester_transfers_to_signed_receiving_seat(bounced_card, monk
 
 
 @pytest.mark.parametrize("identity, watched_revision", [
-    ({"actor": "some-other-seat", "session": "current"}, "0"),
+    ({"actor": "", "session": "current"}, "0"),
     ({"actor": "area-growth", "session": "old-run"}, "0"),
     ({"actor": "area-growth", "session": "current"}, "1"),
 ])
@@ -137,6 +137,230 @@ def test_retired_requester_refuses_unrelated_or_stale_session(
 
     assert card == before
     assert sent == []
+
+
+@pytest.mark.parametrize("status", ["approved", "done", "declined", "withdrawn", "expired"])
+@pytest.mark.parametrize("target_handle,target_member,target_copy", [
+    ("area-product", "M-10", "product"),
+    ("area-finance", "M-20", "finance"),
+])
+def test_retired_settled_card_transfers_to_continuing_owner_or_another_active_seat(
+        bounced_card, monkeypatch, status, target_handle, target_member, target_copy):
+    card, sent = bounced_card
+    card.update(retired_asker=True, status=status, decision={"verdict": "approved", "version": 2})
+    before = deepcopy(card)
+    asker = {"actor": "area-product", "agent": "Product lead", "member": "M-10",
+             "session": "current", "proof": "signed-product"}
+    monkeypatch.setattr(reach, "capture", lambda: {"session_id": "current", "seat": None})
+    monkeypatch.setattr(cli, "_approval_asker", lambda **kw: asker)
+    monkeypatch.setattr(cli.pods, "registry_member",
+                        lambda name: {"handle": name, "member": target_member, "retired": False, "seat_off": False})
+    monkeypatch.setattr(cli, "_destination", lambda *_: pytest.fail("used the legacy roster"))
+
+    def update(_, change):
+        assert store.ASKER_PROOF.get() == "signed-product"
+        return change(card)
+
+    monkeypatch.setattr(store, "update", update)
+    cli.main(["transfer", card["id"], "--to-agent", target_handle, "--reason", "Bring back for revision"])
+
+    assert card["agent"] == target_handle
+    assert card["reach"]["seat"] == {"pod": "area", "copy": target_copy, "registry_member": target_member}
+    assert card["owner_revision"] == 1
+    assert card["events"][:-1] == before["events"]
+    assert card["events"][-1]["kind"] == "transferred"
+    assert card["events"][-1]["actor"] == "area-product"
+    assert card["events"][-1]["to_agent"] == target_handle
+    for key in ("status", "decision", "calls", "versions", "thread_ts"):
+        assert card[key] == before[key]
+    assert sent == [before["thread_ts"]]
+
+
+@pytest.mark.parametrize("status", ["approved", "done", "declined", "withdrawn", "expired"])
+def test_retired_settled_card_reopens_directly_from_continuing_owner(bounced_card, monkeypatch, status):
+    card, sent = bounced_card
+    card.update(retired_asker=True, status=status, decision={"verdict": "approved", "version": 2})
+    if status == "done":
+        card["done"] = {"text": "Shipped", "at": "2026-12-11T10:00:00+00:00"}
+    elif status == "withdrawn":
+        card["withdrawn"] = {"text": "Paused", "at": "2026-12-11T10:00:00+00:00"}
+    before = deepcopy(card)
+    asker = {"actor": "area-product", "agent": "Product lead", "member": "M-10",
+             "session": "current", "proof": "signed-product"}
+    monkeypatch.setattr(reach, "capture", lambda: {"session_id": "current", "seat": None})
+    monkeypatch.setattr(cli, "_approval_asker", lambda **kw: asker)
+
+    def update(_, change):
+        assert store.ASKER_PROOF.get() == "signed-product"
+        return change(card)
+
+    monkeypatch.setattr(store, "update", update)
+    cli.main(["reopen", card["id"], "--kind", "revision", "--reason", "Budget changed"])
+
+    assert card["agent"] == "area-product"
+    assert card["reach"]["seat"] == {"pod": "area", "copy": "product", "registry_member": "M-10"}
+    assert card["owner_revision"] == 1
+    assert card["status"] == "revising"
+    assert card["reopened"]["from_status"] == status
+    assert card["reopened"]["kind"] == "revision"
+    assert card["reopened"]["version"] == 2
+    assert card["versions"][-1]["settled_status"] == status
+    assert "decision" not in card and card["versions"][-1]["decision"] == before["decision"]
+    assert card["events"][:-2] == before["events"]
+    assert card["events"][-2]["kind"] == "transferred" and card["events"][-2]["actor"] == "area-product"
+    assert card["events"][-1]["kind"] == "reopened" and card["events"][-1]["actor"] == "area-product"
+    assert card["thread_ts"] == before["thread_ts"]
+    assert sent == [before["thread_ts"]]
+
+
+def test_retired_card_refuses_retired_target_and_server_rejected_unrelated_seat(bounced_card, monkeypatch):
+    card, sent = bounced_card
+    card.update(retired_asker=True, status="approved", decision={"verdict": "approved", "version": 2})
+    before = deepcopy(card)
+    asker = {"actor": "area-other", "agent": "Other lead", "member": "M-99",
+             "session": "current", "proof": "signed-other"}
+    monkeypatch.setattr(reach, "capture", lambda: {"session_id": "current", "seat": None})
+    monkeypatch.setattr(cli, "_approval_asker", lambda **kw: asker)
+    monkeypatch.setattr(cli.pods, "registry_member", lambda name: (_ for _ in ()).throw(cli.pods.Unreadable("retired")))
+
+    with pytest.raises(SystemExit):
+        cli.main(["transfer", card["id"], "--to-agent", "area-retired"])
+    assert card == before and sent == []
+
+    monkeypatch.setattr(cli.pods, "registry_member",
+                        lambda name: {"handle": name, "member": "M-20", "retired": False, "seat_off": False})
+    monkeypatch.setattr(store, "update",
+                        lambda *a, **kw: (_ for _ in ()).throw(store.Refused("Receive this approval from the signed Pod Base session that holds it.")))
+    for args in (
+        ["transfer", card["id"], "--to-agent", "area-finance"],
+        ["reopen", card["id"], "--kind", "revision"],
+    ):
+        with pytest.raises(SystemExit):
+            cli.main(args)
+    assert card == before and sent == []
+
+
+@pytest.mark.parametrize("status", ["approved", "expired"])
+def test_active_settled_card_allows_owner_transfer_and_refuses_non_owner(bounced_card, monkeypatch, status):
+    card, sent = bounced_card
+    card.update(
+        asker="M-10", retired_asker=False, status=status, agent="area-product",
+        reach={"session_id": "owner-sess", "seat": None},
+        decision={"verdict": status, "version": 2},
+    )
+    monkeypatch.setattr(cli.pods, "here", lambda: None)
+    monkeypatch.setattr(cli.pods, "registry_member",
+                        lambda name: {"handle": name, "member": "M-20", "retired": False, "seat_off": False})
+    monkeypatch.setattr(cli, "_destination", lambda name, me, rec: cli._registered_seat(name, "M-20"))
+
+    # Unrelated active seat with no claim cannot transfer or reopen an active owner's settled card (including expired).
+    monkeypatch.setattr(reach, "capture",
+                        lambda: {"session_id": "other-sess", "seat": {"pod": "other", "copy": "lead"}})
+    monkeypatch.setattr(cli, "_approval_asker",
+                        lambda **kw: {"member": "M-99", "actor": "other-lead", "session": "other-sess", "proof": "p"})
+    before = deepcopy(card)
+    for args in (
+        ["transfer", card["id"], "--to-agent", "other-lead"],
+        ["reopen", card["id"], "--kind", "revision"],
+    ):
+        with pytest.raises(SystemExit):
+            cli.main(args)
+    assert card == before and sent == []
+
+    # Current active owner (even after a session restart) can transfer its settled card to area-finance.
+    monkeypatch.setattr(reach, "capture", lambda: {"session_id": "owner-sess-2", "seat": None})
+    monkeypatch.setattr(cli, "_approval_asker",
+                        lambda **kw: {"member": "M-10", "actor": "area-product", "session": "owner-sess-2", "proof": "p"})
+    cli.main(["transfer", card["id"], "--to-agent", "area-finance", "--reason", "Finance will revise"])
+    assert card["agent"] == "area-finance"
+    assert card["reach"]["seat"] == {"pod": "area", "copy": "finance", "registry_member": "M-20"}
+
+    # Previous owner can no longer transfer or reopen after transfer.
+    for args in (
+        ["transfer", card["id"], "--to-agent", "area-product"],
+        ["reopen", card["id"], "--kind", "revision"],
+    ):
+        with pytest.raises(SystemExit):
+            cli.main(args)
+    assert card["status"] == status
+
+    # New owner (area-finance) can reopen in the same thread.
+    monkeypatch.setattr(reach, "capture", lambda: {"session_id": "fin-sess", "seat": None})
+    monkeypatch.setattr(cli, "_approval_asker",
+                        lambda **kw: {"member": "M-20", "actor": "area-finance", "session": "fin-sess", "proof": "p"})
+    cli.main(["reopen", card["id"], "--kind", "revision", "--reason", "New budget"])
+    assert card["status"] == "revising"
+    assert card["reach"]["seat"] == {"pod": "area", "copy": "finance", "registry_member": "M-20"}
+    assert card["thread_ts"] == before["thread_ts"]
+
+
+def test_transferred_registered_seat_claims_answer_via_inbox_and_blocks_non_owner(monkeypatch, capsys):
+    card = {
+        "id": "AP-200", "status": "approved", "agent": "area-finance",
+        "transferred_from": "Product pod · designer", "owner_revision": 1, "asker": "M-20",
+        "reach": {"seat": {"pod": "area", "copy": "finance", "registry_member": "M-20"}, "agent": "area-finance", "earlier_ids": []},
+        "versions": [{"n": 1}, {"n": 2}],
+        "events": [],
+        "outbox": [{"kind": "decision", "ref": "abc123", "text": "[Approvals] AP-200 approved.", "created": store.iso()}],
+    }
+    route = {
+        "AP-200:abc123": {
+            "registered_transfer": True, "member": "M-20", "seat": "area-finance",
+            "machine": "box-1", "terminal": "term-fin", "pane": "w1:p1",
+            "provider_session": "sid-fin", "owner_revision": 1,
+        }
+    }
+    monkeypatch.setattr(store, "waiting_records", lambda: [deepcopy(card)])
+    monkeypatch.setattr(store, "decision_routes", lambda items: {
+        f"{it['card']}:{it['ref']}": route[f"{it['card']}:{it['ref']}"]
+        for it in items if f"{it['card']}:{it['ref']}" in route
+    })
+    monkeypatch.setattr(store, "update", lambda _, change: change(card))
+    monkeypatch.setattr(store, "reviewer", lambda: None)
+    monkeypatch.setattr(store, "deputy", lambda: None)
+    monkeypatch.setattr(cli.pods, "here", lambda: None)
+
+    # Another seat cannot see or claim the transferred card's answer.
+    monkeypatch.setattr(reach, "capture", lambda agent=None: {
+        "agent": "Other", "machine": "box-1", "herdr_pane": "w2:p1", "session_id": "sid-other", "seat": None,
+    })
+    monkeypatch.setattr(cli, "_approval_asker", lambda **kw: {
+        "member": "M-99", "actor": "area-other", "terminal": "term-other", "session": "sid-other", "proof": "p",
+    })
+    capsys.readouterr()
+    cli.main(["inbox"])
+    assert "No approval answers waiting" in capsys.readouterr().out
+    assert not card["outbox"][0].get("delivered_at")
+
+    # New owner (area-finance) claims the answer via inbox and keeps its registered seat.
+    monkeypatch.setattr(reach, "capture", lambda agent=None: {
+        "agent": "Finance", "machine": "box-1", "herdr_pane": "w1:p1", "session_id": "sid-fin", "seat": None,
+    })
+    monkeypatch.setattr(cli, "_approval_asker", lambda **kw: {
+        "member": "M-20", "actor": "area-finance", "terminal": "term-fin", "session": "sid-fin", "proof": "p",
+    })
+    cli.main(["inbox"])
+    assert "[Approvals] AP-200 approved." in capsys.readouterr().out
+    assert card["outbox"][0]["delivered_via"] == "inbox"
+    assert card["outbox"][0]["claimed_by"] == "sid-fin"
+    assert card["reach"]["seat"] == {"pod": "area", "copy": "finance", "registry_member": "M-20"}
+
+
+def test_store_and_hub_strip_continuing_owner_on_write(monkeypatch):
+    from approvals import hub
+
+    rec = {
+        "id": "AP-201", "status": "approved", "retired_asker": True,
+        "continuing_owner": {"member": "M-10", "agent": "Product lead", "seat": "area-product"},
+    }
+    assert "continuing_owner" in store.RECORD_READ_FIELDS
+    assert "continuing_owner" not in store.card_document(rec)
+    sent_bodies = []
+    client = hub.Client.__new__(hub.Client)
+    monkeypatch.setattr(client, "call", lambda method, path, body=None: (sent_bodies.append(body) or (200, {"owner": None})))
+    assert client.put(rec, rev=1) is True
+    assert "continuing_owner" not in sent_bodies[0]["record"]
+    assert "retired_asker" not in sent_bodies[0]["record"]
 
 
 @pytest.mark.parametrize("handle", ["area-growth", "pod-1226-job-eng"])

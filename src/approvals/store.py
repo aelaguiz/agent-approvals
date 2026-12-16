@@ -90,7 +90,7 @@ ACTOR = contextvars.ContextVar("actor", default=None)
 ANSWER = contextvars.ContextVar("answer", default=None)
 ASKER_PROOF = contextvars.ContextVar("asker_proof", default=None)
 ASKER_HEADER = "X-Pd-Approval-Asker"
-RECORD_READ_FIELDS = ("asker", "from", "decides", "owner", "retired_asker")
+RECORD_READ_FIELDS = ("asker", "from", "decides", "owner", "retired_asker", "continuing_owner")
 
 
 @contextlib.contextmanager

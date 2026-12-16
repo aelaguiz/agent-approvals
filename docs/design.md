@@ -76,9 +76,9 @@ A decision belongs to the version it was made on. A new version after a yes reop
 
 An agent that no longer stands behind a card runs `approvals withdraw`: the card shows "Withdrawn" with its reason, the buttons go away, and a press says the agent withdrew it.
 
-When another seat takes over an open card, `approvals transfer <id> --to-agent <seat>` changes the asker and where replies go. It records the old and new owners and posts one line in the existing thread. Use the full pod-and-copy name. If the tool hasn't seen that seat on another machine, the new owner can run the transfer from its own tab. Transferring the asking seat is separate from the approver handing the answer to a teammate. Neither the approver's earlier replies nor the card's version history change.
+When another seat takes over an open or settled card, `approvals transfer <id> --to-agent <seat>` changes the asker and where replies go. It records the old and new owners and posts one line in the existing thread. Use the full pod-and-copy name. When the card's original seat is retired, the continuing owner of that work can transfer the card to itself or another active registered seat; active settled cards can only be transferred from their current owner's seat. If the tool hasn't seen an open card's target seat on another machine, the new owner can run the transfer from its own tab. Transferring the asking seat is separate from the approver handing the answer to a teammate. Neither the approver's earlier replies nor the card's version history change.
 
-`approvals reopen <id>` puts an expired or withdrawn card back with the asking agent for changes. The next `revise` posts on the same thread. The `reopen` command does not accept an approved, done, or declined card. `withdraw` still closes a proposal outright when the work is abandoned.
+`approvals reopen <id>` puts a settled card (approved, done, declined, withdrawn, or expired) back with the asking agent for changes in the same thread; when the card's original seat is retired, the continuing owner of that work can reopen and take ownership of it in one step. The next `revise` posts on the same thread. `withdraw` still closes a proposal outright when the work is abandoned.
 
 When the approver decides:
 - the card shows ✅ or ❌ with their name and the time, and the buttons go away;

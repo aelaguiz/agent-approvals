@@ -177,7 +177,7 @@ def test_current_asker_can_reply_without_posting_outside_a_missing_thread(hub, r
 
 
 @pytest.mark.parametrize("initially_online", [True, False])
-@pytest.mark.parametrize("first", [None, "bounced", "expired"])
+@pytest.mark.parametrize("first", [None, "bounced", "expired", "approved"])
 def test_registry_transfer_reaches_current_session(hub, record, slack, monkeypatch, initially_online, first):
     ordinary_card(thread=False)
     handle = "pod-1226-job-eng" if initially_online else "area-growth"
