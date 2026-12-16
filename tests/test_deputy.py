@@ -178,12 +178,13 @@ def test_with_no_deputy_nothing_changes(slack):
 
 # ---------- the call ----------
 
-def test_a_dry_run_approve_is_recorded_and_shown_and_approves_nothing(monkeypatch, slack, capsys):
+@pytest.mark.parametrize("rid", ["AP-0001", "CJ-0001"])
+def test_a_dry_run_approve_is_recorded_and_shown_and_approves_nothing(monkeypatch, slack, capsys, rid):
     be_deputy()
-    card()
+    card(rid)
     as_session(monkeypatch, "sid-dep")
-    call("AP-0001", "--approve", "--why", "A $250 top-up inside the test's cap; he has said yes to each of these.")
-    rec = store.load("AP-0001")
+    call(rid, "--approve", "--why", "A $250 top-up inside the test's cap; he has said yes to each of these.")
+    rec = store.load(rid)
     c = rec["calls"][0]
     assert (c["version"], c["call"], c["by"], c["live"]) == (1, "approve", "Exec · approver", False)
     assert rec["status"] == "pending" and rec["decision"] is None and rec["outbox"] == [] and rec["events"][-1]["kind"] == "call"
@@ -191,7 +192,27 @@ def test_a_dry_run_approve_is_recorded_and_shown_and_approves_nothing(monkeypatc
     blocks = [p for p in slack if p.get("update") == "1.1"][-1]["blocks"]
     assert blocks[-2] == cards.ctx("🤖 Dry run · Exec · approver would have approved this for you: A $250 top-up inside "
                                    "the test's cap; he has said yes to each of these.")
-    assert "AP-0001|1|approve" in values(blocks)   # still his to answer
+    assert f"{rid}|1|approve" in values(blocks)   # still his to answer
+
+
+@pytest.mark.parametrize("rid,live,label", [
+    ("CJ-0001", True, "↩️ Exec · approver returned this to its maker for changes"),
+    ("CJ-0001", False, "↩️ Exec · approver returned this to its maker for changes"),
+    ("AP-0001", True, "🤖 Dry run · Exec · approver would have approved this for you"),
+])
+def test_a_bounce_redraws_the_cratejoy_card_as_a_return_for_changes(monkeypatch, slack, rid, live, label):
+    why = "Build & test the change. Attach the test results."
+    be_deputy(live=live)
+    card(rid)
+    as_session(monkeypatch, "sid-dep")
+    call(rid, "--bounce", "--why", why)
+    rec = store.load(rid)
+    assert rec["status"] == "bounced" and rec["decision"] is None
+
+    core.refresh_and_clear(rid)
+
+    [redrawn] = [message for message in slack if message.get("update") == rec["thread_ts"]]
+    assert redrawn["blocks"][-2] == cards.ctx(f"{label}: Build &amp; test the change. Attach the test results.")
 
 
 def test_his_call_shows_one_line_and_changes_nothing_in_either_mode(monkeypatch, slack):
