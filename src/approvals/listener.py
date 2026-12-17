@@ -1893,12 +1893,12 @@ class Listener:
         except store.Refused as e:
             raise Unsettled(f"answer {answer_id} was carried out or refused by another pass ({e})") from e
 
-    def carry_waiting(self):
-        """Every answer the record took and nothing has carried out, oldest first. Passes may run at once (the carrier,
-        and an answer given here carried as it is given): the record carries out or refuses each answer once, and a
-        pass that finds an answer already settled leaves it to the pass that settled it. A pass that can't reach the
-        record stops where it is, so the next carries on from the same answer."""
+    def carry_waiting(self, *, card=None):
+        """Carry waiting answers oldest first. An answer given on the hub only waits for earlier answers on its own
+        card. The background carrier picks up every card, and the record settles each answer once across passes."""
         for a in store.record().answers():
+            if (card is not None and a["card"] != card) or a["id"] in self.outcomes:
+                continue
             try:
                 try:
                     outcome = self.carry(a)
@@ -1923,7 +1923,7 @@ class Listener:
         if answer["via"] == "directive":
             self.answers_waiting.set()
             return taken
-        self.carry_waiting()
+        self.carry_waiting(card=answer["card"])
         if taken["answer"] in self.outcomes:
             refused = self.outcomes[taken["answer"]]
         else:   # another pass carried it out or refused it: the record has which

@@ -1730,14 +1730,18 @@ def refresh_cards(rec):
 
 
 def refresh_and_clear(rid):
-    rec = store.load(rid)
-    refresh_cards(rec)
+    for _ in range(2):
+        rec = store.load(rid)
+        refresh_cards(rec)
 
-    def clear(r):
-        # A newer answer may have redrawn the DM while this refresh was still writing to Slack.
-        r["card_dirty"] = (any(r.get(key) != rec.get(key) for key in ("group", "status", "versions"))
-                           or bool(r.get("also") and r != rec))
-    store.update(rid, clear)
+        def clear(r):
+            # A stale Slack write can land last. A row answer changes the buttons even while the card stays pending.
+            changed = any(r.get(key) != rec.get(key) for key in ("group", "status", "versions", "decision", "answers"))
+            r["card_dirty"] = changed or bool(r.get("also") and r != rec)
+            return r["card_dirty"]
+
+        if not store.update(rid, clear):
+            return
 
 
 def due(item):

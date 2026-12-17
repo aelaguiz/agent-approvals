@@ -294,6 +294,23 @@ def test_answers_taken_while_the_hub_was_stopped_are_carried_out_in_the_order_ta
     assert slack.notices[-1] == removed
 
 
+def test_giving_an_answer_carries_only_its_cards_waiting_answers(hub, record):
+    card()
+    other = "AP-0002"
+    card(rid=other, kind="set")
+    waiting_elsewhere = taken(record, "comment", words="A reply on another card")
+    earlier_row = taken(record, "p1:approve", rid=other, via="slack")
+
+    assert hub.give({"card": other, "version": 1, "via": "recorded", "what": "record", "key": "own-answer",
+                     "detail": {"part": 2, "verdict": "declined", "where": "call"}}) == "ok"
+
+    assert hub.outcomes[earlier_row] is None
+    assert [answer["verdict"] for answer in store.load(other)["answers"].values()] == ["approved", "declined"]
+    assert [answer["id"] for answer in record.answers()] == [waiting_elsewhere]
+    hub.carry_waiting()
+    assert not record.answers()
+
+
 def test_a_refusal_the_records_write_makes_is_marked_on_the_answer(hub, record):
     card()
     aid = taken(record, "approve")
