@@ -52,7 +52,7 @@ def posting(monkeypatch):
     return posts
 
 
-def card_files(tmp_path, n, broken=None, *, about="D-1"):
+def card_files(tmp_path, n, broken=None, *, about="G-1"):
     paths = []
     for i in range(1, n + 1):
         p = tmp_path / f"c{i}.json"
@@ -67,7 +67,7 @@ def card_files(tmp_path, n, broken=None, *, about="D-1"):
 
 
 def test_several_cards_go_out_together_each_its_own_decision_showing_its_place(tmp_path, posting):
-    cli.main(["submit", *card_files(tmp_path, 3, about="D-1"), "--agent", "Support · lead"])
+    cli.main(["submit", *card_files(tmp_path, 3, about="G-1"), "--agent", "Support · lead"])
     recs = sorted(store.all_records(), key=lambda r: r["id"])
     assert [r["set"] for r in recs] == [{"n": 1, "of": 3}, {"n": 2, "of": 3}, {"n": 3, "of": 3}]
     assert [p["text"].splitlines()[0] for p in posting] == [

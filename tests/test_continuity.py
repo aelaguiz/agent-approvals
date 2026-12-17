@@ -484,7 +484,7 @@ def test_revise_settled_card_posts_a_new_round_under_the_original_receipt(slack,
 
 
 def test_two_step_reopen_carries_the_round_label_and_kind(slack, tmp_path):
-    submit(tmp_path, about="D-1")
+    submit(tmp_path, about="G-1")
     settle("declined")
     cli.main(["reopen", RID, "--kind", "milestone", "--round-label", "First cohort"])
     assert store.load(RID)["reopened"]["round_label"] == "First cohort"
@@ -509,7 +509,7 @@ def test_a_new_round_returns_to_the_current_and_next_morning_list(slack, tmp_pat
     now = morning - timedelta(hours=2)
     monkeypatch.setattr(store, "now", lambda: now)
     monkeypatch.setattr(slackapi, "message_url", lambda ts, **kw: f"https://slack.test/p{ts}")
-    submit(tmp_path, about="D-1")
+    submit(tmp_path, about="G-1")
     settle("done")
     store.update(RID, lambda r: core.add_status(r, "The first cohort needs its report.", "waiting"))
     now = morning

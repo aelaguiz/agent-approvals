@@ -82,7 +82,7 @@ def test_linked_about_and_top_or_escalation_prefixes_pass_without_friction():
     assert warns == []
 
     # Top / escalation prefixes skip pd open completely.
-    for prefix_id in ("D-832", "G-14", "INC-42", "PER-7", "C-101"):
+    for prefix_id in ("G-14", "INC-42", "PER-7", "C-101"):
         called_top = []
         errs, warns = goal_guard.check_card_goal_link(
             _base_card(about=prefix_id),

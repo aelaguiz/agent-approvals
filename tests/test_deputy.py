@@ -102,7 +102,7 @@ def test_the_deputy_hears_each_card_posted_and_each_new_version(monkeypatch, sla
     stands = {"state": "yes-to-the-whole", "whole": "Search ads test", "his_latest": '"Yes to the test" Monday in chat with Pricing.'}
     claim = ('WHERE HE STANDS (the sender\'s claim): yes-to-the-whole; whole: Search ads test; '
              'his latest: "Yes to the test" Monday in chat with Pricing.')
-    path.write_text(json.dumps(dict(SAMPLES["budget"], about="D-1", stands=stands)))
+    path.write_text(json.dumps(dict(SAMPLES["budget"], about="G-1", stands=stands)))
     as_session(monkeypatch, "sid-a", agent="Pricing")
     cli.main(["submit", str(path)])
     [item] = to("AP-0001", "deputy")
@@ -126,7 +126,7 @@ def test_the_deputy_hears_each_card_posted_and_each_new_version(monkeypatch, sla
     path.write_text(json.dumps(dict(SAMPLES["budget"], test=True)))
     cli.main(["submit", str(path)])
     as_session(monkeypatch, "sid-dep")
-    path.write_text(json.dumps(dict(SAMPLES["budget"], about="D-2")))
+    path.write_text(json.dumps(dict(SAMPLES["budget"], about="G-2")))
     cli.main(["submit", str(path)])
     assert to("AP-0002", "deputy") == [] and to("AP-0003", "deputy") == []
 

@@ -326,7 +326,7 @@ def test_read_names_only_when_no_other_card_matches(monkeypatch, tmp_path, capsy
 def test_submit_names_excludes_the_new_card_and_prints_the_move_command(monkeypatch, tmp_path, capsys, slack):
     store.create(card(1, journey=False))
     monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "fixture")
-    req = {"type": "experiment", "title": "Show a search hint", "part_of": "Search help", "about": "D-12", "agent": "Product · lead",
+    req = {"type": "experiment", "title": "Show a search hint", "part_of": "Search help", "about": "G-12", "agent": "Product · lead",
            "stands": {"whole": "Search hint", "his_latest": "No earlier words or open discussion; checked today with Product.", "state": "new-to-him"},
            "why": "Readers can find the search box.", "facts": [["Place", "Library"]],
            "approves": "The search hint", "does_not_approve": "A new search engine"}
@@ -339,6 +339,6 @@ def test_submit_names_excludes_the_new_card_and_prints_the_move_command(monkeypa
     assert 'approvals status AP-0002 --part-of "<name>"' in result.err
     assert "Search help · " not in result.err
 
-    path.write_text(json.dumps(dict(req, about="D-13", part_of="library   search")))
+    path.write_text(json.dumps(dict(req, about="G-13", part_of="library   search")))
     cli.main(["submit", str(path)])
     assert capsys.readouterr().err == ""

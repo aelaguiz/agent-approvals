@@ -137,7 +137,7 @@ def test_a_submit_timeout_keeps_one_card_available_for_recovery(held, monkeypatc
         raise TimeoutError("The handshake operation timed out")
     monkeypatch.setattr(slackapi, "post", down)
     path = tmp_path / "card.json"
-    path.write_text(json.dumps(CARD | {"about": "D-1", "corrections_seen": ["C-6", "C-9"]}))
+    path.write_text(json.dumps(CARD | {"about": "G-1", "corrections_seen": ["C-6", "C-9"]}))
     with pytest.raises(TimeoutError):
         cli.main(["submit", str(path)])
     [saved] = store.all_records()

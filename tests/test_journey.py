@@ -233,7 +233,7 @@ print(f'URL: https://example.com/journey/{n}')
 
     card = dict(SAMPLES["content"], journey=[entry, {"who": "A returning reader", "places": [
         {"name": "Library", "today": screens[2], "after": screens[1]}
-    ]}], gallery=[screens[3]], about="D-1", agent="Product · designer")
+    ]}], gallery=[screens[3]], about="G-1", agent="Product · designer")
     path = tmp_path / "card.json"
     path.write_text(json.dumps(card))
     upload = slackapi.upload_pictures_to_thread

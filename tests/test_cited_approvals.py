@@ -101,7 +101,7 @@ def test_show_prints_resolved_approval_near_the_top(prior, capsys):
 
 def draft_file(tmp_path, why, **fields):
     path = tmp_path / (fields.get("title", DRAFT["title"]) + ".json")
-    path.write_text(json.dumps(DRAFT | {"about": "D-1", "agent": "Product · lead", "why": why} | fields))
+    path.write_text(json.dumps(DRAFT | {"about": "G-1", "agent": "Product · lead", "why": why} | fields))
     return str(path)
 
 

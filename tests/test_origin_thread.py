@@ -156,7 +156,7 @@ def test_invalid_thread_in_set_posts_nothing(tmp_path, monkeypatch):
     paths = []
     for i, thread in enumerate((LINK, "https://other.slack.com/archives/C/p1234567890123456")):
         path = tmp_path / f"{i}.json"
-        path.write_text(json.dumps(dict(SAMPLES["money"], thread=thread, about="D-1", agent="Finance · lead")))
+        path.write_text(json.dumps(dict(SAMPLES["money"], thread=thread, about="G-1", agent="Finance · lead")))
         paths.append(str(path))
     with pytest.raises(SystemExit):
         cli.main(["submit", *paths])
@@ -171,7 +171,7 @@ def test_unreadable_thread_keeps_link_but_does_not_post_small(tmp_path, monkeypa
     monkeypatch.setattr(slackapi, "permalink", lambda ts: "https://test.slack.com/card")
     monkeypatch.setenv("CODEX_THREAD_ID", "test-session")
     path = tmp_path / "card.json"
-    path.write_text(json.dumps(dict(SAMPLES["money"], thread=LINK, about="D-1", agent="Finance · lead")))
+    path.write_text(json.dumps(dict(SAMPLES["money"], thread=LINK, about="G-1", agent="Finance · lead")))
     cli.main(["submit", str(path)])
     rec = store.all_records()[0]
     assert len(posts) == 1 and rec["thread"]["root_ts"] == "1234567890.000001"
@@ -192,7 +192,7 @@ def test_submit_posts_small_to_readable_root_and_records_sender(tmp_path, monkey
     monkeypatch.setattr(slackapi, "permalink", lambda ts: "https://test.slack.com/card")
     monkeypatch.setenv("CODEX_THREAD_ID", "test-session")
     path = tmp_path / "card.json"
-    path.write_text(json.dumps(dict(SAMPLES["money"], about="D-1", agent="Finance · lead")))
+    path.write_text(json.dumps(dict(SAMPLES["money"], about="G-1", agent="Finance · lead")))
     cli.main(["submit", str(path), "--thread", LINK])
     rec = store.all_records()[0]
     assert rec["as"] == SENDER and rec["thread"]["small_ts"] == "2.0"
@@ -205,7 +205,7 @@ def test_invalid_sender_refuses_command_before_post(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     (tmp_path / ".approvals.json").write_text('{"post_as": {"name": "", "icon_url": "https://x"}}')
     path = tmp_path / "card.json"
-    path.write_text(json.dumps(dict(SAMPLES["money"], about="D-1", agent="Finance · lead")))
+    path.write_text(json.dumps(dict(SAMPLES["money"], about="G-1", agent="Finance · lead")))
     posts = []
     monkeypatch.setattr(slackapi, "post", lambda *a, **k: posts.append(1))
     with pytest.raises(SystemExit):
@@ -352,7 +352,7 @@ def test_cli_thread_posts_take_current_callers_sender(tmp_path, monkeypatch):
     monkeypatch.setattr(slackapi, "permalink", lambda ts: "https://test.slack.com/card")
     monkeypatch.setattr(slackapi, "_team_url", lambda: "https://test.slack.com/")
     path = tmp_path / "card.json"
-    path.write_text(json.dumps(dict(SAMPLES["money"], about="D-1", agent="Finance · lead", evidence="Checked in the local ledger")))
+    path.write_text(json.dumps(dict(SAMPLES["money"], about="G-1", agent="Finance · lead", evidence="Checked in the local ledger")))
     cli.main(["submit", str(path)])
     cli.main(["ask", "AP-0001", "Which one?"])
     cli.main(["answer", "AP-0001", "This one."])
@@ -376,7 +376,7 @@ def test_reviewer_posts_under_own_folder_sender_without_changing_asker(tmp_path,
     monkeypatch.setattr(slackapi, "client", Client)
     monkeypatch.setattr(slackapi, "permalink", lambda ts: "https://test.slack.com/card")
     path = tmp_path / "card.json"
-    path.write_text(json.dumps(dict(SAMPLES["money"], about="D-1", agent="Finance · lead")))
+    path.write_text(json.dumps(dict(SAMPLES["money"], about="G-1", agent="Finance · lead")))
     cli.main(["submit", str(path)])
     store.set_reviewer({"types": ["money"], "reach": {"agent": "Reviewer", "session_id": store.load("AP-0001")["reach"]["session_id"]}, "test": False})
     folder = tmp_path / "reviewer"

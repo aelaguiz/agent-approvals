@@ -13,8 +13,8 @@ import shutil
 import subprocess
 
 RECORD_ID = re.compile(r"\b([A-Z]+-[0-9]+)\b")
-# Older cards can still name a legacy top-level ask. This checks filing only, never permission.
-TOP_OR_ESCALATION_PREFIXES = frozenset({"D", "G", "INC", "PER", "C"})
+# This checks filing only, never permission.
+TOP_OR_ESCALATION_PREFIXES = frozenset({"G", "INC", "PER", "C"})
 MISSING_FOR_MARKER = "Missing: what it is for."
 MIN_RATIONALE_CHARS = 10
 
