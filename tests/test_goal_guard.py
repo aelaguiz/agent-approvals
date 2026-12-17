@@ -128,7 +128,7 @@ def test_query_thing_missing_for_parses_pd_open_header(monkeypatch):
                 "B-206 · bug · Waiting · held by system-dashboard-engineer (M-73)\n"
                 "Live screens breach speed bar\n"
                 "https://pods.cratejoy.com/#/thing/B-206\n"
-                "For: Amir’s ask D-647 › I-28\n"
+                "For: I-28\n"
             ),
         )
 

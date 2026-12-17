@@ -1,4 +1,4 @@
-"""Tests for D-5692: refuse fake hold/revise/decline second options in approvals cards."""
+"""Tests for PROC-230: refuse fake hold/revise/decline second options in approvals cards."""
 import pytest
 
 from approvals.cards import _validate_options

@@ -1206,7 +1206,7 @@ def test_only_the_agent_who_recorded_its_own_approval_already_knows(hub, record,
 def repair(record, hub, monkeypatch, tmp_path):
     card(target="lead")
     pr = "https://github.com/example/project/pull/12"
-    review = dict(decision="D-12", card=RID, version=1, target="lead", pr=pr, head="a" * 40,
+    review = dict(decision="AP-0011", card=RID, version=1, target="lead", pr=pr, head="a" * 40,
                   evidence=pr + "#issuecomment-345", scope="repair_release_only", code_reviewed=True,
                   checks_passed=True, broken_case_verified_on_card=True, no_exclusions=True)
     def release(rec):
@@ -1226,7 +1226,7 @@ def repair(record, hub, monkeypatch, tmp_path):
     return review, ["call", RID, "--why", "The missing entry now appears.", "--repair-review", str(path)]
 
 
-@pytest.mark.parametrize("card_type,version,decision", [("feature", 1, "D-12"), ("content", 3, "AP-0012")])
+@pytest.mark.parametrize("card_type,version,decision", [("feature", 1, "AP-0011"), ("content", 3, "AP-0012")])
 def test_named_repair_needs_record_acceptance_and_shows_who_approved_it(
     repair, record, monkeypatch, capsys, card_type, version, decision,
 ):
