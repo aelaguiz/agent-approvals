@@ -156,7 +156,6 @@ def enqueue(rec, kind, text, react_ts=None, to=None, member=None, by=None, decis
         "react_ts": react_ts, "attempts": 0, "next_try": store.iso(), "delivered_at": None,
         "noted_failure": False, "seen_by_agent": False,
         "needs_ack": not to and kind not in ("expired", "review", "deputy", "handed", "again"), "acked_at": None, "ack_warned": False,
-        **({"asks_again": True} if kind in REPLIES and not to else {}),
         **({"to": to} if to else {}),
         **({"answerer": member} if member else {}),
         **({"decision_event": decision_event} if decision_event is not None else {}),
@@ -278,15 +277,6 @@ def mark_acked(rec):
                 item["delivered_at"] = now
             kinds.append(item["kind"])
     return kinds
-
-
-def msg_again(rec, item):
-    """A reply the agent was handed and hasn't answered on the card, typed in again with its words and when it first
-    went."""
-    first = item["text"].rsplit(" (ref ", 1)[0]
-    return (f'{head(rec)} Asked again: this reached you at {cards.when(store.parse(item["delivered_at"]))} and nothing '
-            f'of yours has been posted on the card since. Answer it on the card; until you post there, it comes again '
-            f'every 30 minutes. What was sent: {first}')
 
 
 def acknowledge(rec, text, ts):
@@ -1505,7 +1495,6 @@ def take_back(rec, n, by):
     rec["open_question"] = None
     rec["card_dirty"] = True
     store.event(rec, "taken_back", by=by)
-    # Not paced like a decision: it takes back a yes, so it is typed right behind that yes if it hasn't gone yet.
     enqueue(rec, "taken_back", msg_taken_back(rec), react_ts=card_ts(rec))
     tell_deputy(rec, f"{who(rec)} took back your approval (button {said_in()}, {cards.when(store.now())}), so it is not approved.")
     return "ok"
@@ -1874,56 +1863,14 @@ def next_item(rec, to=None):
                  and not suppressed(rec, i)), None)
 
 
-PACE_SECONDS = 120   # the longest a decision waits for its agent to acknowledge the answer before it
-
-
-def held(records, decision_routes=None):
-    """Decisions waiting for their agent to catch up, as {(request id, ref)}. Approvals pressed in a row would
-    otherwise land in the agent within seconds of each other, before it has reacted to the first. So an agent (the
-    session that asked) gets one decision at a time, oldest first, once it has acknowledged what it was sent last,
-    or PACE_SECONDS after that if it never does. Replies in a thread never wait: the approver correcting himself
-    should reach the agent at once, even mid-task."""
-    cutoff = store.now() - timedelta(seconds=PACE_SECONDS)
-    busy, waiting = set(), {}
-    decision_routes = decision_routes or {}
-    for rec in records:
-        sid = (rec.get("reach") or {}).get("session_id")
-        if not rec.get("thread_ts"):
-            continue
-        for i in rec.get("outbox", []):
-            at = i.get("sent_at") or i.get("delivered_at")
-            session = (i.get("job_decision_target") or {}).get("provider_session") or sid
-            if session and i.get("needs_ack") and not i.get("acked_at") and at and datetime.fromisoformat(at) >= cutoff:
-                busy.add(session)
-        item = next_item(rec)
-        if item and item["kind"] == "decision" and due(item) and not item.get("sent_at"):
-            target = decision_routes.get(f"{rec['id']}:{item['ref']}")
-            if process_owns_route(target) or (target or {}).get("registered_asker"):
-                continue
-            session = None if replies_in_record(rec, item) else sid
-            if target is not None:
-                session = target.get("provider_session") if target.get("machine") else None
-            if not session:
-                continue
-            behind = rec["outbox"][rec["outbox"].index(item) + 1:]
-            if any(i["kind"] != "decision" and not i.get("to") and not i.get("delivered_at") for i in behind):
-                continue   # he's replying on this card ("wait, don't send"): the reply can't wait, so the yes before it goes now
-            waiting.setdefault(session, []).append((item["created"], rec["id"], item["ref"]))
-    out = set()
-    for sid, items in waiting.items():
-        items.sort()
-        out |= {(rid, ref) for _, rid, ref in (items if sid in busy else items[1:])}
-    return out
-
-
 ALARM_SECONDS = 60
+MOVING_SECONDS = 180   # a session or machine typed into this recently is still being delivered to
 
 
 def overdue(records, now, decision_routes=None):
     """Asker messages the tool has failed to deliver, as (record, item, reason). A decision the agent acknowledged
     is one it has, however it got it: three answers acted on weeks before raised an alarm the first time this ran."""
     decision_routes = decision_routes or {}
-    hold = held(records)
     # A session whose answers are being typed in one after another is being delivered to, however long its queue:
     # on November 27, 2026 Amir pressed about 40 answers for one agent across three cards in seconds, each was typed
     # within three minutes, and the ones waiting their turn raised 11 alarms that said nothing had typed them.
@@ -1937,21 +1884,15 @@ def overdue(records, now, decision_routes=None):
         sid = (rec.get("reach") or {}).get("session_id")
         for i in rec.get("outbox", []):
             named = (rec.get("reach") or {}).get("machine")   # only a named machine says which listener types it
-            if named and i.get("sent_at") and now - store.parse(i["sent_at"]) < timedelta(seconds=PACE_SECONDS + ALARM_SECONDS):
+            if named and i.get("sent_at") and now - store.parse(i["sent_at"]) < timedelta(seconds=MOVING_SECONDS):
                 typing_on.add(named)
             # one being typed in right now counts too: AP-6059's second row raised an alarm at 61 s while its first,
             # sent 47 s before, was still being typed (68 s of typing, December 8, 2026)
             at = i.get("delivered_at") or i.get("sent_at")
-            # paced answers go PACE_SECONDS apart, so "moving" spans that gap: AP-3162's seven decisions,
-            # typed two minutes apart on November 29, still raised an alarm under a 60-second window
-            if sid and at and now - store.parse(at) < timedelta(seconds=PACE_SECONDS + ALARM_SECONDS):
+            if sid and at and now - store.parse(at) < timedelta(seconds=MOVING_SECONDS):
                 moving.add(sid)
     out = []
     for rec in records:
-        # Several answers on one card go one at a time behind its next message, so while that one is held for the
-        # agent to catch up, the ones queued behind it are held too (AP-2677's six decisions, November 25).
-        head = next_item(rec)
-        paced = bool(head) and (rec["id"], head["ref"]) in hold
         for item in rec.get("outbox", []):
             route = decision_routes.get(f"{rec['id']}:{item['ref']}")
             if (route or {}).get("obsolete"):
@@ -1966,8 +1907,6 @@ def overdue(records, now, decision_routes=None):
                     or needs_job_route(rec, item) and process_owns_route(route)
                     or item.get("delivered_at") or item.get("seen_by_agent") or item.get("acked_at")
                     or item.get("waiting_for_agent") or item.get("alarmed_at") or item.get("job_decision_obsolete_at")
-                    or (rec["id"], item["ref"]) in hold
-                    or (paced and not item.get("inbox_only"))
                     or now - store.parse(item["created"]) < timedelta(seconds=ALARM_SECONDS)):
                 continue
             error = item.get("last_error")
@@ -2176,21 +2115,19 @@ def decision_candidates(records):
 
 def to_deliver(records, machine, reviewer=None, deputy=None, decision_routes=None):
     """What one machine delivers now: [request id, ref] of each request's next message that is due, for sessions
-    on that machine, except decisions held for their agent to catch up, and its next message for the reviewer (and
+    on that machine, and its next message for the reviewer (and
     for the deputy) when that session is on that machine; and [request id, ref, reach] of strays, messages the machine
-    on the card couldn't deliver because the session wasn't there, for whichever machine has it to take. Pass every
-    record: holding a decision depends on the agent's other cards."""
+    on the card couldn't deliver because the session wasn't there, for whichever machine has it to take."""
     due_now, strays = [], []
     cutoff = store.now() - timedelta(days=STRAY_DAYS)
     one_machine = not config.settings().get("hub")   # every card is this machine's, whatever name it gave then
     decision_routes = decision_routes or {}
-    hold = held(records, decision_routes)
     for rec in records:
         if not rec.get("thread_ts") and not rec.get("outbox"):
             continue
         item = next_item(rec)
         has_route = not rec.get("transferred_from") or (rec.get("reach") or {}).get("session_id")
-        if item and due(item) and (rec["id"], item["ref"]) not in hold:
+        if item and due(item):
             route = decision_routes.get(f"{rec['id']}:{item['ref']}")
             target = item.get("job_decision_target") or route
             if needs_job_route(rec, item) and process_owns_route(route):

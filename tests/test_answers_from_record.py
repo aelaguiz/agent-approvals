@@ -845,18 +845,6 @@ def test_slack_refusing_the_post_refuses_the_comment_in_slacks_words(hub, record
     assert record.rows[0]["refused"] == "not_in_channel" and store.load(RID)["status"] == "pending"
 
 
-def test_where_the_record_keeps_the_cards_the_hub_asks_nothing_again(hub, record, slack, monkeypatch):
-    """The record asks the asker again by its own rule (pod-dashboard db/parts/92_card_lines.md), so the hub doesn't."""
-    card()
-    posting(slack, monkeypatch)
-    carried(hub, record, "comment", words="give me a table by game mode")
-    deliver_reply(minutes_ago=41)
-    before = len(store.load(RID)["outbox"])
-    hub.ask_again(store.load(RID))
-    rec = store.load(RID)
-    assert len(rec["outbox"]) == before and "asked_again" not in reply_item(rec)
-
-
 def test_recording_his_answer_acknowledges_what_was_sent(hub, record, slack, monkeypatch):
     card()
     posting(slack, monkeypatch)

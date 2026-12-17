@@ -64,9 +64,8 @@ DM_POLL_SECONDS = 15
 FAILURE_NOTE_AFTER = 3
 UNPOSTED_ALARM_MINUTES = 10   # a card saved this long ago and still not in Slack is alarmed
 ACK_MINUTES = 10         # a delivered answer the agent hasn't acknowledged by then gets a warning in the thread
-ASK_AGAIN_MINUTES = 30   # after that, a reply it hasn't answered is typed in again this often, until it posts on the card
 FETCH_SECONDS = 5        # how often a machine other than the hub asks it for answers to deliver
-WAITING = "hourglass_flowing_sand"   # ⏳ on a card while its decision waits for the agent to catch up
+WAITING = "hourglass_flowing_sand"   # ⏳ an older build put on a card while it held a decision; cleared where still shown
 HAND_WARNING_BATCH = timedelta(minutes=5)
 STRAY_SECONDS = 60       # how often a machine looks for answers whose session turned up on it
 QUIET = 60               # reconnect when Slack hasn't answered a ping for this long
@@ -839,7 +838,6 @@ class Listener:
             if rec.get("card_dirty"):
                 self.try_refresh(rec["id"])
             self.warn_unacknowledged(rec)
-            self.ask_again(rec)
             records[i] = rec
 
         for (_, channel), entries in warnings.items():
@@ -990,7 +988,7 @@ class Listener:
         return {key: swept.get(key, {}) for key in keys}
 
     def deliver_due(self):
-        """On the hub, every few seconds: what's due for this machine's sessions, and ⏳ kept true on the cards."""
+        """On the hub, every few seconds: what's due for this machine's sessions."""
         records = store.all_records(shared=True)
         candidates = core.decision_candidates(records)
         routes = store.decision_routes(candidates)
@@ -1010,7 +1008,7 @@ class Listener:
         due, strays = core.to_deliver(records, self.me, store.reviewer(), store.deputy(), routes)
         self.queue(due)
         self.take_strays(strays)
-        self.show_waiting([r for r in records if r.get("thread_ts")], core.held(records, routes))
+        self.clear_waiting([r for r in records if r.get("waiting_shown")])
 
     @staticmethod
     def keep_process_receipts(candidates, routes):
@@ -1043,22 +1041,16 @@ class Listener:
         for card in by_card:
             store.update(card, keep)
 
-    def show_waiting(self, recs, hold):
-        """⏳ on a card while one of its decisions waits for the agent to catch up; gone once none does."""
+    def clear_waiting(self, recs):
+        """Answers no longer wait on one another, so a ⏳ an older build left on a card comes off."""
         for rec in recs:
-            on = sorted({i["react_ts"] for i in rec.get("outbox", []) if i.get("react_ts") and (rec["id"], i["ref"]) in hold})
-            was = rec.get("waiting_shown") or []
-            if on == was:
-                continue
             try:
-                for ts in set(on) - set(was):
-                    slackapi.react(ts, WAITING, **config.channel_args(rec))
-                for ts in set(was) - set(on):
+                for ts in rec["waiting_shown"]:
                     slackapi.unreact(ts, WAITING, **config.channel_args(rec))
             except Exception as e:
-                log.warning("the waiting mark on %s failed, will retry: %s", rec["id"], e)
+                log.warning("taking the waiting mark off %s failed, will retry: %s", rec["id"], e)
                 continue
-            store.update(rec["id"], lambda r, on=on: r.update(waiting_shown=on))
+            store.update(rec["id"], lambda r: r.update(waiting_shown=[]))
 
     # ----- deliveries to this machine's sessions -----
 
@@ -1124,35 +1116,6 @@ class Listener:
         except Exception as e:
             log.warning("ack warning for %s failed: %s", rec["id"], e)
         log.info("%s: no acknowledgement for %s", rec["id"], ", ".join(sorted(refs)))
-
-    def ask_again(self, rec):
-        """A reply typed into the agent's session and not acknowledged is typed in again ACK_MINUTES after it landed,
-        then every ASK_AGAIN_MINUTES, until the agent posts on the card (which acknowledges everything it was sent) or
-        the card is withdrawn or done. One waiting for an agent that isn't running is never delivered, so never asked
-        again: it waits for the agent, as answers do.
-
-        Where the pod dashboard's record keeps the cards, the record asks instead, by the rule it holds for every
-        person's line (its said_to, pod-dashboard db/parts/92_card_lines.md): the asker is asked until it posts a line
-        of its own on the card, whether or not the card was withdrawn, done or revised, and one this hub held for a
-        session that isn't running is typed by the record into the asker by its name. So the hub asks nothing again
-        there, and the two never ask the same reply twice."""
-        if store.record() or rec["status"] in ("withdrawn", "done"):
-            return
-        now = store.now()
-        due = {i["ref"] for i in rec.get("outbox", []) if i.get("asks_again") and i.get("delivered_at")
-               and not i.get("acked_at")
-               and now - store.parse((i.get("asked_again") or [i["delivered_at"]])[-1])
-               >= timedelta(minutes=ASK_AGAIN_MINUTES if i.get("asked_again") else ACK_MINUTES)}
-        if not due:
-            return
-
-        def again(r):
-            for i in r["outbox"]:
-                if i["ref"] in due and not i.get("acked_at"):
-                    i.setdefault("asked_again", []).append(store.iso())
-                    core.enqueue(r, "again", core.msg_again(r, i))
-        store.update(rec["id"], again)
-        log.info("%s: asked again for %s", rec["id"], ", ".join(sorted(due)))
 
     def delivery_worker(self):
         while not self.stop.is_set():
@@ -1260,10 +1223,10 @@ class Listener:
         if res.status == "sent":
             self.awaiting[(rid, ref)] = (reach.get("runtime"), sid, time.monotonic(), owner)
         if res.status in ("sent", "delivered"):
-            # The approver's next reply on this card is typed right behind it, not on the next pass, so the agent
-            # takes both in at once. A decision is left to the pass, which spaces them out.
+            # The approver's next answer on this card is typed right behind it, not on the next pass, so the agent
+            # takes both in at once.
             nxt = core.next_item(store.load(rid), to)
-            if nxt and nxt["kind"] != "decision" and core.due(nxt):
+            if nxt and core.due(nxt):
                 self.queue([[rid, nxt["ref"]]])
 
     @staticmethod

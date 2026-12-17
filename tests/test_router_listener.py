@@ -623,10 +623,9 @@ def test_overdue_answers_and_exclusions(monkeypatch):
         core.enqueue(r, "decision", "yes")
         r["outbox"][0]["created"] = store.iso(now - timedelta(seconds=60))
     first["outbox"][0]["sent_at"] = store.iso(now)
-    assert (second["id"], second["outbox"][0]["ref"]) in core.held([first, second])
     assert core.overdue([first, second], now) == []
 
-    core.enqueue(second, "decision", "and this")   # a second answer on the held card waits behind the first
+    core.enqueue(second, "decision", "and this")   # a second answer on the card waits behind the first
     second["outbox"][1]["created"] = store.iso(now - timedelta(seconds=60))
     assert core.overdue([first, second], now) == []
 
@@ -638,7 +637,7 @@ def test_overdue_answers_and_exclusions(monkeypatch):
     core.enqueue(queued, "feedback", "next in line")
     queued["outbox"][0]["created"] = store.iso(now - timedelta(seconds=90))
     assert core.overdue([busy, queued], now) == []
-    busy["outbox"][0]["delivered_at"] = store.iso(now - timedelta(seconds=120))   # a paced gap: still moving (AP-3162, Nov 29)
+    busy["outbox"][0]["delivered_at"] = store.iso(now - timedelta(seconds=120))   # typed two minutes ago: still moving
     assert core.overdue([busy, queued], now) == []
     busy["outbox"][0]["delivered_at"] = store.iso(now - timedelta(seconds=200))   # nothing reached it for over three minutes
     assert [i["ref"] for _, i, _ in core.overdue([busy, queued], now)] == [queued["outbox"][0]["ref"]]

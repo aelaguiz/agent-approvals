@@ -490,15 +490,8 @@ def test_take_it_back_after_done_and_its_message_isnt_held_behind_the_yes(monkey
     assert press("AP-0001", "takeback") == "ok"
     rec = store.load("AP-0001")
     assert rec["status"] == "declined" and rec["done"] and "✅ *Done" in txt(cards.card_blocks(rec, 1, "final"))
-    # Taken back before its yes went: the yes isn't held for pacing, and the take-back is typed right behind it.
-    auto_approved(monkeypatch, "AP-0002")
-    store.update("AP-0002", lambda r: r["outbox"][0].update(sent_at=None))
     card("AP-0003")
     press("AP-0003", "approve")
-    store.update("AP-0003", lambda r: r["outbox"][0].update(sent_at=store.iso()))   # the asker is busy with another yes
-    assert ("AP-0002", to("AP-0002")[0]["ref"]) in core.held(store.all_records())
-    press("AP-0002", "takeback")
-    assert ("AP-0002", to("AP-0002")[0]["ref"]) not in core.held(store.all_records())
     assert press("AP-0003", "takeback") == "gone"   # only an auto-approved card has it
 
 

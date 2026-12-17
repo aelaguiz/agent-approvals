@@ -30,82 +30,6 @@ def mark(rid, ref, **fields):
     store.update(rid, change)
 
 
-def test_approvals_pressed_in_a_row_reach_the_agent_one_at_a_time():
-    for rid, thread in (("AP-0001", "1.1"), ("AP-0002", "2.1"), ("AP-0003", "3.1")):
-        card(rid, "sid-a", thread)
-    first, second, third = press_yes("AP-0001"), press_yes("AP-0002"), press_yes("AP-0003")
-    assert going() == [["AP-0001", first]]
-    assert core.held(store.all_records()) == {("AP-0002", second), ("AP-0003", third)}
-
-    mark("AP-0001", first, sent_at=store.iso())   # being typed in; offered again until it lands, and the queue drops repeats
-    assert going() == [["AP-0001", first]]
-    mark("AP-0001", first, delivered_at=store.iso())
-    assert going() == []                         # landed, but the agent hasn't reacted yet
-    store.update("AP-0001", lambda r: core.acknowledge(r, "Got it: sending it now.", "9.0"))
-    assert going() == [["AP-0002", second]]      # the next one, and only that one
-
-
-def test_an_agent_that_never_acknowledges_gets_the_next_one_after_two_minutes():
-    card("AP-0001", "sid-a", "1.1")
-    card("AP-0002", "sid-a", "2.1")
-    first, second = press_yes("AP-0001"), press_yes("AP-0002")
-    long_ago = store.iso(store.now() - timedelta(seconds=core.PACE_SECONDS + 1))
-    mark("AP-0001", first, sent_at=long_ago, delivered_at=long_ago)
-    assert going() == [["AP-0002", second]]
-
-
-def test_different_agents_dont_wait_on_each_other():
-    card("AP-0001", "sid-a", "1.1")
-    card("AP-0002", "sid-b", "2.1")
-    first, second = press_yes("AP-0001"), press_yes("AP-0002")
-    assert sorted(going()) == [["AP-0001", first], ["AP-0002", second]]
-
-
-def test_a_thread_reply_goes_straight_through_while_the_agent_is_reacting_to_a_yes():
-    card("AP-0001", "sid-a", "1.1")
-    card("AP-0002", "sid-a", "2.1")
-    first = press_yes("AP-0001")
-    mark("AP-0001", first, sent_at=store.iso(), delivered_at=store.iso())
-    store.update("AP-0002", lambda r: core.take_replies(r, [("5.0", "wait, use the other link")]))
-    reply = store.load("AP-0002")["outbox"][-1]["ref"]
-    assert going() == [["AP-0002", reply]]
-
-
-def test_rows_of_one_card_pressed_in_a_row_each_wait_for_their_own_acknowledgement():
-    rec = make_rec(SAMPLES["money"], reach={"runtime": "claude", "session_id": "sid-a"},
-                   deadline=store.iso(store.now() + timedelta(hours=5)))
-    rec["versions"][0]["card"] = dict(rec["versions"][0]["card"], parts=[{"title": "one"}, {"title": "two"}])
-    store.save(rec)
-    for j in (1, 2):
-        store.update("AP-0001", lambda r, j=j: core.answer_part(r, 1, j, "approved", by="U"))
-    first, second = (i["ref"] for i in store.load("AP-0001")["outbox"])
-    mark("AP-0001", first, sent_at=store.iso(), delivered_at=store.iso())
-    assert core.held(store.all_records()) == {("AP-0001", second)}
-    store.update("AP-0001", lambda r: core.acknowledge(r, "Got it: row one.", "9.0"))
-    assert [bool(i["acked_at"]) for i in store.load("AP-0001")["outbox"]] == [True, False]
-    assert going() == [["AP-0001", second]]
-
-
-def test_a_waiting_card_shows_an_hourglass_until_its_answer_goes(monkeypatch):
-    added, removed = [], []
-    monkeypatch.setattr(listener.slackapi, "react", lambda ts, name: added.append((ts, name)))
-    monkeypatch.setattr(listener.slackapi, "unreact", lambda ts, name: removed.append((ts, name)))
-    card("AP-0001", "sid-a", "1.1")
-    card("AP-0002", "sid-a", "2.1")
-    first, _ = press_yes("AP-0001"), press_yes("AP-0002")
-    L = listener.Listener.__new__(listener.Listener)
-    L.in_flight, L.deliveries, L.me, L.next_stray_look = set(), __import__("queue").Queue(), config.machine(), 0.0
-    L.deliver_due()
-    L.deliver_due()
-    assert added == [("2.1", listener.WAITING)] and removed == []
-    assert L.deliveries.get_nowait() == ("AP-0001", first) and L.deliveries.empty()
-    mark("AP-0001", first, sent_at=store.iso(), delivered_at=store.iso())
-    store.update("AP-0001", lambda r: core.acknowledge(r, "On it.", "9.0"))
-    L.in_flight.clear()
-    L.deliver_due()
-    assert removed == [("2.1", listener.WAITING)] and store.load("AP-0002")["waiting_shown"] == []
-
-
 def test_a_thread_the_approver_just_posted_in_is_read_before_the_overdue_ones(monkeypatch):
     for n in range(300):
         store.save(make_rec(SAMPLES["money"], id=f"AP-{n + 1:04d}", thread_ts=f"{n + 1}.1"))
@@ -139,14 +63,12 @@ def test_a_reply_that_lands_sends_the_next_one_on_the_card_straight_away(monkeyp
     assert L.deliveries.get_nowait() == ("AP-0001", second)
 
 
-def test_a_reply_on_a_card_whose_yes_is_waiting_sends_both_now():
+def test_a_yes_on_another_card_goes_while_the_agent_has_not_acknowledged_the_first():
     card("AP-0001", "sid-a", "1.1")
     card("AP-0002", "sid-a", "2.1")
     first, second = press_yes("AP-0001"), press_yes("AP-0002")
     mark("AP-0001", first, sent_at=store.iso(), delivered_at=store.iso())
-    assert going() == []                             # the second yes waits for the agent
-    store.update("AP-0002", lambda r: core.take_replies(r, [("5.0", "wait, don't send this")]))
-    assert going() == [["AP-0002", second]]          # and then the reply, the moment it lands
+    assert going() == [["AP-0002", second]]          # AP-5872: one card's yes never waits on another's
 
 
 def replies_on_one_card(*words):

@@ -57,8 +57,7 @@ def test_the_reviewers_messages_neither_wait_for_nor_unpace_the_askers():
     first, review1 = (i["ref"] for i in store.load("AP-0001")["outbox"])
     second, review2 = (i["ref"] for i in store.load("AP-0002")["outbox"])
     due = core.to_deliver(store.all_records(), config.machine(), store.reviewer())[0]
-    assert sorted(due) == sorted([["AP-0001", first], ["AP-0001", review1], ["AP-0002", review2]])
-    assert core.held(store.all_records()) == {("AP-0002", second)}   # the asker still gets one yes at a time
+    assert sorted(due) == sorted([["AP-0001", first], ["AP-0001", review1], ["AP-0002", second], ["AP-0002", review2]])
 
 
 def test_the_reviewer_is_typed_into_its_own_session_and_the_asker_keeps_its_own(monkeypatch):
