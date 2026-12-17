@@ -2,6 +2,7 @@ import importlib
 import ipaddress
 import json
 import socket
+from types import SimpleNamespace
 
 import pytest
 
@@ -67,8 +68,11 @@ def tmp_home(tmp_path, monkeypatch):
     importlib.reload(config)
     for mod in ("store", "cards", "pods", "core", "reach", "router", "listener", "hub"):
         importlib.reload(importlib.import_module(f"approvals.{mod}"))
-    from approvals import router, slackapi
+    from approvals import goal_guard, router, slackapi
     from slack_sdk import WebClient
+    # A synthetic card ID can also exist in live Pod Base. Tests of the
+    # lookup stub the pd command and its output.
+    monkeypatch.setattr(goal_guard, "shutil", SimpleNamespace(which=lambda _: None))
     def no_real_slack(*args, **kwargs):
         raise AssertionError("a test tried to connect to Slack")
     monkeypatch.setattr(WebClient, "api_call", no_real_slack)

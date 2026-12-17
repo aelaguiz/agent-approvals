@@ -642,7 +642,7 @@ def test_a_deputys_send_joins_the_conversation_after_the_teammate_replies(team, 
 
 
 @pytest.mark.parametrize("end", ["not mine", "closed send", "new version", "final"])
-def test_the_old_direct_message_stops_getting_the_conversation(team, slack, tmp_path, end):
+def test_the_old_direct_message_stops_getting_the_conversation(team, slack, tmp_path, end, capsys):
     rec = card()
     leave()
     L = listener.Listener()
@@ -665,8 +665,15 @@ def test_the_old_direct_message_stops_getting_the_conversation(team, slack, tmp_
         click("approve", user=approver, channel=channel)
     slack.threads[rec["thread_ts"]] = [reply(old["ts"], "What is the total?", user=approver)]
     L.poll_thread(store.load(RID))
-    for cmd in ("answer", "ack", "ask"):
+    for cmd in ("answer", "ack"):
         cli.main([cmd, RID, "Shipping is included too."])
+    ask = ["ask", RID, "Is shipping included too?"]
+    if end == "final":
+        with pytest.raises(SystemExit):
+            cli.main(ask)
+        assert "already approved" in capsys.readouterr().err
+    else:
+        cli.main(ask)
     assert all(kw.get("thread_ts") != old["ts"] for _, _, kw in slack.posts[before:])
 
 

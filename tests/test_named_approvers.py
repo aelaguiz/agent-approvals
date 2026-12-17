@@ -27,7 +27,7 @@ def test_submit_set_targets_named_person_and_rejects_unknown(named, monkeypatch,
         cli.main(["submit", *paths, "--to", "missing"])
     assert "configured names: alex" in capsys.readouterr().err
     assert not posts and not store.all_records()
-    cli.main(["submit", *paths, "--to", "alex"])
+    cli.main(["submit", *paths, "--to", "alex", "--agent", "Support · lead"])
     records = store.all_records()
     assert len(records) == 2 and all(r["target"] == "alex" for r in records)
     assert all(p[1]["channel_id"] == "CALEX" for p in posts)
@@ -141,7 +141,8 @@ def test_named_person_is_recognized_in_source_thread(named, monkeypatch, tmp_pat
     monkeypatch.setattr(slackapi, "read_thread", lambda thread: thread.update(readable=True, user="UALEX", text="My request"))
     monkeypatch.setattr(slackapi, "post", lambda blocks, text, **kw: posts.append((blocks, kw)) or f"{len(posts)}.0")
     monkeypatch.setattr(slackapi, "permalink", lambda ts, **kw: "https://slack.test/card")
-    cli.main(["submit", *card_files(tmp_path, 1), "--to", "alex", "--thread", "https://slack.test/source"])
+    cli.main(["submit", *card_files(tmp_path, 1), "--to", "alex", "--agent", "Support · lead",
+              "--thread", "https://slack.test/source"])
     rec = store.all_records()[0]
     assert rec["thread"]["approver"] and "user" not in rec["thread"]
     assert posts[0][1]["channel_id"] == "CALEX" and posts[1][1]["channel_id"] == "CSOURCE"

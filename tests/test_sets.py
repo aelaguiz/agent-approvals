@@ -52,7 +52,7 @@ def posting(monkeypatch):
     return posts
 
 
-def card_files(tmp_path, n, broken=None, *, about=None):
+def card_files(tmp_path, n, broken=None, *, about="D-1"):
     paths = []
     for i in range(1, n + 1):
         p = tmp_path / f"c{i}.json"
@@ -97,6 +97,6 @@ def test_submit_refuses_missing_stands_before_posting_any_card(tmp_path, posting
 
 
 def test_one_card_alone_shows_no_place_in_a_set(tmp_path, posting):
-    cli.main(["submit", *card_files(tmp_path, 1)])
+    cli.main(["submit", *card_files(tmp_path, 1), "--agent", "Support · lead"])
     rec = store.all_records()[0]
     assert "set" not in rec and " of " not in posting[0]["text"]

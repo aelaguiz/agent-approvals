@@ -48,7 +48,7 @@ def test_a_record_refusal_reaches_the_asker_whole_and_posts_no_card(posts, tmp_p
         raise store.Refused(refusal)
     monkeypatch.setattr(store, "create", refuse)
     with pytest.raises(SystemExit) as exited:
-        submit(tmp_path)
+        submit(tmp_path, about="D-1")
     assert exited.value.code == 1
     assert capsys.readouterr().err == refusal + "\n"
     assert not posts and not store.all_records()

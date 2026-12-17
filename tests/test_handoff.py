@@ -797,12 +797,14 @@ def test_the_summary_and_history_name_the_hand_off_and_automatic_return(team, sl
     assert "back with Sam: Riley hadn't answered" in "\n".join(cli._happened(rec))
 
 
-def test_a_question_after_his_yes_leaves_the_yes_standing_past_the_deadline(team, slack, monkeypatch):
+def test_a_question_after_his_yes_is_refused_and_the_yes_stands_past_the_deadline(team, slack, monkeypatch, capsys):
     card()
     click("approve", user=APPROVER, channel=CHANNEL)
-    cli.main(["ask", RID, "May I clear the second pile the same way?"])
+    with pytest.raises(SystemExit):
+        cli.main(["ask", RID, "May I clear the second pile the same way?"])
+    assert "already approved" in capsys.readouterr().err
     rec = store.load(RID)
-    assert rec["status"] == "approved" and rec["open_question"]["text"].startswith("May I")
+    assert rec["status"] == "approved" and not rec.get("open_question")
     later = store.parse(rec["deadline"]) + timedelta(seconds=1)
     monkeypatch.setattr(store, "now", lambda: later)
     listener.Listener().sweep()

@@ -102,14 +102,16 @@ def test_the_deputy_hears_each_card_posted_and_each_new_version(monkeypatch, sla
     stands = {"state": "yes-to-the-whole", "whole": "Search ads test", "his_latest": '"Yes to the test" Monday in chat with Pricing.'}
     claim = ('WHERE HE STANDS (the sender\'s claim): yes-to-the-whole; whole: Search ads test; '
              'his latest: "Yes to the test" Monday in chat with Pricing.')
-    path.write_text(json.dumps(dict(SAMPLES["budget"], stands=stands)))
+    path.write_text(json.dumps(dict(SAMPLES["budget"], about="D-1", stands=stands)))
     as_session(monkeypatch, "sid-a", agent="Pricing")
     cli.main(["submit", str(path)])
     [item] = to("AP-0001", "deputy")
-    assert item["text"].startswith(
-        '[Approvals] AP-0001 v1 "Add $250 to the search ads learning budget": a budget card from Pricing, posted for '
-        "Sam's answer. Make your call: `approvals show AP-0001` reads it, `approvals pictures AP-0001` saves its pictures "
-        'where you can look at them, then `approvals call AP-0001 --approve --why "<why>"` or `approvals call AP-0001 --his --why "<why>"`.')
+    text = item["text"]
+    assert text.startswith('[Approvals] AP-0001 v1 "Add $250 to the search ads learning budget": '
+                           "a budget card from Pricing, posted for Sam's answer.")
+    assert "Read v1 with `approvals show AP-0001`" in text and "`approvals pictures AP-0001`" in text
+    assert "`approvals call AP-0001 --version 1 --approve --pol <POL-id> --pol-version <n>" in text
+    assert "`approvals call AP-0001 --version 1 --his" in text
     assert item["kind"] == "posted" and not item["needs_ack"] and to("AP-0001") == []
     assert claim in item["text"]
     revised = dict(SAMPLES["budget"], changes="Cut to $200", answers='"Keep it to $200."')
@@ -124,7 +126,7 @@ def test_the_deputy_hears_each_card_posted_and_each_new_version(monkeypatch, sla
     path.write_text(json.dumps(dict(SAMPLES["budget"], test=True)))
     cli.main(["submit", str(path)])
     as_session(monkeypatch, "sid-dep")
-    path.write_text(json.dumps(SAMPLES["budget"]))
+    path.write_text(json.dumps(dict(SAMPLES["budget"], about="D-2")))
     cli.main(["submit", str(path)])
     assert to("AP-0002", "deputy") == [] and to("AP-0003", "deputy") == []
 

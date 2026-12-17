@@ -627,7 +627,7 @@ def test_the_launchers_name_wins_over_the_agents_own(tmp_path, monkeypatch, slac
 def test_a_new_cards_pictures_go_in_its_thread_and_then_into_the_card(tmp_path, monkeypatch, slack):
     monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "sid-kinds")
     p = tmp_path / "card.json"
-    p.write_text(json.dumps(KINDS["before_after"]))
+    p.write_text(json.dumps(dict(KINDS["before_after"], about="D-1")))
     cli.main(["submit", str(p), "--agent", "Lessons"])
     root = next(x for x in slack if "text" in x and x.get("thread") is None)
     shared = next(x for x in slack if "pictures" in x)

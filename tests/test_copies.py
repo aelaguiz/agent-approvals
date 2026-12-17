@@ -74,9 +74,7 @@ def test_R8_a_later_message_waits_for_an_earlier_retry(monkeypatch):
     core.take_replies(rec, [("2.0", "second")])
     rec["outbox"][0]["next_try"] = store.iso(store.now() + timedelta(minutes=5))   # first is waiting to retry
     store.save(rec)
-    L = listener.Listener.__new__(listener.Listener)
-    L.in_flight, L.deliveries = set(), __import__("queue").Queue()
-    L.me, L.next_stray_look = config.machine(), 0.0
+    L = listener.Listener()
     monkeypatch.setattr(listener.Listener, "try_refresh", lambda self, rid: None)
     L.deliver_due()
     assert L.deliveries.empty()

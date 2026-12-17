@@ -130,9 +130,9 @@ def test_broken_stream_aborts_cleanly_without_partial_success_or_second_response
     monkeypatch.setattr(store, "local_all", lambda shared=False, fresh=False: bad_records)
 
     # 1. Inspect raw wire bytes: exactly one HTTP/1.1 200 header, zero second HTTP/1.1 500, no 0\r\n\r\n.
-    host, port = hubbox.server_address[:2]
+    port = hubbox.server_address[1]
     tok = config.hub_token()
-    with socket.create_connection((host, port), timeout=5) as sock:
+    with socket.create_connection(("localhost", port), timeout=5) as sock:
         req = (
             f"GET /records HTTP/1.1\r\nHost: localhost:{port}\r\n"
             f"Authorization: Bearer {tok}\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n"
