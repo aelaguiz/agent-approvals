@@ -2020,14 +2020,16 @@ class Listener:
             minutes = int((now - store.parse(r["created"])).total_seconds() // 60)
             machine = core.machine_of(r)
             seat = pods.name((r.get("reach") or {}).get("seat")) or core.one_line(r["agent"])
-            line = lambda: (f"🚨 {rid} ({core.one_line(r['title'])}) from {seat} was saved {minutes} minutes ago and "
-                            f"never reached Slack, so the approver can't see it.")
+            about = next((a for v in reversed(r.get("versions") or []) if (a := v.get("card", {}).get("about"))), None)
+            who = ", ".join(x for x in (seat, r.get("asker"), f"about {about}" if about else None) if x)
+            line = lambda: (f"🚨 {rid} ({core.one_line(r['title'])}) from {who} was created {r['created']} "
+                            f"({minutes} minutes ago) and never reached Slack, so the approver can't see it.")
             paragraph = (f"This is an alarm from the approvals service on the hub, not a person. {rid} "
-                         f"({core.one_line(r['title'])}) from {seat} on {machine} was saved {minutes} minutes ago and "
-                         f"never reached Slack, so the approver can't see it. From {seat}'s session, "
-                         f"`approvals recover {rid}` attaches its Slack post if there is one, or says how to withdraw "
-                         f"it and submit the same card again.")
-            log.warning("%s never reached Slack after %d minutes (from %s)", rid, minutes, seat)
+                         f"({core.one_line(r['title'])}) from {who}, on {machine}, was created {r['created']} "
+                         f"({minutes} minutes ago) and never reached Slack, so the approver can't see it. From "
+                         f"{seat}'s session, `approvals recover {rid}` attaches its Slack post if there is one, or says "
+                         f"how to withdraw it and submit the same card again.")
+            log.warning("%s never reached Slack after %d minutes (from %s)", rid, minutes, who)
             failure = failure or self.say_alarm(alarm, rid, "unposted", line, paragraph, machine, {})
         return failure
 

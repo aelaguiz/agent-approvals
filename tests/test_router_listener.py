@@ -1041,8 +1041,8 @@ def test_alarm_says_once_when_a_card_never_reached_slack(monkeypatch):
     calls, wakes = [], []
     monkeypatch.setattr(listener.slackapi, "post", lambda blocks, text, channel_id: calls.append(text))
     monkeypatch.setattr(listener.subprocess, "run", lambda cmd, **kw: wakes.append(kw["input"]))
-    stranded = make_rec(SAMPLES["money"], reach={"machine": "mini-5"}, thread_ts=None,
-                        created=store.iso(now - timedelta(minutes=11)))
+    stranded = make_rec(SAMPLES["money"], reach={"machine": "mini-5", "seat": {"pod": "pod-9", "copy": "job-eng"}},
+                        thread_ts=None, asker="M-20", created=store.iso(now - timedelta(minutes=11)))
     fresh = make_rec(SAMPLES["money"], id="AP-0002", thread_ts=None, created=store.iso(now - timedelta(minutes=2)))
     test = make_rec(SAMPLES["money"], id="AP-0003", thread_ts=None, test=True, created=store.iso(now - timedelta(minutes=30)))
     gone = make_rec(SAMPLES["money"], id="AP-0004", thread_ts=None, status="withdrawn",
@@ -1058,4 +1058,5 @@ def test_alarm_says_once_when_a_card_never_reached_slack(monkeypatch):
     assert len(calls) == len(wakes) == 1
     assert calls[0].startswith("🚨 AP-0001") and "11 minutes" in calls[0] and "never reached Slack" in calls[0]
     assert "approvals recover AP-0001" in wakes[0] and "mini-5" in wakes[0]
+    assert all(word in calls[0] for word in ("pod-9-job-eng", "M-20", stranded["created"]))
     assert store.load("AP-0001") == before
