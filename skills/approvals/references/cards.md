@@ -11,7 +11,7 @@ Contents: [Fields](#fields) · [What goes on the card](#what-goes-on-the-card-an
 | `type` | One of the types below. It sets the card's icon, its button labels and its default deadline. |
 | `meta_audit` | The five-block audit required for [Meta ad actions](#meta_action). It shows which ads change, the money at stake, the rule that decides the call, and the proof behind it. |
 | `title` | The action, said plainly, as the approver would say it out loud. |
-| `why` | Required. One or two sentences, drawn first under the title: what the business gets and why now, in the approver's words. For a test, what its result decides. Under 400 characters. |
+| `why` | Required. Drawn first under the title. The title says what a yes authorizes; `why` gives the judgment you gained by doing the work, as the skill's "Why is this worth doing?" says. For a test, what its result decides. Under 400 characters. |
 | `facts` | `[label, value]` pairs. Each is drawn as its own block with its label above it, so keep labels short ("Cost", "Who gets it", "What it takes away") and values to a sentence or two. A value that is a list puts each item on its own line starting with "- ", and they show as bullets. |
 | `approves`, `does_not_approve` | Exactly what a yes covers, and the nearby things it doesn't cover. |
 | `quotes` | `{"label", "text", "link"?, "link_text"?, "note"?}`, for words shown exactly: a post being answered, a draft, an email body. |
@@ -80,10 +80,10 @@ And the paragraph moves to `evidence`, with the link to its source. The approver
 
 Here is a whole-card repair from `AP-5603` (shallow heads-up flop grading):
 
-- **Not like that (645 words — 8 narrative essay paragraphs under *Today*, *With this plan*, *When the player sees it*, *Ask Max*, *Getting more onto the live line*, *What it costs*, *Left out*, *Checked*, opening with *Why* before *What*):** buries 18 numbers inside dense prose walls where the approver cannot scan cost, timing, or scope on a phone.
-- **Like this (roughly half the words — WHAT before WHY + structured `facts` bullets + native card `table`, every number & caveat intact):**
+- **Not like that (645 words — 8 narrative essay paragraphs under *Today*, *With this plan*, *When the player sees it*, *Ask Max*, *Getting more onto the live line*, *What it costs*, *Left out*, *Checked*):** buries 18 numbers inside dense prose walls where the approver cannot scan cost, timing, or scope on a phone.
+- **Like this (roughly half the words — a concrete title, a `why` that carries the finding and the reason to hesitate, structured `facts` bullets + native card `table`, every number & caveat intact):**
   - `title`: `"Switch shallow heads-up flops (SPR < 10) to exact seated-bot grading ($2,127/wk)"`
-  - `why` (leading with what is changing, then why, never repeating the same fact): `"Grade every shallow heads-up Sit & Go flop (SPR < 10) exactly against the seated bot on 3 on-demand machines ($2,127/wk) + AI speed-up, never showing Max's general grade or Not assessed. Today Max marks 35 of 205 sampled flops a mistake (Nov 28–Dec 4, ~7,300 mistake marks/wk), 33 of those 35 are good plays against that bot, and he passes 7 of 170 flops the exact grade calls a small mistake."` (Keep any record ID strictly as a clickable link in `links`/`evidence`, never bare in prose.)
+  - `why` (the finding, what it costs to leave, the pick and its strongest drawback; the title already says what changes): `"Today Max marks 35 of 205 sampled shallow heads-up flops a mistake (about 7,300 marks a week), and 33 of those 35 are good plays against the bot actually in the seat, so players are told they erred when they didn't. Grading against that bot fixes it for $2,127 a week. The reason to hesitate: until the AI speed-up lands, 54% of grades arrive live."` (Keep any record ID strictly as a clickable link in `links`/`evidence`, never bare in prose.)
   - `facts`: short labeled entries (`Single grade everywhere`, `Cost & serving`, `Out of scope`, `Checked`) using `- ` bullets, plus a native card `table` for timing (`54%` live → `~67%` after 1.5–2.5x speed-up; `66%` by next deal; `34%` later hand/finish; Ask Max `37%` instant · `~50%` ≤10s · `86%` ≤60s at the busiest hour) — never raw Markdown pipe tables inside `facts`.
 
 ## Kinds: how he judges it and answers it

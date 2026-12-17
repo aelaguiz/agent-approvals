@@ -419,8 +419,9 @@ def validate(card, revision=False, previous=None, card_id=None, new_round=False)
     if len(str(card.get("title", ""))) > LABEL_MAX:
         errs.append(f"title is the card's headline, which Slack cuts at {LABEL_MAX} characters: say the action, and put the rest in facts")
     if not _text(card.get("why"), WHY_MAX):
-        errs.append(f"why is required, under {WHY_MAX} characters: one or two sentences below the proposal, saying what the "
-                    "business gets and why now, in the approver's words. For a test, say what its result decides. If you "
+        errs.append(f"why is required, under {WHY_MAX} characters: the judgment you gained by doing the work, as the skill's "
+                    "\"Why is this worth doing?\" says; the title already says what a yes authorizes. For a test, say what its "
+                    "result decides. If you "
                     "can't write it, or don't believe it, the card isn't ready to send")
     if "part_of" not in card or not (card["part_of"] is None or _text(card["part_of"], 120)):
         errs.append("part_of is required: the initiative this card belongs to, in the approver's words "
