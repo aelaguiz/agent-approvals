@@ -6,7 +6,7 @@ to the other machines. On every other machine it only delivers to the sessions t
 A hub that keeps its cards in the pod dashboard's record doesn't connect to Slack. Slack sends every press and pop-up
 answer to the record, which takes it (or refuses it in the presser's thread) before Slack is answered and opens each
 pop-up from the ones kept with the card's version. The hub hears each change from the record's stream: it carries out
-every answer taken and not carried out, in the order taken, with the same press code a Slack press runs here, and the
+every answer taken and not carried out, in the order taken on each card, with the same press code a Slack press runs here, and the
 write that does names the answer, so the record marks it carried out once. On start it carries out whatever was taken
 while it was stopped. Its own deadlines and hand-backs, the deputy's calls and answers an agent records are answers
 the record takes too.
@@ -22,6 +22,7 @@ import subprocess
 import threading
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 
 from slack_sdk.socket_mode import SocketModeClient
@@ -77,6 +78,9 @@ HAND_WARNING_BATCH = timedelta(minutes=5)
 STRAY_SECONDS = 60       # how often a machine looks for answers whose session turned up on it
 QUIET = 60               # reconnect when Slack hasn't answered a ping for this long
 HELLO = 30               # reconnect when a new connection hasn't heard Slack's hello, which comes within a second or two
+CARRY_WORKERS = 4        # cards can make progress independently without flooding the record
+CARRY_RETRY_SECONDS = 3  # leave a failed answer in the record and give that card time to recover
+CARRY_RECORD_TIMEOUT = 8
 
 
 def is_approver(msg, rec, *, allow_workspace_team=True):
@@ -152,6 +156,8 @@ class Listener:
         self.swept_routes = {}
         self.unposted_alarmed = set()     # cards already alarmed as never reaching Slack, once per run of the hub
         self.answers_waiting = threading.Event()
+        self.answer_lock = threading.Condition()
+        self.carrying_cards = set()
         self.outcomes = collections.OrderedDict()   # answer id -> None (carried out) or the refusal's words
         self.deputy_live = None           # auto-approval as last heard from the record
 
@@ -655,10 +661,13 @@ class Listener:
             log.warning("copying reply to source for %s failed: %s", rec["id"], e)
 
     def try_refresh(self, rid):
+        started = time.monotonic()
         try:
             core.refresh_and_clear(rid)
         except Exception as e:
             log.warning("card refresh for %s failed, will retry: %s", rid, e)
+        else:
+            log.info("Slack card refresh for %s took %.3fs", rid, time.monotonic() - started)
 
     # ----- thread replies -----
 
@@ -1893,12 +1902,53 @@ class Listener:
         except store.Refused as e:
             raise Unsettled(f"answer {answer_id} was carried out or refused by another pass ({e})") from e
 
-    def carry_waiting(self, *, card=None):
-        """Carry waiting answers oldest first. An answer given on the hub only waits for earlier answers on its own
-        card. The background carrier picks up every card, and the record settles each answer once across passes."""
-        for a in store.record().answers():
-            if (card is not None and a["card"] != card) or a["id"] in self.outcomes:
+    def waiting_cards(self, card=None):
+        cards = collections.defaultdict(list)
+        timeout = store.ANSWER_RECORD_TIMEOUT.set(CARRY_RECORD_TIMEOUT)
+        try:
+            waiting = store.record().answers() if card is None else store.record().answers(card)
+        finally:
+            store.ANSWER_RECORD_TIMEOUT.reset(timeout)
+        for answer in waiting:
+            cards[answer["card"]].append(answer)
+        return cards
+
+    def carry_waiting(self):
+        for rid, answers in self.waiting_cards().items():
+            self.carry_card(rid, answers)
+
+    def carry_card(self, rid, answers=None, *, through=None):
+        """Only one pass handles a card at a time. A giver reads the queue after it gets the card, so it sees all
+        earlier answers even if a background pass was already handling the card when the giver's answer was saved."""
+        with self.answer_lock:
+            if through is not None:
+                self.answer_lock.wait_for(lambda: rid not in self.carrying_cards, timeout=5)
+            if rid in self.carrying_cards:
+                return False
+            self.carrying_cards.add(rid)
+        timeout = store.ANSWER_RECORD_TIMEOUT.set(CARRY_RECORD_TIMEOUT)
+        try:
+            if answers is None:
+                answers = self.waiting_cards(rid).get(rid, [])
+            if through is not None:
+                answers = [a for a in answers if a["id"] <= through]
+            return self.carry_in_order(answers)
+        finally:
+            store.ANSWER_RECORD_TIMEOUT.reset(timeout)
+            with self.answer_lock:
+                self.carrying_cards.remove(rid)
+                self.answer_lock.notify_all()
+
+    def carry_in_order(self, answers):
+        for a in answers:
+            with self.answer_lock:
+                settled = a["id"] in self.outcomes
+            if settled:
                 continue
+            started = time.monotonic()
+            taken_at = a.get("taken_at")
+            log.info("carrying answer %s on %s v%s via %s, saved %s", a["id"], a["card"], a["version"],
+                     a["via"], taken_at)
             try:
                 try:
                     outcome = self.carry(a)
@@ -1911,10 +1961,17 @@ class Listener:
                     self.mark_refused(a["id"], outcome)
             except Unsettled as unsettled:
                 log.info("answer %s on %s left waiting: %s", a["id"], a["card"], unsettled)
-                continue
-            self.outcomes[a["id"]] = outcome
-            while len(self.outcomes) > 1000:
-                self.outcomes.popitem(last=False)
+                code, status = store.record().answer_status(a["id"])
+                if code == 200 and (status.get("carried_at") or status.get("refused")):
+                    continue
+                return False
+            log.info("settled answer %s on %s in %.3fs (%s)", a["id"], a["card"], time.monotonic() - started,
+                     "refused" if outcome else "applied")
+            with self.answer_lock:
+                self.outcomes[a["id"]] = outcome
+                while len(self.outcomes) > 1000:
+                    self.outcomes.popitem(last=False)
+        return True
 
     def give(self, answer):
         """An answer given on this hub or sent to it (the deputy's call, one an agent records, its own timers): taken by
@@ -1923,15 +1980,31 @@ class Listener:
         if answer["via"] == "directive":
             self.answers_waiting.set()
             return taken
-        self.carry_waiting(card=answer["card"])
-        if taken["answer"] in self.outcomes:
-            refused = self.outcomes[taken["answer"]]
-        else:   # another pass carried it out or refused it: the record has which
-            code, status = store.record().answer_status(taken["answer"])
-            refused = status.get("refused") if code == 200 else None
-        if refused:
-            raise store.Refused(refused)
-        return "ok"
+        aid = taken["answer"]
+        try:
+            self.carry_card(answer["card"], through=aid)
+        except store.StoreError as error:
+            log.warning("answer %s was saved; carrying it now failed: %s", taken["answer"], error)
+        with self.answer_lock:
+            if aid in self.outcomes:
+                if refused := self.outcomes[aid]:
+                    raise store.Refused(refused)
+                return "ok"
+        self.answers_waiting.set()
+        timeout = store.ANSWER_RECORD_TIMEOUT.set(CARRY_RECORD_TIMEOUT)
+        try:
+            code, status = store.record().answer_status(aid)
+        except store.StoreError:
+            code, status = 0, {}
+        finally:
+            store.ANSWER_RECORD_TIMEOUT.reset(timeout)
+        if code == 200:
+            if refused := status.get("refused"):
+                raise store.Refused(refused)
+            if status.get("carried_at"):
+                return "ok"
+        waiting = f"Answer {aid} was saved on {answer['card']}."
+        raise store.StoreError(f"{waiting} The record has not confirmed that it was applied.")
 
     def give_own(self, rec, what, key):
         """The hub's own answer on its timer: a deadline passed, or a hand-off not answered in time."""
@@ -1943,15 +2016,46 @@ class Listener:
     def carrier(self):
         """Carries out the waiting answers each time the record says a card changed, and at least every sweep, so an
         answer whose carrying out couldn't reach the record is carried out once it can."""
-        while not self.stop.is_set():
-            self.answers_waiting.wait(self.s["sweep_seconds"])
-            self.answers_waiting.clear()
-            try:
-                self.carry_waiting()
-            except store.StoreError as e:
-                log.warning("carrying out the record's answers: %s", e)
-            except Exception:
-                log.exception("carrying out the record's answers failed")
+        running = {}
+        retry_at = {}
+        self.answers_waiting.set()
+        with ThreadPoolExecutor(max_workers=CARRY_WORKERS, thread_name_prefix="approval-card") as workers:
+            while not self.stop.is_set():
+                delay = self.s["sweep_seconds"]
+                if retry_at and len(running) < CARRY_WORKERS:
+                    delay = min(delay, max(0, min(retry_at.values()) - time.monotonic()))
+                self.answers_waiting.wait(delay)
+                self.answers_waiting.clear()
+                for rid, future in list(running.items()):
+                    if not future.done():
+                        continue
+                    del running[rid]
+                    try:
+                        if future.result():
+                            continue
+                    except store.StoreError as error:
+                        log.warning("answers on %s left waiting: %s", rid, error)
+                    except Exception:
+                        log.exception("carrying out answers on %s failed", rid)
+                    retry_at[rid] = time.monotonic() + CARRY_RETRY_SECONDS
+                if self.stop.is_set() or len(running) == CARRY_WORKERS:
+                    continue
+                try:
+                    cards = self.waiting_cards()
+                except store.StoreError as error:
+                    log.warning("looking for waiting answers: %s", error)
+                    self.stop.wait(CARRY_RETRY_SECONDS)
+                    continue
+                now = time.monotonic()
+                retry_at = {rid: at for rid, at in retry_at.items() if rid in cards and at > now}
+                for rid, answers in cards.items():
+                    if rid in running or rid in retry_at:
+                        continue
+                    future = workers.submit(self.carry_card, rid, answers)
+                    running[rid] = future
+                    future.add_done_callback(lambda _: self.answers_waiting.set())
+                    if len(running) == CARRY_WORKERS:
+                        break
 
     def hear(self):
         """The record's stream of changes: a card changed (an answer may be waiting), a line was said in a card's thread
@@ -1963,8 +2067,8 @@ class Listener:
                 for event_id, change in store.record().changes(after):
                     after = event_id
                     if change is None:   # the stream's start: what was taken while nobody listened waits too
-                        self.lists_changed()
                         self.answers_waiting.set()
+                        self.lists_changed()
                     elif change["thing"] is None:
                         self.lists_changed()
                     elif change["kind"] == "approval":

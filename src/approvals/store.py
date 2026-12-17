@@ -88,6 +88,7 @@ ACTOR = contextvars.ContextVar("actor", default=None)
 # The answer the record took that the write being made carries out. Each event the write adds names it, so the record
 # marks that answer carried out in the same write, and only once.
 ANSWER = contextvars.ContextVar("answer", default=None)
+ANSWER_RECORD_TIMEOUT = contextvars.ContextVar("answer_record_timeout", default=None)
 ASKER_PROOF = contextvars.ContextVar("asker_proof", default=None)
 ASKER_HEADER = "X-Pd-Approval-Asker"
 RECORD_READ_FIELDS = ("asker", "from", "decides", "owner", "retired_asker", "continuing_owner")
@@ -950,6 +951,10 @@ class Record:
     def call(self, method, path, body=None, *, timeout=30):
         """(HTTP status, JSON body). A missing card (404) and a changed one (409) are answers; a write the record's
         rules refuse (422) raises Refused with its words; anything else that isn't 200 is an error."""
+        answer_timeout = ANSWER_RECORD_TIMEOUT.get()
+        if answer_timeout is not None:
+            timeout = min(timeout, answer_timeout)
+            started = time.monotonic()
         mutating = method != "GET" and path not in ("/api/cards/read", "/api/cards/prep-runs", "/api/cards/decision-routes")
         if mutating:
             self.writes += 1
@@ -964,7 +969,7 @@ class Record:
         if proof := ASKER_PROOF.get():
             if (method == "POST" and path == "/api/cards") or (method == "PUT" and path.startswith("/api/cards/")):
                 req.add_unredirected_header(ASKER_HEADER, proof)
-        delays = RECORD_CONNECT_DELAYS if timeout > 2 else ()
+        delays = RECORD_CONNECT_DELAYS if answer_timeout is None and timeout > 2 else ()
         try:
             for attempt in range(len(delays) + 1):
                 try:
@@ -993,6 +998,9 @@ class Record:
                         continue
                     raise StoreError(f"the record ({self.url}) isn't answering: {e}")
         finally:
+            if answer_timeout is not None:
+                log.info("approval record %s %s for answer %s took %.3fs", method, path.split("?", 1)[0],
+                         ANSWER.get(), time.monotonic() - started)
             if mutating:
                 self.writes += 1
                 self.fresh = None
@@ -1142,9 +1150,12 @@ class Record:
 
     # ----- the answers the record took -----
 
-    def answers(self):
+    def answers(self, card=None):
         """Every answer taken and not yet carried out or refused, oldest first."""
-        return self.call("GET", "/api/cards/answers")[1]["answers"]
+        path = "/api/cards/answers"
+        if card is not None:
+            path += "?" + urllib.parse.urlencode({"card": card})
+        return self.call("GET", path)[1]["answers"]
 
     def take(self, answer):
         """An answer this hub gives. Returns {"answer", "card", "version", "taken"} or raises Refused."""

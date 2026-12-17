@@ -6,6 +6,7 @@ import copy
 import json
 import subprocess
 import sys
+import threading
 from datetime import timedelta
 from io import StringIO
 
@@ -63,8 +64,9 @@ class FakeRecord:
     def without_views(self):
         return sorted(rid for rid, (_, doc) in self.cards.items() if any("views" not in v for v in doc["versions"]))
 
-    def answers(self):
-        return [dict(a) for a in self.rows if not a.get("carried") and not a.get("refused")]
+    def answers(self, card=None):
+        return [dict(a) for a in self.rows if not a.get("carried") and not a.get("refused")
+                and (card is None or a["card"] == card)]
 
     def process_card_route(self, card):
         return None
@@ -309,6 +311,105 @@ def test_giving_an_answer_carries_only_its_cards_waiting_answers(hub, record):
     assert [answer["id"] for answer in record.answers()] == [waiting_elsewhere]
     hub.carry_waiting()
     assert not record.answers()
+
+
+def test_slow_card_does_not_block_another_card_or_reorder_its_own_rows(hub, record, monkeypatch):
+    other = "AP-0002"
+    card(kind="set")
+    card(rid=other)
+    first = taken(record, "p1:approve", via="slack")
+    second = taken(record, "p2:decline", via="slack")
+    independent = taken(record, "approve", rid=other)
+    started = threading.Event()
+    release = threading.Event()
+    independent_done = threading.Event()
+    second_done = threading.Event()
+    carry = hub.carry
+
+    def carry_answer(answer):
+        if answer["id"] == first:
+            started.set()
+            assert release.wait(5)
+        result = carry(answer)
+        if answer["id"] == independent:
+            independent_done.set()
+        if answer["id"] == second:
+            second_done.set()
+        return result
+
+    monkeypatch.setattr(hub, "carry", carry_answer)
+    thread = threading.Thread(target=hub.carrier)
+    thread.start()
+    try:
+        assert started.wait(5)
+        assert independent_done.wait(3)
+        assert [answer["id"] for answer in record.answers()] == [first, second]
+        release.set()
+        assert second_done.wait(3)
+        rec = store.load(RID)
+        assert [event["answer"] for event in rec["events"] if event.get("answer")] == [first, second]
+        assert [row["verdict"] for row in rec["answers"].values()] == ["approved", "declined"]
+    finally:
+        release.set()
+        hub.stop.set()
+        hub.answers_waiting.set()
+        thread.join(5)
+    assert not thread.is_alive()
+
+
+def test_failed_first_answer_is_retried_before_the_next_row(hub, record, monkeypatch):
+    card(kind="set")
+    first = taken(record, "p1:approve")
+    second = taken(record, "p2:decline")
+    calls = []
+    done = threading.Event()
+    carry = hub.carry
+
+    def carry_answer(answer):
+        aid = answer["id"]
+        calls.append(aid)
+        if calls == [first]:
+            raise store.StoreError("record temporarily unavailable")
+        result = carry(answer)
+        if aid == second:
+            done.set()
+        return result
+
+    monkeypatch.setattr(listener, "CARRY_RETRY_SECONDS", 0.05)
+    monkeypatch.setattr(hub, "carry", carry_answer)
+    thread = threading.Thread(target=hub.carrier)
+    thread.start()
+    try:
+        assert done.wait(3)
+        assert calls == [first, first, second]
+        assert record.answers() == []
+    finally:
+        hub.stop.set()
+        hub.answers_waiting.set()
+        thread.join(5)
+    assert not thread.is_alive()
+
+
+def test_a_saved_old_choice_gets_a_refusal_and_the_new_choice_keeps_its_version(hub, record, slack):
+    card(kind="choice")
+    first = taken(record, "pick:0", n=1, via="slack")
+
+    def revise(rec):
+        latest = copy.deepcopy(rec["versions"][-1])
+        latest["n"] = 2
+        latest["card"]["options"].reverse()
+        rec["versions"].append(latest)
+
+    store.update(RID, revise)
+    second = taken(record, "pick:0", n=2)
+    hub.carry_waiting()
+
+    assert record.rows[0]["refused"] == listener.Listener.REFUSED["stale"]
+    assert slack.notices == [listener.Listener.REFUSED["stale"]]
+    assert hub.outcomes[first] == listener.Listener.REFUSED["stale"]
+    rec = store.load(RID)
+    assert rec["decision"]["version"] == 2
+    assert [event["answer"] for event in rec["events"] if event.get("answer")] == [second]
 
 
 def test_a_refusal_the_records_write_makes_is_marked_on_the_answer(hub, record):
