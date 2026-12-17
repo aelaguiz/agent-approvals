@@ -158,6 +158,8 @@ class Listener:
         self.answers_waiting = threading.Event()
         self.answer_lock = threading.Condition()
         self.carrying_cards = set()
+        self.record_notice_lock = threading.Condition()
+        self.record_notices = set()
         self.outcomes = collections.OrderedDict()   # answer id -> None (carried out) or the refusal's words
         self.deputy_live = None           # auto-approval as last heard from the record
 
@@ -2068,13 +2070,15 @@ class Listener:
                     after = event_id
                     if change is None:   # the stream's start: what was taken while nobody listened waits too
                         self.answers_waiting.set()
-                        self.lists_changed()
+                        self.queue_record_notice(None)
                     elif change["thing"] is None:
-                        self.lists_changed()
+                        self.queue_record_notice(None)
                     elif change["kind"] == "approval":
+                        if change.get("what") == "answer taken":
+                            log.info("heard answer taken on %s at record event %s", change["thing"], event_id)
                         self.answers_waiting.set()
                         if change.get("what") == "said":
-                            self.card_thread_changed(change["thing"])
+                            self.queue_record_notice(change["thing"])
                     if self.stop.is_set():
                         return
             except store.StoreError as e:
@@ -2082,6 +2086,22 @@ class Listener:
             except Exception:
                 log.exception("hearing the record's changes failed")
             self.stop.wait(1)
+
+    def queue_record_notice(self, rid):
+        with self.record_notice_lock:
+            self.record_notices.add(rid)
+            self.record_notice_lock.notify()
+
+    def read_record_notice(self):
+        """Read the latest list or thread off the stream so an unrelated lookup cannot delay the next answer wake."""
+        with self.record_notice_lock:
+            if not self.record_notice_lock.wait_for(lambda: self.record_notices, timeout=1):
+                return
+            rid = self.record_notices.pop()
+        if rid is None:
+            self.lists_changed()
+        else:
+            self.card_thread_changed(rid)
 
     def card_thread_changed(self, rid):
         """A line was said in a card's Slack thread: the record keeps a card's thread on the card itself, so a new line
@@ -2330,6 +2350,7 @@ class Listener:
             hub.serve(carrier=self.give, due_routes=self.due_routes)
         log.info("hearing answers from the record; not connected to Slack")
         threads = [threading.Thread(target=self.hear, daemon=True), threading.Thread(target=self.carrier, daemon=True),
+                   threading.Thread(target=self.loop, args=(0, self.read_record_notice), daemon=True),
                    threading.Thread(target=self.keep_views, daemon=True), *self.hub_threads()]
         for t in threads:
             t.start()

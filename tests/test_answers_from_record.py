@@ -610,6 +610,10 @@ def test_a_line_said_in_a_cards_thread_reads_the_thread_now(hub, record):
         hub.stop.set()
     record.changes = stream
     hub.hear()
+    assert not hub.poke   # the event reader never waits on a record read before waking the carrier
+    assert hub.record_notices == {None, RID}
+    hub.read_record_notice()
+    hub.read_record_notice()
     assert hub.poke == {(CHANNEL, rec["thread_ts"])}
     assert hub.answers_waiting.is_set()
 
