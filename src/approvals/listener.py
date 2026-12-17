@@ -1184,6 +1184,8 @@ class Listener:
                 return
         session = item.get("return_receipt")
         if session:
+            if item.get("to") == "deputy" and session["machine"] != self.me:
+                return
             if item.get("acked_at") or item.get("seen_by_agent") or transcripts.typed(
                     transcripts.transcript(session["runtime"], session["session_id"]), ref):
                 self.record(rid, ref, router.Result("delivered", "confirmed by the original session"),
@@ -1265,7 +1267,7 @@ class Listener:
 
     def deliver_deputy_notice(self, rec, item, role):
         target = core.deputy_destination(role)
-        if rec.get("target") is not None or not target or target["machine"] != self.me:
+        if rec.get("target") is not None or not target or target["machine"] != self.me or core.deputy_asked(role, rec):
             return
         rid, ref = rec["id"], item["ref"]
         sid = target["provider_session"]
@@ -1492,7 +1494,7 @@ class Listener:
         if owner is not None and r.get("owner_revision", 0) != owner:
             return False
         item = next(i for i in r["outbox"] if i["ref"] == ref)
-        if (item.get("return_receipt") or "return_owner_revision" in item or item.get("job_decision_obsolete_at")
+        if ("return_owner_revision" in item or item.get("job_decision_obsolete_at")
                 or item.get("delivered_at") or item.get("seen_by_agent") or item.get("acked_at")):
             return False
         first_send = not (item.get("sent_at") or item.get("typed_at"))
@@ -1500,6 +1502,8 @@ class Listener:
             return False
         item["sent_at"] = store.iso()
         if receipt:
+            # The existing receipt stamp keeps issued notices out of the hub's due list for a new destination.
+            item["return_owner_revision"] = r.get("owner_revision", 0)
             item["return_receipt"] = receipt
         elif owner is not None and r.get("transferred_from"):
             item["return_owner_revision"] = owner
@@ -1513,7 +1517,13 @@ class Listener:
         # A failed retry says nothing about an earlier send whose receipt is still missing.
         untouched = ((res.before_typing or res.status in ("waiting", "inbox"))
                      and (attempt is None or attempt == (item.get("sent_at"), True)))
-        if item.get("return_owner_revision") == owner and "return_owner_revision" in item:
+        if item.get("to") == "deputy" and item.get("return_receipt"):
+            if res.status == "delivered" or untouched:
+                del item["return_owner_revision"]
+                del item["return_receipt"]
+            elif res.status != "sent":
+                return False, None
+        elif item.get("return_owner_revision") == owner and "return_owner_revision" in item:
             previous = r.get("owner_revision", 0) != owner
             if res.status == "sent":
                 item["typed_at"] = store.iso()
@@ -1535,11 +1545,6 @@ class Listener:
                 item.pop("sent_at", None)
             else:
                 # A transcript check that timed out cannot prove the prompt was never typed.
-                return False, None
-        elif item.get("to") == "deputy" and item.get("return_receipt"):
-            if res.status == "delivered" or untouched:
-                item.pop("return_receipt")
-            elif res.status != "sent":
                 return False, None
         elif owner is not None and r.get("owner_revision", 0) != owner:
             return False, None

@@ -2549,9 +2549,9 @@ def cmd_inbox(a):
                     or item.get("job_decision_obsolete_at") or core.replies_in_record(rec, item)
                     or core.suppressed(rec, item)):
                 continue
-            if item.get("return_receipt") or "return_owner_revision" in item:
+            if "return_owner_revision" in item:
                 continue
-            if appointed and item.get("to") == "deputy" and core.sent(item):
+            if appointed and item.get("to") == "deputy" and (core.sent(item) or core.deputy_asked(deputy, rec)):
                 continue
             route = routes.get(f"{rec['id']}:{item['ref']}")
             if (route or {}).get("registered_asker"):

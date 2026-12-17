@@ -1893,7 +1893,7 @@ def next_item(rec, to=None):
     asker's, the reviewer's and the deputy's messages never wait on each other."""
     return next((i for i in rec.get("outbox", []) if i.get("to") == to and not i.get("delivered_at")
                  and not i.get("inbox_only") and not i.get("job_decision_obsolete_at")
-                 and not i.get("return_receipt") and "return_owner_revision" not in i and not just_typed(i)
+                 and "return_owner_revision" not in i and not just_typed(i)
                  and not suppressed(rec, i)), None)
 
 

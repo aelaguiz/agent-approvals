@@ -391,13 +391,20 @@ def test_standing_deputy_notice_keeps_the_original_transcript_until_confirmed(mo
         assert core.next_item(rec, "deputy") is None
         assert core.to_deliver([rec], "new-host", deputy=deputy)[0] == []
         assert item["return_receipt"] == {"machine": "old-host", "runtime": "codex", "session_id": "old-session"}
+        assert item["return_owner_revision"] == 0
+        rec["owner_revision"] = 1
         monkeypatch.setattr(listener.transcripts, "transcript", lambda runtime, session: (runtime, session))
         monkeypatch.setattr(listener.transcripts, "typed", lambda path, marker: path == ("codex", "old-session"))
+        service.me = "new-host"
+        service.deliver_one(rec["id"], ref)
+        assert not item.get("delivered_at")
+        service.me = "old-host"
         service.deliver_one(rec["id"], ref)
         assert item["delivered_at"]
         assert prompts == ["old-session"]
     else:
         assert "return_receipt" not in item
+        assert "return_owner_revision" not in item
         assert "sent_at" not in item
         assert item["attempts"] == 1
         assert core.next_item(rec, "deputy") is item
