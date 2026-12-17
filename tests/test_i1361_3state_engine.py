@@ -197,12 +197,11 @@ def test_confirm_typed_keeps_awaiting_when_record_raises_on_502(monkeypatch):
     assert calls == [("AP-5677", "cdb3e9", "delivered"), ("AP-5677", "cdb3e9", "delivered")]
 
 
-@pytest.mark.parametrize("reviewed_version, catch_up, route", [
-    (None, False, "independent"), (1, True, "independent"),
-    (2, False, "stored"), (2, False, "registered"),
+@pytest.mark.parametrize("reviewed_version, catch_up, standing", [
+    (None, False, False), (1, True, False), (2, False, True),
 ])
 def test_cmd_call_bounce_goes_through_take_answer_when_record_keeps_answers(
-    monkeypatch, capsys, reviewed_version, catch_up, route,
+    monkeypatch, capsys, reviewed_version, catch_up, standing,
 ):
 
     given = []
@@ -210,12 +209,10 @@ def test_cmd_call_bounce_goes_through_take_answer_when_record_keeps_answers(
     rec["versions"].append(dict(rec["versions"][0], n=2))
     me = {"session_id": "sess-dep", "machine": "test-host", "herdr_pane": "test-pane"}
     deputy = {"live": True, "reach": {"agent": "executive-approver", "session_id": me["session_id"]}}
-    standing = route != "independent"
     if standing:
         deputy.update(member="M-3", actor="area-approver")
-        deputy["reach"].update(machine=me["machine"], herdr_pane=me["herdr_pane"])
-        if route == "registered":
-            deputy["reach"]["terminal_sha256"] = sha256(b"test-terminal").hexdigest()
+        deputy["reach"].update(machine=me["machine"], herdr_pane=me["herdr_pane"],
+                              terminal_sha256=sha256(b"test-terminal").hexdigest())
         monkeypatch.setattr(cli, "_approval_asker", lambda *, terminal: {
             "proof": "signed-current-tab", "member": "M-3", "actor": "area-approver",
             "terminal": "test-terminal", "session": me["session_id"]})
@@ -306,8 +303,7 @@ def test_deputy_pending_lists_only_current_unreviewed_workspace_versions(monkeyp
 
 @pytest.mark.parametrize("address_change, proof_change, allowed", [
     ({}, {}, True),
-    (None, {}, True),
-    (None, {"session": "previous-session"}, False),
+    (None, {}, False),
     ({"session_id": "previous-session"}, {}, False),
     ({"herdr_pane": "previous-pane"}, {}, False),
     ({"machine": "previous-machine"}, {}, False),

@@ -2792,19 +2792,17 @@ POSTS = {"submit", "ask", "revise", "answer", "ack", "done", "withdraw", "transf
 
 
 def _appointed_deputy_proof(role, me, asker=None):
-    if not core.appointed_deputy(role):
+    if not (target := core.deputy_destination(role)):
         return None
-    address = role["reach"]
-    local = (me.get("machine"), me.get("herdr_pane"), me.get("session_id"))
-    if not all(local) or local != (address.get("machine"), address.get("herdr_pane"), address.get("session_id")):
+    if (me.get("machine"), me.get("herdr_pane"), me.get("session_id")) != (
+            target["machine"], target["pane"], target["provider_session"]):
         return None
     asker = _approval_asker(terminal=True) if asker is None else asker
     terminal = asker.get("terminal")
     if not terminal or (asker.get("member"), asker.get("actor"), asker.get("session")) != (
-            role["member"], role["actor"], me["session_id"]):
+            target["member"], target["seat"], target["provider_session"]):
         return None
-    # Before the record upgrade the current match still requires the local signed tab.
-    if "terminal_sha256" in address and hashlib.sha256(terminal.encode()).hexdigest() != address["terminal_sha256"]:
+    if hashlib.sha256(terminal.encode()).hexdigest() != target["terminal_sha256"]:
         return None
     return asker.get("proof")
 
