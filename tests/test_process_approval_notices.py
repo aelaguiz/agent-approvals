@@ -428,9 +428,78 @@ def test_a_received_comment_is_looked_up_until_the_record_says_it_was_answered(m
     listener.Listener.keep_process_receipts([candidate], {key: other}, waiting)
     monkeypatch.setattr(store, "update", lambda _, fn: fn(rec))
     route = {**item["process_route"], "state": "handled", "answered_at": store.iso()}
+    before = list(rec["events"])
     listener.Listener.keep_process_receipts([candidate], {key: route}, waiting)
     assert item["process_route"] == route and not core.decision_candidates([rec])
+    assert rec["events"] == before
     assert core.to_deliver([rec], "hub", decision_routes={key: route}) == ([], [])
+
+
+@pytest.mark.parametrize("work, via", [("POD-3", "dashboard"), ("PV-7", "slack")])
+def test_pd_say_reply_keeps_one_card_event_with_its_receipt(monkeypatch, work, via):
+    rec = make_rec(dict(SAMPLES["reply"], about="ST-8"), asker="M-7")
+    with monkeypatch.context() as setup:
+        setup.setattr(store, "update", lambda _, fn: fn(rec))
+        item = routed_comment(rec, 41, via)
+    ref = item["ref"]
+    candidate = {"card": rec["id"], "ref": ref}
+    key = f"{rec['id']}:{ref}"
+    item["process_route"].update(work=work, version=1)
+    if work == "PV-7":
+        item["process_route"]["process"] = work
+    rec["versions"].append({**rec["versions"][0], "n": 2})
+    store.save(rec)
+
+    notice = dict(item["process_route"])
+    monkeypatch.setattr(store, "decision_routes", lambda items: {key: notice} if items else {})
+    monkeypatch.setattr(store, "submit_process_notices", lambda items: {})
+    monkeypatch.setattr(slackapi, "post", lambda *a, **kw: pytest.fail("The reply was posted to Slack again"))
+    worker = listener.Listener()
+    worker.queue = lambda due: not due or pytest.fail("Queued another delivery")
+    worker.deliver_due()
+    assert store.load(rec["id"])["events"] == rec["events"]
+    assert store.load(rec["id"])["outbox"][-1]["process_route"]["state"] == "received"
+
+    at = (store.now() - timedelta(minutes=1)).isoformat()
+    notice.update(state="handled", answered_at=at,
+                  pd_reply={"line": 73, "member": "M-8", "text": "The staging build is ready.", "at": at})
+    with monkeypatch.context() as failed:
+        def write_unavailable(_):
+            raise store.StoreError("The card write failed")
+        failed.setattr(store, "_write", write_unavailable)
+        with pytest.raises(store.StoreError, match="The card write failed"):
+            worker.deliver_due()
+    assert store.load(rec["id"])["outbox"][-1]["process_route"]["state"] == "received"
+
+    worker.deliver_due()
+    listener.Listener.keep_process_receipts([candidate], {key: notice}, {key: 41})
+    saved = store.load(rec["id"])
+    assert saved["events"] == [*rec["events"], {
+        "kind": "answered", "at": at, "text": "The staging build is ready.", "ts": None,
+        "receipt": 41, "pd_line": 73, "member": "M-8", "version": 1,
+    }]
+    assert saved["outbox"][-1]["process_route"] == {k: v for k, v in notice.items() if k != "pd_reply"}
+    assert not core.decision_candidates([saved])
+
+
+@pytest.mark.parametrize("already_handled", [False, True])
+def test_pd_say_reply_can_precede_the_first_receipt_poll_but_does_not_backfill(monkeypatch, already_handled):
+    rec = make_rec(dict(SAMPLES["reply"], about="ST-8"))
+    monkeypatch.setattr(store, "update", lambda _, fn: fn(rec))
+    item = routed_comment(rec, 41, "dashboard")
+    saved = item["process_route"]
+    if already_handled:
+        saved["state"] = "handled"
+    else:
+        item.pop("process_route")
+    before = list(rec["events"])
+    at = store.iso()
+    candidate = {"card": rec["id"], "ref": item["ref"]}
+    notice = {**saved, "state": "handled", "answered_at": at,
+              "pd_reply": {"line": 73, "member": "M-7", "text": "Ready.", "at": at}}
+    listener.Listener.keep_process_receipts([candidate], {f"{rec['id']}:{item['ref']}": notice})
+    assert rec["events"][:len(before)] == before
+    assert [event.get("pd_line") for event in rec["events"][len(before):]] == ([] if already_handled else [73])
 
 
 def test_a_comment_nobody_answered_in_two_weeks_stops_being_looked_up(monkeypatch):

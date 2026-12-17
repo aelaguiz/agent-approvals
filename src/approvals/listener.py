@@ -1047,16 +1047,23 @@ class Listener:
             receipts = by_card[rec["id"]]
             for item in rec["outbox"]:
                 if route := receipts.get(item["ref"]):
-                    notice = process_notice(route)
+                    notice = dict(process_notice(route))
+                    reply = notice.pop("pd_reply", None)
+                    original = core.process_comment_event(rec, item)
                     # A named inbox receipt stops redelivery. An answer on
                     # the card is what settles the comment.
-                    if (notice.get("state") == "handled" and not notice.get("answered_at")
-                            and core.process_comment_event(rec, item)):
-                        notice = {**notice, "state": "received"}
+                    if notice.get("state") == "handled" and not notice.get("answered_at") and original:
+                        notice["state"] = "received"
+                    previous = item.get("process_route")
                     saved = item.setdefault("process_route", notice)
                     if (notice.get("answered_at") and notice.get("receipt")
                             and saved.get("receipt") == notice["receipt"]
                             and saved.get("ref") == notice.get("ref") == item["ref"]):
+                        if original and reply and (previous is None or core.process_route_state(previous) == "received"):
+                            # Pod Base delivered this line already. Keep its event with the settled receipt.
+                            store.event(rec, "answered", at=reply["at"], text=reply["text"], ts=None,
+                                        receipt=notice["receipt"], pd_line=reply["line"], member=reply["member"],
+                                        version=notice.get("version") or original.get("version"))
                         saved.update(state="handled", answered_at=notice["answered_at"])
                     item.pop("process_notice_pending", None)
                     if "process_notice" not in route and not item.get("delivered_at"):

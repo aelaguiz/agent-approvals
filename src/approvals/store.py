@@ -530,10 +530,10 @@ def waiting(rec):
                for i in rec.get("outbox", []))
 
 
-def event(rec, kind, **data):
+def event(rec, kind, *, at=None, **data):
     actor = {"actor": ACTOR.get()} if ACTOR.get() and "actor" not in data else {}
     answer = {"answer": ANSWER.get()} if ANSWER.get() is not None else {}
-    rec.setdefault("events", []).append(dict(kind=kind, at=iso(), **data, **actor, **answer))
+    rec.setdefault("events", []).append(dict(kind=kind, at=iso() if at is None else at, **data, **actor, **answer))
 
 
 # ---------- the files, on the hub ----------
