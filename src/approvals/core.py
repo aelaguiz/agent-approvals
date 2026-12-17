@@ -230,10 +230,13 @@ def tell_reviewer(rec, news, *, kind="review"):
     side doesn't change, and nothing waits on the reviewer. TEST cards reach only a reviewer set up in a test run, and
     the reviewer's own cards don't come back to it."""
     rv = store.reviewer()
-    if (not rv or rec["type"] not in rv["types"] or bool(rec.get("test")) != bool(rv.get("test"))
+    if not rv:
+        return
+    card_type = card(rec).get("type", rec.get("type"))
+    if (card_type not in rv["types"] or bool(rec.get("test")) != bool(rv.get("test"))
             or (rec.get("reach") or {}).get("session_id") == rv["reach"].get("session_id")):
         return
-    enqueue(rec, kind, f'{head(rec)} a {rec["type"]} card from {rec["agent"]}, which you review: {news} '
+    enqueue(rec, kind, f'{head(rec)} a {card_type} card from {rec["agent"]}, which you review: {news} '
                        f'`approvals show {rec["id"]}` reads it.', to="reviewer")
 
 
