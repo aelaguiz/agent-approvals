@@ -142,9 +142,10 @@ class CreateClock:
         if self.left() <= 0:
             raise self.gave_up(phase)
 
-    def gave_up(self, phase):
-        return GaveUp(f"The approvals hub gave up on this card after {self.elapsed():.0f} s, while {phase}, "
-                      f"before saving it: nothing was saved or posted. Submit the same card again.")
+    def gave_up(self, phase, why=None):
+        return GaveUp(f"The approvals hub gave up on this card after {self.elapsed():.0f} s, while {phase}"
+                      + (f" ({why})" if why else "")
+                      + ", before saving it: nothing was saved or posted. Submit the same card again.")
 
     def __str__(self):
         return ", ".join(self.marks)
@@ -700,10 +701,15 @@ def local_create(rec_without_id, media=None):
     with locked():
         existing = None
         if rec_without_id.get("submit_key") or target:
-            existing = (
-                (held.all(shared=True, fresh=True) if isinstance(held, Record) else held.all(shared=True))
-                if held else local_all(shared=True, fresh=True)
-            )
+            try:
+                existing = (
+                    (held.all(shared=True, fresh=True) if isinstance(held, Record) else held.all(shared=True))
+                    if held else local_all(shared=True, fresh=True)
+                )
+            except StoreError as e:
+                if not clock or isinstance(e, (Refused, GaveUp)):
+                    raise
+                raise clock.gave_up("reading the open cards", " / ".join(str(e).split("\n"))[:300]) from e
             if clock:
                 clock.mark("look")
         if rec_without_id.get("submit_key"):

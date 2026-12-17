@@ -106,6 +106,7 @@ def test_real_http_client_handles_slow_create_and_create_lock_contention(hubbox,
 
     monkeypatch.setattr(hub.Client, "call", spy_call)
     monkeypatch.setattr(hub, "CREATE_TIMEOUT", 2.0)
+    monkeypatch.setattr(hub, "LATE_MARGIN", 0)
 
     real_local_create = store.local_create
     entered = threading.Event()
@@ -156,6 +157,7 @@ def test_ambiguous_post_timeout_never_retries_and_late_create_is_withdrawn(hubbo
     (no auto-retry). The hub, finishing after the submitter stopped waiting, withdraws the card it saved
     (nobody would post it: AP-6879 to AP-6882), so submitting the same card again just works."""
     monkeypatch.setattr(hub, "CREATE_TIMEOUT", 0.15)
+    monkeypatch.setattr(hub, "LATE_MARGIN", 0)
     real_local_create = store.local_create
     post_attempts = []
     finished = threading.Event()
@@ -240,3 +242,20 @@ def test_cmd_recover_no_receipt_diagnostic_matches_positional_withdraw_parser(hu
 
     cli.main(["withdraw", rid, "Verified never posted and no submit in flight."])
     assert store.load(rid)["status"] == "withdrawn"
+
+
+def test_a_proxy_503_on_records_is_still_retried_or_reported(monkeypatch):
+    """Only the hub's own JSON gave_up is a give-up; a proxy's page while the hub restarts keeps the old handling."""
+    assert hub._gave_up('{"gave_up": "why"}') == "why"
+    assert hub._gave_up("<html>503</html>") is None
+    assert hub._gave_up('["x"]') is None
+    assert hub._gave_up("") is None
+
+
+def test_a_record_failure_before_the_save_is_a_give_up(hubbox, monkeypatch):
+    def broken(*a, **kw):
+        raise store.StoreError("the record refused GET /api/cards: 502")
+
+    monkeypatch.setattr(store, "local_all", broken)
+    with pytest.raises(store.GaveUp, match="502.*nothing was saved"):
+        hub.Client().create(_draft("Broken look", about="ST-505", submit_key="broken"))

@@ -40,6 +40,9 @@ CREATE_TIMEOUT = 65
 # The hub gives up on a create before saving it once this is spent, so it answers while the submitter still waits; the
 # rest of CREATE_TIMEOUT covers the record's write itself.
 CREATE_BUDGET = 45
+# A create the hub finishes this close to CREATE_TIMEOUT may reach a submitter that already gave up: the hub's clock
+# starts after the proxy hands the request on.
+LATE_MARGIN = 5
 DEFAULT_PORT = 8790
 STREAM_CHUNK_BYTES = 32768
 _CREATE_LOCK = threading.Lock()
@@ -113,6 +116,15 @@ def _retryable_hub_url_error(method, exc):
 _ASKER_HUBS = set()   # hub URLs that said they take Pod Base chat attribution, asked once per command
 
 
+def _gave_up(text):
+    """The hub's own reason for giving up on a create, or None for any other 503 (a proxy's page while it restarts)."""
+    try:
+        body = json.loads(text)
+    except ValueError:
+        return None
+    return body.get("gave_up") if isinstance(body, dict) else None
+
+
 class Client:
     def __init__(self):
         self.url = config.hub_url()
@@ -147,7 +159,7 @@ class Client:
                 text = e.read().decode(errors="replace")
                 if e.code in (404, 409, *answers):
                     return e.code, json.loads(text or "{}")
-                if e.code == 503 and path == "/records" and (gave_up := json.loads(text or "{}").get("gave_up")):
+                if e.code == 503 and method == "POST" and path == "/records" and (gave_up := _gave_up(text)):
                     raise store.GaveUp(gave_up)
                 if e.code == 422:
                     refusal = json.loads(text)
@@ -566,7 +578,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def _create(self, body):
         """Create a card, answering before the submitter stops waiting; logs its start and end with where the time
-        went, so a slow create can be timed from this log alone."""
+        went, so a slow create can be timed from this log alone. Nothing here can tell that a submitter left early:
+        through the proxy, the answer is written either way."""
         rec = body["record"]
         about = next((v.get("card", {}).get("about") for v in rec.get("versions") or []), None)
         what = f"{rec.get('agent')} {rec.get('type')} about {about} key {rec.get('submit_key')}"
@@ -595,18 +608,14 @@ class Handler(BaseHTTPRequestHandler):
         finally:
             store.CREATE_CLOCK.reset(token)
         rid = created["id"]
-        if clock.elapsed() < CREATE_TIMEOUT:
-            try:
-                self._send(200, {"record": created})
-                log.info("create ok %s after %.1fs (%s)", rid, clock.elapsed(), clock)
-                return
-            except OSError as e:
-                gone = f"the submitter's connection closed before the hub answered ({e})"
-        else:
-            gone = f"the submitter had stopped waiting: the create took {clock.elapsed():.0f} s"
-        # Nobody will post this card: withdraw it while it is untouched, so the same card can be submitted again.
+        if clock.elapsed() < CREATE_TIMEOUT - LATE_MARGIN:
+            self._send(200, {"record": created})
+            log.info("create ok %s after %.1fs (%s)", rid, clock.elapsed(), clock)
+            return
+        # The submitter has stopped waiting, so nobody will post this card: withdraw it while it is untouched, so the
+        # same card can be submitted again.
         self.close_connection = True
-        reason = f"Never posted to Slack: {gone}."
+        reason = f"Never posted to Slack: the submitter had stopped waiting; the create took {clock.elapsed():.0f} s."
         try:
             withdrawn = store.update(rid, lambda r: store.withdraw_untouched(r, reason))
         except Exception as e:
