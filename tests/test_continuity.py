@@ -106,38 +106,19 @@ def test_backfill_updates_the_active_version_without_posting_one(slack, tmp_path
 
 
 @pytest.mark.parametrize("target", ["F-72", "PL-72", "X-72", "CR-72", "B-72"])
-def test_exact_match_blocks_open_duplicate_before_creating_or_posting(slack, tmp_path, capsys, target):
+def test_a_different_ask_about_the_same_thing_goes_up_beside_the_open_card(slack, tmp_path, capsys, target):
     submit(tmp_path, about=target)
-    draft = payload(tmp_path / "again.json", about=target, part_of="A differently titled initiative")
-    err = refuse(["submit", draft], capsys)
-    assert f"{target} already has {RID} (pending, owned by research-writer)" in err
-    assert f"Use `approvals revise {RID} <card.json>`" in err and "--allow-parallel WHY" in err
-    assert len(slack[1]) == len(store.all_records()) == 1
-    assert config.COUNTER.read_text() == "2"
-
-
-@pytest.mark.parametrize("state", ["revising", "question", "handed", "snoozed"])
-def test_open_status_and_transfer_then_revise_are_named_for_another_seat(slack, tmp_path, capsys, state):
-    submit(tmp_path, about="F-72")
-    expected = state
-    if state == "handed":
-        settings = json.loads(config.CONFIG.read_text())
-        config.CONFIG.write_text(json.dumps(dict(settings, team={"riley": {"user": "URILEY", "name": "Riley"}})))
-        assert store.update(RID, lambda r: core.hand(r, 1, "UAPPROVER", "riley")) == "ok"
-    elif state == "snoozed":
-        assert store.update(RID, lambda r: core.sleep(r, 1, "UAPPROVER", store.iso(store.now() + timedelta(days=1)))) == "ok"
-    else:
-        store.update(RID, lambda r: r.update(status=state))
-    slack[0].update(where("editor"))
-    err = refuse(["submit", str(tmp_path / "card.json")], capsys)
-    assert f"({expected}, owned by research-writer)" in err
-    assert f"`approvals transfer {RID} --to-agent research-editor`, then `approvals revise {RID} <card.json>`" in err
-    cli.main(["transfer", RID, "--to-agent", "research-editor"])
-    assert store.load(RID)["agent"] == "research-editor"
-    if state == "handed":
-        assert cards.handed(store.load(RID))
-    if state == "snoozed":
-        assert store.load(RID)["sleep"]
+    same = payload(tmp_path / "again.json", about=target)
+    changed = payload(tmp_path / "changed.json", about=target, part_of="A differently titled initiative")
+    assert f"already created as {RID}" in refuse(["submit", same], capsys)   # the same ask shows the open card
+    assert f"already has {RID} with different card details" in refuse(["submit", changed], capsys)   # a retry
+    store.update(RID, lambda r: r.update(created=store.iso(store.now() - timedelta(minutes=20))))
+    assert f"already created as {RID}" in refuse(["submit", same], capsys)   # however old the open card is
+    cli.main(["submit", changed])   # out of the retry window, changed details are a question of their own
+    assert f"already created as {RID}" in refuse(["submit", same], capsys)   # still the original's, not AP-0002's
+    other = payload(tmp_path / "other.json", about=target, title="A second question about the same thing")
+    cli.main(["submit", other])   # D24: a different question about one thing needs no override
+    assert len(store.all_records()) == 3 and config.COUNTER.read_text() == "4"
 
 
 def test_only_an_explicit_reason_allows_parallel_open_asks(slack, tmp_path, capsys):
@@ -149,7 +130,7 @@ def test_only_an_explicit_reason_allows_parallel_open_asks(slack, tmp_path, caps
     assert store.load(RID)["status"] == "pending"
 
 
-def test_free_form_about_and_explicit_sets_do_not_collide_but_a_single_card_does(slack, tmp_path, capsys):
+def test_free_form_about_explicit_sets_and_a_single_card_all_go_up(slack, tmp_path, capsys):
     submit(tmp_path, title="Explore F-72 pricing options", about="F-72 and other ideas")
     submit(tmp_path, title="Explore F-72 rollout timing", about="F-72 and other ideas")
     a = payload(tmp_path / "one.json", title="Move $20,000 for F-72 part one", about="F-72")
@@ -158,7 +139,8 @@ def test_free_form_about_and_explicit_sets_do_not_collide_but_a_single_card_does
     assert store.load("AP-0003")["set"] == {"n": 1, "of": 2}
     assert store.load("AP-0004")["set"] == {"n": 2, "of": 2}
     c = payload(tmp_path / "three.json", title="Move $20,000 for F-72 standalone follow-up", about="F-72")
-    assert "already has AP-0003" in refuse(["submit", c], capsys)
+    cli.main(["submit", c])
+    assert store.load("AP-0005")["status"] == "pending"
 
 
 def test_identical_free_form_retry_reuses_the_card(slack, tmp_path, capsys):
@@ -184,34 +166,6 @@ def settle(state):
                                                "UAPPROVER"))
         if state == "done":
             cli.main(["done", RID, "Finished the first milestone."])
-
-
-@pytest.mark.parametrize("state,_", SETTLED)
-def test_a_settled_card_blocks_a_new_submit_regardless_of_age(slack, tmp_path, capsys, monkeypatch, state, _):
-    submit(tmp_path, about="PL-72")
-    settle(state)
-    later = store.now() + timedelta(days=35)
-    monkeypatch.setattr(store, "now", lambda: later)
-    draft = str(tmp_path / "card.json")
-    err = refuse(["submit", draft], capsys)
-    assert f"{RID} ({state})" in err and "--allow-parallel WHY" in err
-    assert f'`approvals reopen {RID} --reason "..."`, then `approvals revise {RID} <card.json>`' in err
-    fork = payload(tmp_path / "fork.json", about="PL-72", continues=RID)
-    assert f"approvals revise {RID}" in refuse(["submit", fork, "--allow-parallel", "Independent work"], capsys)
-    with pytest.raises(store.Refused, match="historical"):
-        store.create({"status": "pending", "versions": [{"card": {"about": "PL-72", "continues": RID}}],
-                      "allow_parallel": "Independent work"})
-    assert len(store.all_records()) == len(slack[1]) == 1
-    cli.main(["submit", draft, "--allow-parallel", "Independent rollout on an unrelated surface"])
-    assert store.load("AP-0002")["status"] == "pending"
-
-
-def test_a_set_cannot_fork_an_existing_settled_card(slack, tmp_path, capsys):
-    submit(tmp_path, about="PL-72")
-    settle("approved")
-    another = payload(tmp_path / "another.json", about="PL-72")
-    assert f"{RID} (approved)" in refuse(["submit", str(tmp_path / "card.json"), another], capsys)
-    assert len(store.all_records()) == len(slack[1]) == 1
 
 
 def test_transfer_keeps_thread_history_and_routes_to_the_new_owners_seat(slack, tmp_path, capsys):
@@ -594,30 +548,6 @@ def test_a_second_round_keeps_both_receipts_in_the_thread(slack, tmp_path, monke
     assert len(receipt) == 1 and "*v2* · First cohort · Declined" in receipt[0]["text"]["text"]
     root = [blocks for ts, blocks in slack[2] if ts == rec["thread_ts"]][-1]
     assert len(root) == 1 and "*v1* · Approved" in root[0]["text"]["text"]
-
-
-def test_remote_submit_is_refused_at_the_file_hub(hubbox, slack, tmp_path, capsys):
-    submit(tmp_path, about="B-72")
-    settle("approved")
-    draft = str(tmp_path / "card.json")
-    assert f"approvals revise {RID}" in refuse(["submit", draft], capsys)
-    assert config.COUNTER.read_text() == "2" and len(slack[1]) == 1
-    cli.main(["submit", draft, "--allow-parallel", "Independent rollout on an unrelated surface"])
-    assert store.load("AP-0002")["status"] == "pending"
-
-
-def test_simultaneous_submits_cannot_both_create_the_same_open_card(slack):
-    new = {"versions": [{"card": {"about": "B-72"}}], "status": "pending", "agent": "writer", "reach": slack[0]}
-
-    def create(i):
-        try:
-            return store.create(deepcopy(new))["id"]
-        except store.Refused:
-            return "refused"
-
-    with ThreadPoolExecutor(max_workers=2) as threads:
-        assert sorted(threads.map(create, range(2))) == [RID, "refused"]
-    assert config.COUNTER.read_text() == "2"
 
 
 def test_backfill_survives_a_record_that_protects_the_proposal_json(slack, tmp_path, monkeypatch):

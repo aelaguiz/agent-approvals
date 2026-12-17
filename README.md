@@ -199,7 +199,7 @@ When the dashboard record is configured, `guide` and `read` also try to record t
 
 The dashboard record supplies the card's **Owner** line for every version. A seat on a temporary team signs its replies with its role and team, for example “Technical lead, Feature lead's temporary team.” A standalone card has no owner line and uses the agent name for replies. The launcher can still supply `APPROVALS_FROM` for the agent's reply address.
 
-When an open card already asks about the same record, revise it or transfer it to the seat taking over. A real set can have separate cards for its parts. For independent work happening in parallel, `approvals submit card.json --allow-parallel "<why>"` records why there are two cards. Pod Base also enforces its own one-open-card rule for features and experiments.
+When an open card already asks the same question, revise it or transfer it to the seat taking over. A different question about the same record is its own card and needs no override. Submitting the same card again (same agent, type, title, record and why) shows the card already open instead of posting a second.
 
 If a settled card already exists about the same record, reopen it and revise it in its original thread instead of opening a duplicate card. When a card's original asking seat has retired, the continuing owner of that work can transfer the card to itself or another active registered seat, or reopen it directly, while seats with no claim on the work are refused. If a distinct ask needs its own thread, pass `--allow-parallel "<why>"`.
 

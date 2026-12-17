@@ -207,12 +207,12 @@ def test_create_gives_up_before_saving_once_its_budget_is_spent(hubbox, monkeypa
 
 
 def test_unposted_cards_on_the_same_target(hubbox):
-    """A card withdrawn before it reached Slack doesn't hold up a new submit; one still open sends you to recover."""
+    """A different ask goes up beside a card that never reached Slack; the same ask again finds that card."""
     first = store.local_create(_draft("First", about="ST-504", submit_key="k1"))
-    with pytest.raises(store.Refused, match=f"approvals recover {first['id']}"):
-        store.local_create(_draft("Second", about="ST-504", submit_key="k2"))
-    store.update(first["id"], lambda r: store.withdraw_untouched(r, "test"))
     assert store.local_create(_draft("Second", about="ST-504", submit_key="k2"))["status"] == "pending"
+    with pytest.raises(store.ExistingSubmission) as found:
+        store.local_create(_draft("First", about="ST-504", submit_key="k1"))
+    assert found.value.record["id"] == first["id"]
 
 
 def test_cmd_recover_no_receipt_diagnostic_matches_positional_withdraw_parser(hubbox, monkeypatch):

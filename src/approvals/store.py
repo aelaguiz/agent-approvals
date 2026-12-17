@@ -592,115 +592,75 @@ def continue_ask(rid):
             f'or run `approvals revise {rid} <card.json>` directly.')
 
 
-_INDEPENDENT_ASK = " For a genuinely independent decision, use `approvals submit <card.json> --allow-parallel WHY`."
-
-
 def check_submit_card(card):
     if "continues" in card:
         from . import cards
         prior = card["continues"]
         rid = prior if cards.valid_continues(prior) else "<id>"
         raise Refused('`continues` is only for historical cards. ' + continue_ask(rid)
-                      + " Remove `continues` for a separate submit." + _INDEPENDENT_ASK)
+                      + " Remove `continues` for a separate submit.")
 
 
-def _check_new_ask(new, target, records):
-    from . import cards, pods
+def _check_new_ask(new):
+    """A new ask about a thing that already has cards is its own question and goes up beside them (D24). The same
+    ask again is found by its submit key instead (_check_submit_key)."""
     if versions := new.get("versions"):
         check_submit_card(versions[-1].get("card") or {})
-    if not target or str(new.get("allow_parallel") or "").strip():
-        return
-    prior = []
-    ask = new.get("reach") or {}
-    for rec in records:
-        if bool(rec.get("test")) != bool(new.get("test")) or _decision_target(rec) != target:
-            continue
-        if (new.get("set_id") and new["set_id"] == rec.get("set_id")
-                and new.get("set") != rec.get("set")
-                and (not new.get("submit_key") or new["submit_key"] != rec.get("submit_key"))):
-            continue
-        state, rid = rec["status"], rec["id"]
-        if state == "withdrawn" and not rec.get("thread_ts"):
-            continue   # never reached Slack, so there is no thread to continue: withdraw, then submit again
-        if state in IN_PROGRESS and not rec.get("thread_ts"):
-            raise Refused(f"{target} already has {rid} ({state}), which never reached Slack. "
-                          f"Run `approvals recover {rid}`: it attaches the Slack post if there is one, "
-                          f"or says how to withdraw {rid} and submit again.")
-        if state in IN_PROGRESS:
-            owner = rec.get("reach") or {}
-            seat = pods.name(owner.get("seat"))
-            name = seat or rec["agent"]
-            if cards.handed(rec):
-                state = "handed"
-            elif rec.get("sleep") and parse(rec["sleep"]["until"]) > now():
-                state = "snoozed"
-            same = pods.same(owner.get("seat"), ask.get("seat")) or bool(
-                ask.get("session_id") and ask["session_id"] == owner.get("session_id"))
-            transfer = f"approvals transfer {rid} --to-agent {pods.name(ask.get('seat')) or '<your-seat>'}"
-            revise = f"approvals revise {rid} <card.json>"
-            raise Refused(f"{target} already has {rid} ({state}, owned by {name}). "
-                          + (f"Use `{revise}`." if same else f"Use `{transfer}`, then `{revise}`.")
-                          + _INDEPENDENT_ASK)
-        if state in SETTLED:
-            prior.append(rec)
-    if prior:
-        rec = max(prior, key=lambda r: ((r.get("events") or [{}])[-1].get("at") or r.get("created") or "", r["id"]))
-        raise Refused(f"{target} already has {rec['id']} ({rec['status']}). "
-                      + continue_ask(rec["id"]) + _INDEPENDENT_ASK)
 
 
 def _check_submit_key(rec, records):
-    """Find an existing card before the caller can start a second Slack post."""
+    """Find an existing card before the caller can start a second Slack post. The same card again names the one
+    already open, whatever its age (D24); one whose details differ is a different question once the first is out of
+    the retry window, and goes up beside it."""
     key = rec.get("submit_key")
     if not key:
         return
     cutoff = now() - timedelta(minutes=15)
+    proposed = (rec.get("versions") or [{}])[0].get("card") or {}
+    changed = None
     for existing in records:
         if existing.get("submit_key") != key:
             continue
         if existing.get("status") == "withdrawn":
             continue
-        if (not existing.get("thread_ts")
-                or existing.get("status") not in ("done", "declined", "withdrawn")
-                and (
-                    (rec.get("set_id") and rec["set_id"] == existing.get("set_id"))
-                    or (existing.get("created") and parse(existing["created"]) >= cutoff)
-                )):
-            same_set = bool(rec.get("set_id") and rec["set_id"] == existing.get("set_id"))
-            if existing.get("thread_ts") and not same_set and (target := _decision_target(rec)):
-                _check_new_ask(rec, target, [existing])
-                raise Refused(f"This exact card was already created as {existing['id']}. "
-                              f"Use `approvals show {existing['id']}` to open it.")
-            original = (existing.get("versions") or [{}])[0].get("card") or {}
-            proposed = (rec.get("versions") or [{}])[0].get("card") or {}
-            original_agent = next((event["from_agent"] for event in existing.get("events", ())
-                                   if event.get("kind") == "transferred" and event.get("from_agent")),
-                                  existing.get("agent"))
-            if (original_agent != rec.get("agent")
-                    or existing.get("target") != rec.get("target")
-                    or existing.get("test") != rec.get("test")
-                    or existing.get("set") != rec.get("set")
-                    or existing.get("set_id") != rec.get("set_id")
-                    or (original.get("about") and proposed.get("about") and original["about"] != proposed["about"])
-                    or {k: v for k, v in original.items() if k != "about"}
-                    != {k: v for k, v in proposed.items() if k != "about"}):
-                raise Refused(f"This submission already has {existing['id']} with different card details. "
-                              f"Use `approvals revise {existing['id']} <card.json>` to change it.")
-            raise ExistingSubmission(existing)
+        same_set = bool(rec.get("set_id") and rec["set_id"] == existing.get("set_id"))
+        retrying = not existing.get("thread_ts") or existing.get("status") not in ("done", "declined", "withdrawn") and (
+            same_set or (existing.get("created") and parse(existing["created"]) >= cutoff))
+        if not retrying and existing.get("status") not in IN_PROGRESS:
+            continue
+        original = (existing.get("versions") or [{}])[0].get("card") or {}
+        original_agent = next((event["from_agent"] for event in existing.get("events", ())
+                               if event.get("kind") == "transferred" and event.get("from_agent")),
+                              existing.get("agent"))
+        if (original_agent != rec.get("agent")
+                or existing.get("target") != rec.get("target")
+                or existing.get("test") != rec.get("test")
+                or existing.get("set") != rec.get("set")
+                or existing.get("set_id") != rec.get("set_id")
+                or (original.get("about") and proposed.get("about") and original["about"] != proposed["about"])
+                or {k: v for k, v in original.items() if k != "about"}
+                != {k: v for k, v in proposed.items() if k != "about"}):
+            if retrying:
+                changed = changed or existing
+            continue
+        if existing.get("thread_ts") and not same_set and _decision_target(rec):
+            raise Refused(f"This exact card was already created as {existing['id']}. "
+                          f"Use `approvals show {existing['id']}` to open it.")
+        raise ExistingSubmission(existing)
+    if changed:
+        raise Refused(f"This submission already has {changed['id']} with different card details. "
+                      f"Use `approvals revise {changed['id']} <card.json>` to change it.")
 
 
 def local_create(rec_without_id, media=None):
     """Check continuity wherever the hub creates a card, before it can get a number or a Slack post."""
-    target = _decision_target(rec_without_id)
     held = record()
     if ASKER_PROOF.get() and not held:
         raise Refused("This approvals hub does not keep cards in Pod Base.")
-    if not target:
-        _check_new_ask(rec_without_id, None, ())
+    _check_new_ask(rec_without_id)
     clock = CREATE_CLOCK.get()
     with locked():
-        existing = None
-        if rec_without_id.get("submit_key") or target:
+        if rec_without_id.get("submit_key"):
             try:
                 existing = (
                     (held.all(shared=True, fresh=True) if isinstance(held, Record) else held.all(shared=True))
@@ -712,19 +672,11 @@ def local_create(rec_without_id, media=None):
                 raise clock.gave_up("reading the open cards", " / ".join(str(e).split("\n"))[:300]) from e
             if clock:
                 clock.mark("look")
-        if rec_without_id.get("submit_key"):
             _check_submit_key(rec_without_id, existing)
-        if target:
-            _check_new_ask(rec_without_id, target, existing)
         if clock:
             clock.check("reading the open cards")
         if held:
-            try:
-                return held.create(rec_without_id, media)
-            except Refused as e:
-                if rec_without_id.get("allow_parallel") and "already has an open card" in str(e):
-                    raise Refused(f"{e} Pod Base does not accept parallel open cards for {target}.") from e
-                raise
+            return held.create(rec_without_id, media)
         rid = new_id()
         rec = dict(rec_without_id, id=rid)
         _write(rec)

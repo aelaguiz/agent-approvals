@@ -2775,7 +2775,7 @@ def main(argv=None):
     s.add_argument("--to", help="named approver from the workspace config")
     s.add_argument("--thread", help="Slack message link to the conversation this request follows")
     s.add_argument("--agent", help="your agent name, as the approver knows it (e.g. Monetization)")
-    s.add_argument("--allow-parallel", metavar="WHY", help="why this is an independent decision that needs a separate card")
+    s.add_argument("--allow-parallel", metavar="WHY", help="not needed: a different question about the same thing gets its own card; kept so older commands still run")
     s.add_argument("--reader-unavailable", metavar="REASON", help="override the cold-reader receipt check during a total reader outage (reason logged for audit)")
     s.add_argument("--no-funnel-model", metavar="REASON", help="exempt an experiment stop/ending or pure-infra/crash-guard split from the bottoms-up funnel model sheet gate (reason logged for audit)")
     s.add_argument("--idempotency-key", help="explicit idempotency key preventing duplicate cards across retries (TL-412)")
