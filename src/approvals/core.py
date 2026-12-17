@@ -169,10 +169,34 @@ def tell_deputy(rec, news, *, kind="deputy"):
     agent withdraws it. Nothing waits on the deputy. TEST cards reach only a deputy set up in a test run, and the
     deputy's own cards don't come back to it."""
     d = store.deputy()
-    if (rec.get("target") is not None or not d or bool(rec.get("test")) != bool(d.get("test"))
-            or (rec.get("reach") or {}).get("session_id") == d["reach"].get("session_id")):
+    if rec.get("target") is not None or not d or bool(rec.get("test")) != bool(d.get("test")):
+        return
+    if deputy_asked(d, rec):
         return
     enqueue(rec, kind, f"{head(rec)} {news}", to="deputy")
+
+
+def appointed_deputy(role):
+    return bool(role and role.get("member") and role.get("actor"))
+
+
+def deputy_destination(role):
+    """The currently registered tab for the record's appointed deputy."""
+    if not appointed_deputy(role):
+        return None
+    address = role["reach"]
+    target = {"member": role["member"], "seat": role["actor"], "machine": address.get("machine"),
+              "terminal_sha256": address.get("terminal_sha256"), "pane": address.get("herdr_pane"),
+              "provider_session": address.get("session_id")}
+    return target if all(target.values()) else None
+
+
+def deputy_asked(role, rec):
+    address = role["reach"].get("session_id")
+    native = appointed_deputy(role)
+    if native and rec.get("asker"):
+        return rec["asker"] == role["member"]
+    return (bool(address) or not native) and (rec.get("reach") or {}).get("session_id") == address
 
 
 def ensure_submitted(rec):
@@ -1869,7 +1893,7 @@ def next_item(rec, to=None):
     asker's, the reviewer's and the deputy's messages never wait on each other."""
     return next((i for i in rec.get("outbox", []) if i.get("to") == to and not i.get("delivered_at")
                  and not i.get("inbox_only") and not i.get("job_decision_obsolete_at")
-                 and "return_owner_revision" not in i and not just_typed(i)
+                 and not i.get("return_receipt") and "return_owner_revision" not in i and not just_typed(i)
                  and not suppressed(rec, i)), None)
 
 
@@ -2143,6 +2167,7 @@ def to_deliver(records, machine, reviewer=None, deputy=None, decision_routes=Non
     cutoff = store.now() - timedelta(days=STRAY_DAYS)
     one_machine = not config.settings().get("hub")   # every card is this machine's, whatever name it gave then
     decision_routes = decision_routes or {}
+    deputy_target = deputy_destination(deputy)
     for rec in records:
         if not rec.get("thread_ts") and not rec.get("outbox"):
             continue
@@ -2172,7 +2197,12 @@ def to_deliver(records, machine, reviewer=None, deputy=None, decision_routes=Non
                 due_now.append([rec["id"], item["ref"]])
         for to, role in (("reviewer", reviewer), ("deputy", deputy if rec.get("target") is None else None)):
             item = next_item(rec, to)
-            if role and item and due(item) and (one_machine or role["reach"].get("machine") == machine):
+            if not role or not item or not due(item):
+                continue
+            current_deputy = to == "deputy" and appointed_deputy(role)
+            here = (deputy_target and deputy_target["machine"] == machine if current_deputy
+                    else one_machine or role["reach"].get("machine") == machine)
+            if here:
                 due_now.append([rec["id"], item["ref"]])
         for i in rec.get("outbox", []):
             route = decision_routes.get(f"{rec['id']}:{i['ref']}")
@@ -2184,7 +2214,8 @@ def to_deliver(records, machine, reviewer=None, deputy=None, decision_routes=Non
             # The listener's in-memory confirmation may have timed out or restarted.
             # Only the original machine can check the receipt. Never type a second copy.
             session = i.get("return_receipt")
-            if session and not i.get("delivered_at") and (one_machine or (session["machine"] or config.hub()) == machine):
+            if (session and not i.get("delivered_at")
+                    and ((one_machine and i.get("to") != "deputy") or (session["machine"] or config.hub()) == machine)):
                 if i.get("typed_at") or store.now() - store.parse(i["sent_at"]) >= timedelta(seconds=TYPED_SECONDS):
                     due_now.append([rec["id"], i["ref"]])
                 continue

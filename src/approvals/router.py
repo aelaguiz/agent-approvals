@@ -1,5 +1,6 @@
 """Getting a message into the agent that asked: a pod member in its tab, any other session where it runs, resuming
 that session through AI Manager when it's closed and the caller asks for that."""
+import hashlib
 import json
 import os
 import shlex
@@ -282,31 +283,43 @@ def job_decision_seen(target, ref):
 
 
 def job_decision_sender(target):
+    match = registered_tab_sender(target)
+    return match[0] if match else None
+
+
+def registered_tab_sender(target):
     """Find the exact registered pane and runtime, without any seat or session fallback."""
     pane = target["pane"]
     sid = target["provider_session"]
+
+    def same_tab(agent):
+        if (agent.get("name"), agent.get("pane_id")) != (target["seat"], pane):
+            return False
+        terminal = agent.get("terminal_id")
+        if digest := target.get("terminal_sha256"):
+            return bool(terminal and hashlib.sha256(terminal.encode()).hexdigest() == digest)
+        return terminal == target["terminal"]
 
     def matches(h):
         try:
             agent = h.call("agent", "get", pane, timeout=3)["result"]["agent"]
         except (HerdrError, KeyError):
-            return False
-        if (agent.get("name"), agent.get("pane_id"), agent.get("terminal_id")) != (
-                target["seat"], pane, target["terminal"]):
-            return False
+            return None
+        if not same_tab(agent):
+            return None
         runtime = agent.get("agent")
         if runtime == "antigravity":
             runtime = "agy"
         if agent.get("launch_pending") or runtime not in RUNTIMES:
-            return False
+            return None
         provider = (agent.get("agent_session") or {}).get("value") or session_in_pane(h, pane, runtime)
-        return provider == sid
+        return runtime if provider == sid else None
 
     for session in herdr_sessions():
         h = Herdr(session)
-        if matches(h):
+        if runtime := matches(h):
             def send(text, authorized):
-                if not authorized() or not matches(h):
+                if not authorized() or matches(h) != runtime:
                     return False
                 try:
                     receipt = h.call("agent", "prompt", pane, text, timeout=5).get("result", {})
@@ -319,14 +332,13 @@ def job_decision_sender(target):
                 if receipt.get("type") != "agent_prompted":
                     raise HerdrError("Job approval prompt did not return a receipt")
                 agent = receipt.get("agent", {})
-                if (agent.get("name"), agent.get("pane_id"), agent.get("terminal_id")) != (
-                        target["seat"], pane, target["terminal"]):
+                if not same_tab(agent):
                     raise HerdrError("Job approval prompt returned a different terminal")
                 provider = (agent.get("agent_session") or {}).get("value")
                 if provider and provider != sid:
                     raise HerdrError("Job approval prompt returned a different runtime session")
                 return True
-            return send
+            return send, runtime
     return None
 
 

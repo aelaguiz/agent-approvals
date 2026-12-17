@@ -5,6 +5,7 @@ and confirm_typed delivered_at bookkeeping resilience).
 from __future__ import annotations
 
 from datetime import timedelta
+from hashlib import sha256
 from types import SimpleNamespace
 
 import pytest
@@ -196,17 +197,31 @@ def test_confirm_typed_keeps_awaiting_when_record_raises_on_502(monkeypatch):
     assert calls == [("AP-5677", "cdb3e9", "delivered"), ("AP-5677", "cdb3e9", "delivered")]
 
 
-@pytest.mark.parametrize("reviewed_version, catch_up", [(None, False), (1, True)])
+@pytest.mark.parametrize("reviewed_version, catch_up, route", [
+    (None, False, "independent"), (1, True, "independent"),
+    (2, False, "stored"), (2, False, "registered"),
+])
 def test_cmd_call_bounce_goes_through_take_answer_when_record_keeps_answers(
-    monkeypatch, capsys, reviewed_version, catch_up,
+    monkeypatch, capsys, reviewed_version, catch_up, route,
 ):
 
     given = []
     rec = _make_rec("AP-5823")
     rec["versions"].append(dict(rec["versions"][0], n=2))
-    monkeypatch.setattr(store, "deputy", lambda: {"live": True, "reach": {"agent": "executive-approver", "session_id": "sess-dep"}})
-    monkeypatch.setattr(reach, "capture", lambda: {"session_id": "sess-dep"})
-    monkeypatch.setattr(cli, "_holds", lambda d, me, fn: True)
+    me = {"session_id": "sess-dep", "machine": "test-host", "herdr_pane": "test-pane"}
+    deputy = {"live": True, "reach": {"agent": "executive-approver", "session_id": me["session_id"]}}
+    standing = route != "independent"
+    if standing:
+        deputy.update(member="M-3", actor="area-approver")
+        deputy["reach"].update(machine=me["machine"], herdr_pane=me["herdr_pane"])
+        if route == "registered":
+            deputy["reach"]["terminal_sha256"] = sha256(b"test-terminal").hexdigest()
+        monkeypatch.setattr(cli, "_approval_asker", lambda *, terminal: {
+            "proof": "signed-current-tab", "member": "M-3", "actor": "area-approver",
+            "terminal": "test-terminal", "session": me["session_id"]})
+    monkeypatch.setattr(store, "deputy", lambda: deputy)
+    monkeypatch.setattr(reach, "capture", lambda: me)
+    monkeypatch.setattr(store, "set_deputy", lambda role: pytest.fail("Calling rewrote the appointment"))
     monkeypatch.setattr(store, "keeps_answers", lambda: True)
     monkeypatch.setattr(store, "load", lambda rid: rec)
     monkeypatch.setattr(store, "give", lambda payload: given.append(payload) or {"answer": 42, "taken": True})
@@ -226,29 +241,43 @@ def test_cmd_call_bounce_goes_through_take_answer_when_record_keeps_answers(
     assert given[0]["detail"] == ({"catch_up": True} if catch_up else {})
     assert given[0]["what"] == "call:bounce"
     assert given[0]["via"] == "deputy"
+    assert given[0].get("proof") == ("signed-current-tab" if standing else None)
     assert given[0]["words"] == "Missing before/after mock and rollout checklist."
     assert "bounced back" in capsys.readouterr().out
 
 
-def test_managed_deputy_registers_the_current_provider_session_and_keeps_mode(monkeypatch):
+def test_standing_deputy_appointment_keeps_only_label_and_does_not_write_on_a_move(monkeypatch):
     saved = {"live": True, "live_since": "2026-01-01T00:00:00Z", "reach": {"session_id": "old"}}
+    writes = []
     monkeypatch.setattr(store, "deputy", lambda: saved)
-    monkeypatch.setattr(store, "set_deputy", saved.update)
+    monkeypatch.setattr(store, "set_deputy", writes.append)
     monkeypatch.setattr(pods, "here", lambda: None)
     monkeypatch.setattr(config, "settings", lambda: {"approver_name": "Founder", "team": []})
     monkeypatch.setattr(config, "is_test_run", lambda: False)
     monkeypatch.setenv("PD_OWNER_SEAT", "area-approver")
     monkeypatch.setenv("APPROVALS_FROM", "Standing Approver")
+    monkeypatch.setenv("HERDR_PANE_ID", "first-pane")
+    monkeypatch.setenv("CODEX_THREAD_ID", "first-provider-session")
+    monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
     args = SimpleNamespace(agent="Standing Approver", off=False, live=False, dry_run=False)
 
+    cli.cmd_deputy(args)
+    appointment, = writes
+    assert appointment["actor"] == "area-approver"
+    assert appointment["reach"] == {"agent": "Standing Approver"}
+    assert (appointment["live"], appointment["live_since"], appointment["test"]) == (True, "2026-01-01T00:00:00Z", False)
+
+    saved.update(appointment, member="M-3")
+    monkeypatch.setattr(cli, "_approval_asker", lambda *, terminal: {
+        "proof": "signed-current-tab", "member": "M-3", "actor": "area-approver",
+        "terminal": "test-terminal", "session": reach.capture()["session_id"]})
     for session_id in ("first-provider-session", "restarted-provider-session"):
-        monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", session_id)
+        monkeypatch.setenv("CODEX_THREAD_ID", session_id)
+        me = reach.capture()
+        saved["reach"] = dict(appointment["reach"], session_id=session_id, machine=me["machine"],
+                              herdr_pane=me["herdr_pane"], terminal_sha256=sha256(b"test-terminal").hexdigest())
         cli.cmd_deputy(args)
-        assert saved["actor"] == "area-approver"
-        assert saved["reach"]["session_id"] == session_id
-        assert saved["reach"]["runtime"] == "claude"
-        assert (saved["live"], saved["live_since"], saved["test"]) == (True, "2026-01-01T00:00:00Z", False)
-        monkeypatch.delenv("PD_OWNER_SEAT", raising=False)
+    assert writes == [appointment]
 
 
 def test_deputy_pending_lists_only_current_unreviewed_workspace_versions(monkeypatch, capsys):
@@ -275,35 +304,103 @@ def test_deputy_pending_lists_only_current_unreviewed_workspace_versions(monkeyp
     assert capsys.readouterr().out == "AP-9010 v2  Ship clean feature\n"
 
 
-@pytest.mark.parametrize("saved_session, saved_pane, member, terminal, moves", [
-    ("current-session", "current-pane", "M-3", "terminal", False),
-    ("previous-session", "current-pane", "M-3", "terminal", True),
-    ("current-session", "previous-pane", "M-3", "terminal", True),
-    ("previous-session", "current-pane", "M-4", "terminal", None),
-    ("current-session", "current-pane", "M-3", None, None),
+@pytest.mark.parametrize("address_change, proof_change, allowed", [
+    ({}, {}, True),
+    (None, {}, True),
+    (None, {"session": "previous-session"}, False),
+    ({"session_id": "previous-session"}, {}, False),
+    ({"herdr_pane": "previous-pane"}, {}, False),
+    ({"machine": "previous-machine"}, {}, False),
+    ({"terminal_sha256": None}, {}, False),
+    ({}, {"member": "M-4"}, False),
+    ({}, {"terminal": "other-terminal"}, False),
+    ({}, {"session": "previous-session"}, False),
+    ({}, {"proof": None}, False),
 ])
 def test_standing_deputy_checks_missed_reviews_from_the_registered_tab(
-        monkeypatch, capsys, saved_session, saved_pane, member, terminal, moves):
+        monkeypatch, capsys, address_change, proof_change, allowed):
+    me = {"agent": "Display name from shell", "session_id": "current-session", "herdr_pane": "current-pane",
+          "machine": "current-machine", "runtime": "codex"}
+    address = {"agent": "Deputy", "session_id": me["session_id"], "herdr_pane": me["herdr_pane"],
+               "machine": me["machine"]}
+    if address_change is not None:
+        address.update({"terminal_sha256": sha256(b"terminal").hexdigest(), **address_change})
     saved = {"actor": "area-approver", "member": "M-3", "live": True, "test": False,
-             "since": "2026-01-01T00:00:00Z",
-             "reach": {"agent": "Deputy", "session_id": saved_session, "herdr_pane": saved_pane}}
-    me = {"agent": "Display name from shell", "session_id": "current-session", "herdr_pane": "current-pane"}
-    proof = {"member": member, "actor": "area-approver", "terminal": terminal,
-             "session": me["session_id"], "proof": "signed-prototype"}
+             "since": "2026-01-01T00:00:00Z", "reach": address}
+    proof = {"member": "M-3", "actor": "area-approver", "terminal": "terminal",
+             "session": me["session_id"], "proof": "signed-prototype", **proof_change}
+    pending = dict(_make_rec(), deadline=(store.now() + timedelta(hours=1)).isoformat())
+    core.enqueue(pending, "deputy", "[Approvals] Review", to="deputy")
+    pending["outbox"][0].update(sent_at=store.iso(), return_receipt={
+        "machine": "previous-machine", "runtime": "codex", "session_id": "previous-session"})
     writes = []
     monkeypatch.setattr(store, "deputy", lambda: saved)
     monkeypatch.setattr(store, "set_deputy", writes.append)
-    monkeypatch.setattr(store, "all_records", lambda **kwargs: [])
+    monkeypatch.setattr(store, "all_records", lambda **kwargs: [pending])
     monkeypatch.setattr(reach, "capture", lambda: me)
     monkeypatch.setattr(cli, "_approval_asker", lambda *, terminal: proof)
 
-    if moves is None:
+    if allowed:
+        cli.cmd_deputy(SimpleNamespace(pending=True))
+        assert capsys.readouterr().out == f"{pending['id']} v1  {pending['title']}\n"
+    else:
         with pytest.raises(SystemExit):
             cli.cmd_deputy(SimpleNamespace(pending=True))
         assert "deputy's current session" in capsys.readouterr().err
+    assert writes == []
+
+
+@pytest.mark.parametrize("prompted", [False, True])
+def test_standing_deputy_notice_keeps_the_original_transcript_until_confirmed(monkeypatch, prompted):
+    rec = _make_rec()
+    ref = core.enqueue(rec, "deputy", "[Approvals] Review", to="deputy")
+    item = rec["outbox"][0]
+    deputy = {"member": "M-3", "actor": "area-approver",
+              "reach": {"agent": "Deputy", "machine": "old-host", "herdr_pane": "old-pane",
+                        "session_id": "old-session", "terminal_sha256": sha256(b"old-tab").hexdigest()}}
+    service = listener.Listener.__new__(listener.Listener)
+    service.me = "old-host"
+    service.awaiting = {}
+    prompts = []
+
+    def local_sender(target):
+        def send(text, authorized):
+            assert authorized()
+            assert item["return_receipt"]["session_id"] == target["provider_session"]
+            prompts.append(target["provider_session"])
+            return prompted
+        return send, "codex"
+
+    monkeypatch.setattr(store, "load", lambda rid: rec)
+    monkeypatch.setattr(store, "update", lambda rid, fn: fn(rec))
+    monkeypatch.setattr(store, "deputy", lambda: deputy)
+    monkeypatch.setattr(store, "set_deputy", lambda role: pytest.fail("Delivery rewrote the appointment"))
+    monkeypatch.setattr(router, "registered_tab_sender", local_sender)
+    old_shape = dict(deputy, reach={k: v for k, v in deputy["reach"].items() if k != "terminal_sha256"})
+    offline = dict(deputy, reach={"agent": "Deputy"})
+    assert core.to_deliver([rec], service.me, deputy=old_shape)[0] == []
+    assert core.to_deliver([rec], service.me, deputy=offline)[0] == []
+    assert core.to_deliver([rec], "new-host", deputy=deputy)[0] == []
+    assert core.to_deliver([rec], service.me, deputy=deputy)[0] == [[rec["id"], ref]]
+    service.deliver_one(rec["id"], ref)
+    assert prompts == ["old-session"]
+
+    deputy["reach"].update(machine="new-host", herdr_pane="new-pane", session_id="new-session",
+                           terminal_sha256=sha256(b"new-tab").hexdigest())
+    if prompted:
+        assert core.next_item(rec, "deputy") is None
+        assert core.to_deliver([rec], "new-host", deputy=deputy)[0] == []
+        assert item["return_receipt"] == {"machine": "old-host", "runtime": "codex", "session_id": "old-session"}
+        monkeypatch.setattr(listener.transcripts, "transcript", lambda runtime, session: (runtime, session))
+        monkeypatch.setattr(listener.transcripts, "typed", lambda path, marker: path == ("codex", "old-session"))
+        service.deliver_one(rec["id"], ref)
+        assert item["delivered_at"]
+        assert prompts == ["old-session"]
     else:
-        cli.cmd_deputy(SimpleNamespace(pending=True))
-    assert writes == ([dict(saved, reach=dict(me, agent="Deputy", seat=None), resume_proof=proof["proof"])] if moves else [])
+        assert "return_receipt" not in item
+        assert "sent_at" not in item
+        assert item["attempts"] == 1
+        assert core.next_item(rec, "deputy") is item
 
 
 def test_listener_carries_deputy_call_bounce_without_slack_refresh(monkeypatch):

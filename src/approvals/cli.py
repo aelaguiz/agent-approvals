@@ -2087,9 +2087,21 @@ def _mode(d):
     return "auto-approval is on" if d.get("live") else "it runs as a dry run"
 
 
+def _print_deputy(d):
+    if not d:
+        print("Nobody is the deputy.")
+        return
+    address = d["reach"]
+    if address.get("session_id") and address.get("machine"):
+        print(f"{address['agent']} is the deputy, from session {address['session_id']} on {address['machine']}, and {_mode(d)}.")
+    else:
+        print(f"{address['agent']} is the deputy and {_mode(d)}. The deputy has no active session.")
+
+
 def cmd_deputy(a):
-    """This session becomes the deputy, which hears every card and makes its own call on each; running it again from
-    another session moves the role there, keeping its mode. --live and --dry-run switch the mode, from any session,
+    """The deputy hears every card and makes its own call. An appointed deputy uses its registered tab.
+    For an independent deputy, running this again from another session moves the role there, keeping its mode.
+    --live and --dry-run switch the mode, from any session,
     where the hub keeps its own settings; where the record keeps them, only the approver switches it, with the button
     on the morning summary. --off: nobody is the deputy. None of these: say who is."""
     d = store.deputy()
@@ -2101,7 +2113,8 @@ def cmd_deputy(a):
             n = len(rec["versions"])
             if (not n or rec["status"] not in ("pending", "question") or not rec.get("thread_ts")
                     or rec.get("target") is not None or bool(rec.get("test")) != bool(d.get("test"))
-                    or (rec.get("reach") or {}).get("session_id") == me["session_id"]
+                    or (core.deputy_asked(d, rec) if core.appointed_deputy(d)
+                        else (rec.get("reach") or {}).get("session_id") == me["session_id"])
                     or not rec.get("deadline") or store.parse(rec["deadline"]) <= store.now()
                     or any(call["version"] == n for call in (rec.get("calls") or ()))
                     or core._not_callable(rec, n)):
@@ -2127,18 +2140,30 @@ def cmd_deputy(a):
               f"Auto-approval is paused: {d['reach']['agent']}'s calls are recorded and shown, and nothing is approved.")
         return
     if not a.agent:
-        print(f"{d['reach']['agent']} is the deputy, from session {d['reach']['session_id']} on {d['reach']['machine']}, "
-              f"and {_mode(d)}." if d else "Nobody is the deputy.")
+        _print_deputy(d)
         return
     who = reach.capture(a.agent)
+    test = config.is_test_run()
+    actor = os.environ.get("PD_OWNER_SEAT")
+    standing = actor == "area-approver"
+    if core.appointed_deputy(d):
+        asker = _approval_asker(terminal=True)
+        if asker.get("member") == d["member"] or who["agent"] == d["reach"]["agent"]:
+            if not _appointed_deputy_proof(d, who, asker):
+                _die("The appointed deputy uses its active registered tab.")
+            if who["agent"] == d["reach"]["agent"] and test == bool(d.get("test")):
+                _print_deputy(d)
+                return
+            actor = d["actor"]
+            standing = True
     if not who["session_id"]:
         _die("This shell isn't a Claude, Codex or Antigravity session, so nothing could reach you. Run `approvals deputy` in your own session.")
     live = bool(d and d.get("live"))   # a restored session picks up where the old one stood
-    deputy = {"reach": who, "live": live, "test": config.is_test_run(), "since": store.iso(),
-              "live_since": d.get("live_since") if live else None}
-    actor = os.environ.get("PD_OWNER_SEAT")
     if not actor and d and d["reach"]["agent"] == who["agent"]:
         actor = d.get("actor")
+    address = {"agent": who["agent"]} if standing else who
+    deputy = {"reach": address, "live": live, "test": test, "since": store.iso(),
+              "live_since": d.get("live_since") if live else None}
     if actor:
         deputy["actor"] = actor
     store.set_deputy(deputy)
@@ -2168,12 +2193,16 @@ def cmd_call(a):
         _die("Use --repair-review only with --approve and --why.")
     d = store.deputy()
     me = reach.capture()
-    if not d or not me["session_id"] or not _holds(d, me, store.set_deputy, deputy=True):
-        if d and d.get("actor") == "area-approver":
-            _die("Make this call from the workspace deputy's active Pod Base tab.")
+    if core.appointed_deputy(d):
+        proof = _appointed_deputy_proof(d, me)
+        if not proof:
+            _die("Make this call from the appointed deputy's active registered tab.")
+    elif not d or not me["session_id"] or not _holds(d, me, store.set_deputy, deputy=True):
         _die("Only the deputy's own session can make a call" + (f", and that is {d['reach']['agent']}'s session. If this "
              f"session has taken over its work, run `approvals deputy --agent \"{d['reach']['agent']}\"` here first." if d else
              "; nobody is the deputy now."))
+    else:
+        proof = None
     managed = d.get("actor") == "area-approver"
     if managed and repair is None and reviewed_version is None:
         _die("Give the version you reviewed with --version <n>. Use approvals show to read the current version.")
@@ -2215,7 +2244,7 @@ def cmd_call(a):
         try:
             store.give({"card": a.id, "version": reviewed_version or len(rec["versions"]), "what": f"call:{what}",
                         "via": "deputy", "key": idem_key or f"call:{a.id}:{secrets.token_hex(8)}", "words": why,
-                        "session": me["session_id"], "detail": detail})
+                        "session": me["session_id"], "detail": detail, **({"proof": proof} if proof else {})})
         except store.Refused as refused:
             _die(f"Not recorded: {refused}.")
     else:
@@ -2466,8 +2495,10 @@ def cmd_inbox(a):
     identity = (asker.get("member"), asker.get("actor"), asker.get("terminal"),
                 me.get("machine"), me.get("herdr_pane"), me.get("session_id"))
     shown = 0
+    deputy = store.deputy()
+    appointed = core.appointed_deputy(deputy)
     roles = {to: bool(role and me.get("session_id")) and _holds(role, me, put, deputy=to == "deputy", asker=asker)
-             for to, role, put in (("reviewer", store.reviewer(), store.set_reviewer), ("deputy", store.deputy(), store.set_deputy))}
+             for to, role, put in (("reviewer", store.reviewer(), store.set_reviewer), ("deputy", deputy, store.set_deputy))}
 
     def registered_here(rec, item, route):
         target = core.registered_asker_destination(rec, item, route)
@@ -2501,7 +2532,7 @@ def cmd_inbox(a):
                 and not item.get("delivered_at") and not item.get("seen_by_agent")
                 and (theirs or core.registered_asker_unread(rec, item))}
 
-    def take(rec, own, theirs, ordinary_decisions, routes):
+    def take(rec, own, theirs, ordinary_decisions, routes, *, deputy_here):
         """The answers taken; printed once the record is saved, since a change can be made more than once. The
         reviewer's messages go only to the reviewer, the deputy's only to the deputy, and an asker's only to its
         asker's side (theirs)."""
@@ -2518,7 +2549,9 @@ def cmd_inbox(a):
                     or item.get("job_decision_obsolete_at") or core.replies_in_record(rec, item)
                     or core.suppressed(rec, item)):
                 continue
-            if "return_owner_revision" in item:
+            if item.get("return_receipt") or "return_owner_revision" in item:
+                continue
+            if appointed and item.get("to") == "deputy" and core.sent(item):
                 continue
             route = routes.get(f"{rec['id']}:{item['ref']}")
             if (route or {}).get("registered_asker"):
@@ -2531,7 +2564,7 @@ def cmd_inbox(a):
                 if item.get("job_decision_target") or (
                         core.needs_job_route(rec, item) and item["ref"] not in ordinary_decisions):
                     continue
-                if item.get("to") and not roles[item["to"]]:
+                if item.get("to") and not (deputy_here if item["to"] == "deputy" else roles[item["to"]]):
                     continue
                 if not item.get("to") and (not theirs or not own and not (item.get("inbox_only") or item.get("noted_failure"))):
                     continue
@@ -2590,7 +2623,13 @@ def cmd_inbox(a):
                 card_routes = store.decision_routes([{"card": rid, "ref": ref} for ref in card_refs])
             first = False
             ordinary = {ref for ref in card_refs if f"{rid}:{ref}" not in card_routes}
-            return take(doc, own, theirs, ordinary, card_routes)
+            deputy_here = roles["deputy"]
+            if deputy_here and appointed and any(
+                    i.get("to") == "deputy" and not core.sent(i) and not i.get("acked_at")
+                    and not core.suppressed(doc, i)
+                    for i in doc.get("outbox", [])):
+                deputy_here = bool(_appointed_deputy_proof(store.deputy(), me, asker))
+            return take(doc, own, theirs, ordinary, card_routes, deputy_here=deputy_here)
 
         return store.update(rid, apply)
 
@@ -2752,21 +2791,29 @@ POSTS = {"submit", "ask", "revise", "answer", "ack", "done", "withdraw", "transf
          "deputy", "call", "pictures"}
 
 
+def _appointed_deputy_proof(role, me, asker=None):
+    if not core.appointed_deputy(role):
+        return None
+    address = role["reach"]
+    local = (me.get("machine"), me.get("herdr_pane"), me.get("session_id"))
+    if not all(local) or local != (address.get("machine"), address.get("herdr_pane"), address.get("session_id")):
+        return None
+    asker = _approval_asker(terminal=True) if asker is None else asker
+    terminal = asker.get("terminal")
+    if not terminal or (asker.get("member"), asker.get("actor"), asker.get("session")) != (
+            role["member"], role["actor"], me["session_id"]):
+        return None
+    # Before the record upgrade the current match still requires the local signed tab.
+    if "terminal_sha256" in address and hashlib.sha256(terminal.encode()).hexdigest() != address["terminal_sha256"]:
+        return None
+    return asker.get("proof")
+
+
 def _holds(role, me, put, *, deputy=False, asker=None):
-    """True when session `me` holds the reviewer's or deputy's role: it is the role's session, or the pod member the
-    role was taken by, running in its tab now, which then takes the role over."""
+    """Check a role's current session, refreshing delivery only for independent roles."""
+    if deputy and core.appointed_deputy(role):
+        return bool(_appointed_deputy_proof(role, me, asker))
     managed = deputy and role.get("actor") == "area-approver"
-    if managed and role.get("member"):
-        asker = _approval_asker(terminal=True) if asker is None else asker
-        if (asker.get("member") != role["member"] or asker.get("actor") != role["actor"]
-                or not asker.get("terminal") or not asker.get("proof") or asker.get("session") != me["session_id"]):
-            return False
-        address = ("session_id", "runtime", "machine", "herdr_pane")
-        if any(me.get(field) != role["reach"].get(field) for field in address):
-            current = dict(me, agent=role["reach"]["agent"], seat=None)
-            put(dict(role, reach=current, resume_proof=asker["proof"]))
-            role["reach"] = current
-        return True
     if me["session_id"] == role["reach"].get("session_id"):
         return True
     if managed or not reach.is_agent(role["reach"], me):

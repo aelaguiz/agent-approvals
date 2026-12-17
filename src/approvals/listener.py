@@ -1187,7 +1187,7 @@ class Listener:
             if item.get("acked_at") or item.get("seen_by_agent") or transcripts.typed(
                     transcripts.transcript(session["runtime"], session["session_id"]), ref):
                 self.record(rid, ref, router.Result("delivered", "confirmed by the original session"),
-                            item["return_owner_revision"])
+                            item.get("return_owner_revision"))
             return
         if core.needs_job_route(rec, item) and not item.get("delivered_at"):
             if (route or {}).get("registered_asker") and not item.get("job_decision_target"):
@@ -1218,6 +1218,9 @@ class Listener:
         to = item.get("to")
         owner = None if to else rec.get("owner_revision", 0)
         role = {"reviewer": store.reviewer, "deputy": store.deputy}[to]() if to else None
+        if to == "deputy" and core.appointed_deputy(role):
+            self.deliver_deputy_notice(rec, item, role)
+            return
         reach = ((role or {}).get("reach") if to else rec.get("reach")) or {}
         if owner and (not reach.get("session_id") or core.machine_of(rec) != self.me and config.settings().get("hub")):
             return
@@ -1259,6 +1262,45 @@ class Listener:
             nxt = core.next_item(store.load(rid), to)
             if nxt and core.due(nxt):
                 self.queue([[rid, nxt["ref"]]])
+
+    def deliver_deputy_notice(self, rec, item, role):
+        target = core.deputy_destination(role)
+        if rec.get("target") is not None or not target or target["machine"] != self.me:
+            return
+        rid, ref = rec["id"], item["ref"]
+        sid = target["provider_session"]
+        if core.sent(item):
+            # An older listener may have attempted this notice before it pinned the receipt.
+            if router.job_decision_seen(target, ref):
+                self.record(rid, ref, router.Result("delivered", "seen in the transcript"))
+            return
+        endpoint = router.registered_tab_sender(target)
+        if not endpoint:
+            return
+        sender, runtime = endpoint
+        receipt = core.return_receipt({"machine": self.me, "runtime": runtime, "session_id": sid})
+        attempt = store.update(rid, lambda r: self._sending(r, ref, None, receipt=receipt))
+        if not attempt:
+            return
+
+        def authorized():
+            return core.deputy_destination(store.deputy()) == target
+
+        try:
+            sent = sender(item["text"], authorized)
+        except store.StoreError:
+            self.record(rid, ref, router.Result("retry", "could not verify the registered deputy tab", before_typing=True),
+                        attempt=attempt)
+            raise
+        if not sent:
+            self.record(rid, ref, router.Result("retry", "the registered deputy tab could not receive the notice",
+                                                before_typing=True), attempt=attempt)
+            return
+        self.record(rid, ref, router.Result("sent", "waiting for the registered deputy's transcript"), attempt=attempt)
+        self.awaiting[(rid, ref)] = (runtime, sid, time.monotonic(), None)
+        nxt = core.next_item(store.load(rid), "deputy")
+        if nxt and core.due(nxt):
+            self.queue([[rid, nxt["ref"]]])
 
     @staticmethod
     def job_decision_route(rid, ref):
@@ -1446,16 +1488,20 @@ class Listener:
                 log.warning("failure note failed: %s", e)
 
     @staticmethod
-    def _sending(r, ref, owner):
+    def _sending(r, ref, owner, *, receipt=None):
         if owner is not None and r.get("owner_revision", 0) != owner:
             return False
         item = next(i for i in r["outbox"] if i["ref"] == ref)
-        if ("return_owner_revision" in item or item.get("job_decision_obsolete_at")
+        if (item.get("return_receipt") or "return_owner_revision" in item or item.get("job_decision_obsolete_at")
                 or item.get("delivered_at") or item.get("seen_by_agent") or item.get("acked_at")):
             return False
         first_send = not (item.get("sent_at") or item.get("typed_at"))
+        if receipt and (not first_send or r.get("target") is not None or core.next_item(r, "deputy") is not item):
+            return False
         item["sent_at"] = store.iso()
-        if owner is not None and r.get("transferred_from"):
+        if receipt:
+            item["return_receipt"] = receipt
+        elif owner is not None and r.get("transferred_from"):
             item["return_owner_revision"] = owner
             item["return_receipt"] = core.return_receipt(r.get("reach") or {})
         return item["sent_at"], first_send
@@ -1489,6 +1535,11 @@ class Listener:
                 item.pop("sent_at", None)
             else:
                 # A transcript check that timed out cannot prove the prompt was never typed.
+                return False, None
+        elif item.get("to") == "deputy" and item.get("return_receipt"):
+            if res.status == "delivered" or untouched:
+                item.pop("return_receipt")
+            elif res.status != "sent":
                 return False, None
         elif owner is not None and r.get("owner_revision", 0) != owner:
             return False, None
