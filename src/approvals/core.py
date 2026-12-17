@@ -2099,6 +2099,17 @@ def inbox_choice_ack(rec, item, session):
             return at, ack.get("text", "")
 
 
+def awaiting_reply(rec, item):
+    """A comment whose notice was received and whose answer the record has not reported yet. The reply is kept in
+    the record, minutes or days after the notice, so the route is asked about until it says answered. On AP-2814
+    (Dec 16, 2026) two replies were on the card page within two minutes while both routes read received for good,
+    and the asker answered a third time. A comment nobody answers in STRAY_DAYS stops being asked about."""
+    route = item.get("process_route") or {}
+    return bool(process_route_state(route) == "received" and not route.get("answered_at")
+                and process_comment_event(rec, item)
+                and datetime.fromisoformat(item["created"]) >= store.now() - timedelta(days=STRAY_DAYS))
+
+
 def decision_candidates(records):
     """Look up each original notice, including ones left waiting in the old asker's inbox."""
     candidates = []
@@ -2110,7 +2121,7 @@ def decision_candidates(records):
                 item.get("process_notice_pending") or job.get("process_notice") or job and process_origin(rec)
             )
             reply_timestamp = item["kind"] in REPLIES and item.get("react_ts")
-            if needs_job_route(rec, item) and (process_pending or (
+            if needs_job_route(rec, item) and (process_pending or awaiting_reply(rec, item) or (
                 not item.get("delivered_at") and not item.get("job_decision_obsolete_at")
                 and (registered_asker_notice(rec, item)
                      or item.get("decision_event") is not None or reply_timestamp or process_origin(rec)

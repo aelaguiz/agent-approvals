@@ -239,7 +239,8 @@ def test_job_and_process_receive_the_same_original_reply_independently(monkeypat
     hub.deliver_due()
     worker.deliver_one(card, ref)
     assert len(job_copies) == 1 and "The original words" in job_copies[0]
-    assert process_copies == [candidate] and not core.decision_candidates([rec])
+    # The process has the comment and has not answered it, so the hub keeps asking the record without sending again.
+    assert process_copies == [candidate] and core.decision_candidates([rec]) == [candidate]
 
 
 def routed_comment(rec, receipt, via):
@@ -410,6 +411,34 @@ def test_older_slack_post_receipt_is_reconciled_without_a_repost(monkeypatch, ea
     assert rec["events"][-1]["text"] == text
     assert rec["events"][-1]["ts"] == ("2.1" if earlier == "confirmed" else None)
     assert store.comment_post(key) == (None if earlier == "confirmed" else "2.1")
+
+
+def test_a_received_comment_is_looked_up_until_the_record_says_it_was_answered(monkeypatch):
+    rec = make_rec(dict(SAMPLES["reply"], about="ST-8"), thread_ts="1.1")
+    monkeypatch.setattr(store, "update", lambda _, fn: fn(rec))
+    item = routed_comment(rec, 41, "dashboard")
+    candidate = {"card": rec["id"], "ref": item["ref"]}
+    key = f"{rec['id']}:{item['ref']}"
+    assert item["job_decision_obsolete_at"] and core.decision_candidates([rec]) == [candidate]
+    waiting = {key: 41}
+    # Until the record reports the answer, asking again writes nothing to the card.
+    monkeypatch.setattr(store, "update", lambda *_: pytest.fail("Wrote a card that had not changed"))
+    listener.Listener.keep_process_receipts([candidate], {key: dict(item["process_route"])}, waiting)
+    other = {**item["process_route"], "state": "handled", "receipt": 42, "answered_at": store.iso()}
+    listener.Listener.keep_process_receipts([candidate], {key: other}, waiting)
+    monkeypatch.setattr(store, "update", lambda _, fn: fn(rec))
+    route = {**item["process_route"], "state": "handled", "answered_at": store.iso()}
+    listener.Listener.keep_process_receipts([candidate], {key: route}, waiting)
+    assert item["process_route"] == route and not core.decision_candidates([rec])
+    assert core.to_deliver([rec], "hub", decision_routes={key: route}) == ([], [])
+
+
+def test_a_comment_nobody_answered_in_two_weeks_stops_being_looked_up(monkeypatch):
+    rec = make_rec(dict(SAMPLES["reply"], about="ST-8"), thread_ts="1.1")
+    monkeypatch.setattr(store, "update", lambda _, fn: fn(rec))
+    item = routed_comment(rec, 41, "dashboard")
+    item["created"] = store.iso(store.now() - timedelta(days=core.STRAY_DAYS, minutes=1))
+    assert not core.decision_candidates([rec])
 
 
 def test_native_answer_marks_the_routed_comment_and_retires_its_hub_warning(monkeypatch):

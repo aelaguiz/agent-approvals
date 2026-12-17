@@ -1895,6 +1895,9 @@ def _answer_process_comment(a, rec):
     hub = store.hub_client()
     if not (hub.call("GET", "/health")[1].get("record") if hub else store.record()):
         raise store.Refused(f"Receipt {a.receipt} needs the shared approval card record.")
+    if not any((item.get("process_route") or {}).get("receipt") == a.receipt for item in rec["outbox"]):
+        raise store.Refused(f"{a.id} has no comment received on line {a.receipt}. --receipt takes the Pod Base line "
+                            "the comment arrived on (the --to line of its pd say reply), not the press number.")
     asker = _approval_asker(terminal=True, reply=(a.id, a.receipt))
     target = asker.get("reply") or {}
     member = asker.get("member")
@@ -2808,7 +2811,7 @@ def main(argv=None):
     s.add_argument("id")
     s.add_argument("text")
     s.add_argument("--agent")
-    s.add_argument("--receipt", type=int, help="reply to this exact Pod Base comment receipt")
+    s.add_argument("--receipt", type=int, help="reply to the comment that arrived on this Pod Base line (the receipt line, not the press number)")
     s.set_defaults(fn=cmd_answer)
 
     s = sub.add_parser("ack", help="one line, only when your reply will take a while: what is coming and when")

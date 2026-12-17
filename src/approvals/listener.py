@@ -1018,7 +1018,9 @@ class Listener:
         for key, receipt in store.submit_process_notices(process_items).items():
             route = routes.get(key) or {}
             routes[key] = {**route, "process_notice": receipt} if "process_notice" in route else receipt
-        self.keep_process_receipts(candidates, routes)
+        waiting = {f"{rec['id']}:{item['ref']}": item["process_route"].get("receipt")
+                   for rec in records for item in rec.get("outbox", []) if core.awaiting_reply(rec, item)}
+        self.keep_process_receipts(candidates, routes, waiting)
         # A dashboard answer is deliverable even when its card has no Slack post.
         # to_deliver itself skips unposted cards without an outbox.
         due, strays = core.to_deliver(records, self.me, store.reviewer(), store.deputy(), routes)
@@ -1027,12 +1029,18 @@ class Listener:
         self.clear_waiting([r for r in records if r.get("waiting_shown")])
 
     @staticmethod
-    def keep_process_receipts(candidates, routes):
+    def keep_process_receipts(candidates, routes, waiting=None):
         by_card = {}
         for item in candidates:
             card, ref = item["card"], item["ref"]
             route = routes.get(f"{card}:{ref}")
-            if core.process_route_state(process_notice(route)) in ("received", "handled", "resolved"):
+            notice = process_notice(route) or {}
+            # A comment still waiting for its reply is asked about every pass. Its card is written only
+            # when the record reports the answer to that same receipt.
+            if f"{card}:{ref}" in (waiting or {}) and not (
+                    notice.get("answered_at") and notice.get("receipt") == waiting[f"{card}:{ref}"]):
+                continue
+            if core.process_route_state(notice) in ("received", "handled", "resolved"):
                 by_card.setdefault(card, {})[ref] = route
 
         def keep(rec):
