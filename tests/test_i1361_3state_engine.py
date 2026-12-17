@@ -275,6 +275,37 @@ def test_deputy_pending_lists_only_current_unreviewed_workspace_versions(monkeyp
     assert capsys.readouterr().out == "AP-9010 v2  Ship clean feature\n"
 
 
+@pytest.mark.parametrize("saved_session, saved_pane, member, terminal, moves", [
+    ("current-session", "current-pane", "M-3", "terminal", False),
+    ("previous-session", "current-pane", "M-3", "terminal", True),
+    ("current-session", "previous-pane", "M-3", "terminal", True),
+    ("previous-session", "current-pane", "M-4", "terminal", None),
+    ("current-session", "current-pane", "M-3", None, None),
+])
+def test_standing_deputy_checks_missed_reviews_from_the_registered_tab(
+        monkeypatch, capsys, saved_session, saved_pane, member, terminal, moves):
+    saved = {"actor": "area-approver", "member": "M-3", "live": True, "test": False,
+             "since": "2026-01-01T00:00:00Z",
+             "reach": {"agent": "Deputy", "session_id": saved_session, "herdr_pane": saved_pane}}
+    me = {"agent": "Display name from shell", "session_id": "current-session", "herdr_pane": "current-pane"}
+    proof = {"member": member, "actor": "area-approver", "terminal": terminal,
+             "session": me["session_id"], "proof": "signed-prototype"}
+    writes = []
+    monkeypatch.setattr(store, "deputy", lambda: saved)
+    monkeypatch.setattr(store, "set_deputy", writes.append)
+    monkeypatch.setattr(store, "all_records", lambda **kwargs: [])
+    monkeypatch.setattr(reach, "capture", lambda: me)
+    monkeypatch.setattr(cli, "_approval_asker", lambda *, terminal: proof)
+
+    if moves is None:
+        with pytest.raises(SystemExit):
+            cli.cmd_deputy(SimpleNamespace(pending=True))
+        assert "deputy's current session" in capsys.readouterr().err
+    else:
+        cli.cmd_deputy(SimpleNamespace(pending=True))
+    assert writes == ([dict(saved, reach=dict(me, agent="Deputy", seat=None), resume_proof=proof["proof"])] if moves else [])
+
+
 def test_listener_carries_deputy_call_bounce_without_slack_refresh(monkeypatch):
     rec = _make_rec("AP-5823")
     later_calls = []

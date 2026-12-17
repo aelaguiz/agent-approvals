@@ -181,7 +181,8 @@ approvals list --open
 approvals doctor
 approvals review --types budget,purchase,money --agent "CFO"   # this session reviews those cards; again from a new session moves it there; --off ends it
 approvals note AP-0001 --file read.md          # the reviewer's read, in the card's thread
-approvals deputy --agent "Approver"            # this session hears every card and makes its own call on each; again from a new session moves it there
+approvals deputy --agent "Approver"            # take the appointment from this session
+approvals deputy --pending                     # read missed reviews from the standing deputy's registered tab
 approvals deputy --live                        # auto-approval on: the deputy's approve is the approver's yes (--dry-run pauses it; --off ends the role; alone, says who holds it). With the record keeping the cards, only the approver switches it, from the morning summary
 approvals call AP-0001 --approve --why "Inside the test's cap, like every top-up he has approved"   # the deputy's call (or --his, to leave it for him)
 approvals history --agent "Pricing" --type price --days 30   # cards newest first, each with what happened on it in order; --calls: only cards the deputy called

@@ -2095,8 +2095,8 @@ def cmd_deputy(a):
     d = store.deputy()
     if getattr(a, "pending", False):
         me = reach.capture()
-        if not d or not me["session_id"] or d["reach"]["session_id"] != me["session_id"]:
-            _die("Register this session as the deputy before reading missed reviews.")
+        if not d or not me["session_id"] or not _holds(d, me, store.set_deputy, deputy=True):
+            _die("Read missed reviews from the deputy's current session.")
         for rec in store.all_records(shared=True, open_only=True):
             n = len(rec["versions"])
             if (not n or rec["status"] not in ("pending", "question") or not rec.get("thread_ts")
@@ -2168,7 +2168,9 @@ def cmd_call(a):
         _die("Use --repair-review only with --approve and --why.")
     d = store.deputy()
     me = reach.capture()
-    if not d or not me["session_id"] or not _holds(d, me, store.set_deputy):
+    if not d or not me["session_id"] or not _holds(d, me, store.set_deputy, deputy=True):
+        if d and d.get("actor") == "area-approver":
+            _die("Make this call from the workspace deputy's active Pod Base tab.")
         _die("Only the deputy's own session can make a call" + (f", and that is {d['reach']['agent']}'s session. If this "
              f"session has taken over its work, run `approvals deputy --agent \"{d['reach']['agent']}\"` here first." if d else
              "; nobody is the deputy now."))
@@ -2464,7 +2466,7 @@ def cmd_inbox(a):
     identity = (asker.get("member"), asker.get("actor"), asker.get("terminal"),
                 me.get("machine"), me.get("herdr_pane"), me.get("session_id"))
     shown = 0
-    roles = {to: bool(role and me.get("session_id")) and _holds(role, me, put)
+    roles = {to: bool(role and me.get("session_id")) and _holds(role, me, put, deputy=to == "deputy", asker=asker)
              for to, role, put in (("reviewer", store.reviewer(), store.set_reviewer), ("deputy", store.deputy(), store.set_deputy))}
 
     def registered_here(rec, item, route):
@@ -2750,12 +2752,24 @@ POSTS = {"submit", "ask", "revise", "answer", "ack", "done", "withdraw", "transf
          "deputy", "call", "pictures"}
 
 
-def _holds(role, me, put):
+def _holds(role, me, put, *, deputy=False, asker=None):
     """True when session `me` holds the reviewer's or deputy's role: it is the role's session, or the pod member the
     role was taken by, running in its tab now, which then takes the role over."""
+    managed = deputy and role.get("actor") == "area-approver"
+    if managed and role.get("member"):
+        asker = _approval_asker(terminal=True) if asker is None else asker
+        if (asker.get("member") != role["member"] or asker.get("actor") != role["actor"]
+                or not asker.get("terminal") or not asker.get("proof") or asker.get("session") != me["session_id"]):
+            return False
+        address = ("session_id", "runtime", "machine", "herdr_pane")
+        if any(me.get(field) != role["reach"].get(field) for field in address):
+            current = dict(me, agent=role["reach"]["agent"], seat=None)
+            put(dict(role, reach=current, resume_proof=asker["proof"]))
+            role["reach"] = current
+        return True
     if me["session_id"] == role["reach"].get("session_id"):
         return True
-    if not reach.is_agent(role["reach"], me):
+    if managed or not reach.is_agent(role["reach"], me):
         return False
     put(dict(role, reach=dict(me, agent=role["reach"].get("agent"))))
     return True
