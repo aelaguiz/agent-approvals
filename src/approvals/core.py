@@ -1819,6 +1819,13 @@ def return_receipt(reach):
 
 def suppressed(rec, item):
     to = item.get("to")
+    if to == "deputy" and item["kind"] == "posted":
+        # A card posted for a call that no longer waits on one: settled, bounced back to its maker, or its newest
+        # version already called. CJ-2446 v1 (Dec 16, 2026) was bounced by the deputy at 6:58 pm and its posting
+        # was still being retried into the deputy's session an hour later.
+        n = len(rec.get("versions") or ())
+        return (rec.get("status") in FINAL or rec.get("status") == "bounced"
+                or any(call.get("version") == n for call in rec.get("calls") or ()))
     if to in ("deputy", "reviewer"):
         return item["kind"] == "posted" and rec.get("status") in FINAL
     return not to and item["kind"] in SKIP_ON_DONE and rec.get("status") in ("done", "withdrawn")
