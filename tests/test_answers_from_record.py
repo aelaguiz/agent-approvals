@@ -90,8 +90,15 @@ class FakeRecord:
 
     def refuse(self, answer_id, words):
         row = next(a for a in self.rows if a["id"] == answer_id)
-        assert not row.get("carried") and not row.get("refused")
+        if row.get("carried") or row.get("refused"):
+            raise store.Refused(f"refuse_taken_answer: answer {answer_id} is not one the record took and is waiting.")
         row["refused"] = words
+
+    def answer_status(self, answer_id):
+        row = next((a for a in self.rows if a["id"] == answer_id), None)
+        if row is None:
+            return 404, {"error": "no such answer"}
+        return 200, {"carried_at": row.get("carried") and "now", "refused": row.get("refused")}
 
     def who(self):
         s = config.file_settings()
@@ -836,6 +843,92 @@ def test_a_comment_on_a_decided_card_changes_nothing_about_it(hub, record, slack
     assert carried(hub, record, "comment", words="wait, I take that back") is None
     rec = store.load(RID)
     assert rec["status"] == "approved" and rec["events"][-1]["kind"] == "comment"
+
+
+# ---------- passes at once: each answer carried out once, with no order across them ----------
+
+def test_a_comment_two_passes_carry_at_once_is_posted_once(hub, record, slack, monkeypatch):
+    card()
+    aid = taken(record, "comment", words="why does this need a backend change?")
+    second = []
+
+    def note(ts, text, **kw):   # the carrier's pass starts while this one is posting
+        second.append(hub.carry_waiting())
+        slack.notes.append((ts, text))
+        return f"9.{len(slack.notes)}"
+    monkeypatch.setattr(slackapi, "note", note)
+    hub.carry_waiting()
+    assert len(slack.notes) == 1 and second == [None] and hub.outcomes[aid] is None and record.rows[0]["carried"]
+    assert store.load(RID)["events"][-1]["ts"] == "9.1" and store.comment_post(aid) is None
+
+
+def test_a_pass_that_read_an_answer_before_another_carried_it_posts_nothing(hub, record, slack, monkeypatch):
+    card()
+    posting(slack, monkeypatch)
+    aid = taken(record, "comment", words="hello")
+    read_before = record.answers()
+    hub.carry_waiting()
+    monkeypatch.setattr(record, "answers", lambda: read_before)
+    late = listener.Listener()
+    late.carry_waiting()
+    assert len(slack.notes) == 1 and aid not in late.outcomes and store.comment_post(aid) is None
+
+
+def test_a_press_two_passes_carry_tells_the_presser_nothing_from_the_one_that_lost(hub, record, slack, monkeypatch):
+    card()
+    aid = taken(record, "approve", via="slack")
+    read_before = record.answers()
+    hub.carry_waiting()
+    told = []
+    monkeypatch.setattr(slackapi, "ephemeral", lambda *args, **kw: told.append(args))
+    monkeypatch.setattr(record, "answers", lambda: read_before)
+    late = listener.Listener()
+    late.carry_waiting()
+    assert told == [] and aid not in late.outcomes and hub.outcomes[aid] is None
+    assert record.rows[0]["carried"] and not record.rows[0].get("refused")
+
+
+@pytest.mark.parametrize("posted", [True, False])
+def test_a_comment_whose_hub_stopped_before_keeping_its_post_is_settled_from_the_thread(record, slack, monkeypatch,
+                                                                                        posted):
+    card()
+    monkeypatch.setattr(slackapi, "bot_id", lambda: "BHUB")
+    text = "💬 Sam replied on the card:\n> this screen"
+
+    def stops(ts, txt, **kw):   # Slack posts it (or not) and the hub stops before keeping its id
+        if posted:
+            slack.threads["1.1"] = [{"ts": "1.1"}, {"ts": "9.7", "bot_id": "BHUB", "text": txt}]
+        raise HubKilled()
+    monkeypatch.setattr(slackapi, "note", stops)
+    aid = taken(record, "comment", words="this screen")
+    with pytest.raises(HubKilled):
+        listener.Listener().carry_waiting()
+    assert store.comment_post(aid).startswith("posting:")
+    posting(slack, monkeypatch)
+    monkeypatch.setattr(listener, "PROCESS", "a-new-run")   # a new process: nothing of the first one's memory
+    restarted = listener.Listener()
+    restarted.later = lambda follow_up: follow_up()
+    restarted.carry_waiting()
+    assert slack.notes == ([] if posted else [("1.1", text)]) and restarted.outcomes[aid] is None
+    assert store.load(RID)["events"][-1]["ts"] == ("9.7" if posted else "9.1") and store.comment_post(aid) is None
+    assert slack.reads[-1][1]["oldest"] and record.rows[0]["carried"]
+
+
+def test_a_comment_whose_post_slack_gave_no_answer_to_is_left_waiting_then_found_in_the_thread(hub, record, slack,
+                                                                                               monkeypatch):
+    card()
+    monkeypatch.setattr(slackapi, "bot_id", lambda: "BHUB")
+
+    def times_out(ts, text, **kw):   # the post went, and its answer never came back
+        slack.threads["1.1"] = [{"ts": "1.1"}, {"ts": "9.4", "bot_id": "BHUB", "text": text}]
+        raise TimeoutError("The read operation timed out")
+    monkeypatch.setattr(slackapi, "note", times_out)
+    aid = taken(record, "comment", words="ship it after lunch")
+    hub.carry_waiting()
+    assert aid not in hub.outcomes and not record.rows[0].get("refused") and not record.rows[0].get("carried")
+    posting(slack, monkeypatch)
+    hub.carry_waiting()
+    assert slack.notes == [] and hub.outcomes[aid] is None and store.load(RID)["events"][-1]["ts"] == "9.4"
 
 
 def test_slack_refusing_the_post_refuses_the_comment_in_slacks_words(hub, record, slack, monkeypatch):

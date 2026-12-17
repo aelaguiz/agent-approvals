@@ -855,7 +855,8 @@ def local_add_fork(fork, same_as=None):
 # A comment typed on the pod dashboard is posted in the card's Slack thread, then written to the record with that post's
 # id. The id is kept here, in the hub's own folder, from the post until the write lands, so a pass that can't make the
 # write (the record down, the hub restarted between the two) makes it on a later pass with the same post, and posts
-# nothing again. Answer id -> the post's Slack id.
+# nothing again. The hub takes the answer's entry before it posts (claim_comment_post), so passes carrying the same
+# answer at once post it once. Answer id -> the post's Slack id, or the mark of the pass posting it.
 def comment_post(answer_id):
     return (_read_role(config.COMMENT_POSTS) or {}).get(str(answer_id))
 
@@ -865,10 +866,22 @@ def keep_comment_post(answer_id, ts):
         _write_role(config.COMMENT_POSTS, {**(_read_role(config.COMMENT_POSTS) or {}), str(answer_id): ts})
 
 
-def forget_comment_post(answer_id):
+def claim_comment_post(answer_id, value, replacing=None):
+    """Keep value for the answer if it has nothing kept, or still has `replacing`, and return None; else what it has."""
     with locked():
         posts = _read_role(config.COMMENT_POSTS) or {}
-        if posts.pop(str(answer_id), None) is not None:
+        kept = posts.get(str(answer_id))
+        if kept != replacing:
+            return kept
+        _write_role(config.COMMENT_POSTS, {**posts, str(answer_id): value})
+
+
+def forget_comment_post(answer_id, only=None):
+    """Let the answer's entry go; with `only`, only while it still holds that."""
+    with locked():
+        posts = _read_role(config.COMMENT_POSTS) or {}
+        if str(answer_id) in posts and only in (None, posts[str(answer_id)]):
+            posts.pop(str(answer_id))
             _write_role(config.COMMENT_POSTS, posts or None)
 
 

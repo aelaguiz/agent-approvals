@@ -21,6 +21,7 @@ import ssl
 import subprocess
 import threading
 import time
+import uuid
 from datetime import datetime, timedelta, timezone
 
 from slack_sdk.socket_mode import SocketModeClient
@@ -32,6 +33,12 @@ from . import reach as reach_of
 log = logging.getLogger("approvals")
 
 _TLS = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+PROCESS = uuid.uuid4().hex   # this run of the hub, in the marks it leaves on comments it is posting
+
+
+class Unsettled(Exception):
+    """An answer this pass leaves waiting: another pass is carrying it out or got to it first, or whether its post went
+    is not known yet. A later pass, or the one that got there, settles it."""
 
 
 def clear_tls_errors():
@@ -94,6 +101,16 @@ def reply_text(msg):
 
 
 
+def slack_refusal(rid, e):
+    """A failed post's refusal, in Slack's own error where it gave one."""
+    resp = getattr(e, "response", None) or {}
+    meta = resp.get("response_metadata") if hasattr(resp, "get") else None
+    detail = resp.get("errors") if hasattr(resp, "get") else None
+    if meta or detail:
+        log.warning("%s: Slack rejected comment post (error=%s, errors=%s, meta=%s)", rid, resp.get("error"), detail, meta)
+    return (resp.get("error") if hasattr(resp, "get") else None) or str(e)
+
+
 def sections(text, most=2900):
     """Words in pieces Slack takes as one section each, split between lines; a line longer than that, within it."""
     parts, part = [], ""
@@ -134,7 +151,6 @@ class Listener:
         self.next_stray_look = 0.0
         self.swept_routes = {}
         self.unposted_alarmed = set()     # cards already alarmed as never reaching Slack, once per run of the hub
-        self.carrying = threading.Lock()  # one pass over the record's waiting answers at a time, so each in order
         self.answers_waiting = threading.Event()
         self.outcomes = collections.OrderedDict()   # answer id -> None (carried out) or the refusal's words
         self.deputy_live = None           # auto-approval as last heard from the record
@@ -1621,7 +1637,7 @@ class Listener:
                 self.later(follow_up)
             return None
         refused = self.REFUSED.get(r, r)
-        store.record().refuse(a["id"], refused)
+        self.mark_refused(a["id"], refused)   # a pass that lost the answer to another tells the presser nothing
         if via == "slack":
             # Where the door says he pressed it, else the card's own thread.
             detail = a.get("detail") or {}
@@ -1694,10 +1710,10 @@ class Listener:
         """Keep the dashboard comment, with a copy in the card's Slack thread if it has one. The event uses the
         Slack post's id so the dashboard shows the line once. A signed reply to a message stays on its original
         version and the record addresses it. Other replies follow the card's state.
-        Slack refusing the post refuses the comment, in Slack's words. Posted once: the post's id is kept in the hub's
-        own folder until the write that carries the comment out lands (store.comment_post), so a pass whose write
-        couldn't be made, the record down or the hub restarted between the two, writes it on a later pass with that
-        same post and posts nothing again.
+        Slack refusing the post refuses the comment, in Slack's words. Posted once, however many passes carry the
+        answer and across a restart (post_comment), and the post's id is kept in the hub's own folder until the write
+        that carries the comment out lands (store.comment_post), so a pass whose write couldn't be made, the record down
+        or the hub restarted between the two, writes it on a later pass with that same post and posts nothing again.
 
         His pictures (the pod dashboard's picture store names, up to 10; its rule 18.12) are fetched from the record,
         sent to Slack as the hub's own files, and shown in the same post under his words; the asker is told to open each
@@ -1718,26 +1734,9 @@ class Listener:
             public_url = (config.settings().get("public_record_url") or store.record().url).rstrip("/")
             label = f"Watch {len(videos)} videos on the card" if len(videos) > 1 else "Watch video on the card"
             text += f"\n▶️ <{public_url}/#/thing/{rid}|{label}>"
-        ts = store.comment_post(answer_id)
-        if ts is None:
-            try:
-                if images:
-                    files = [slackapi.upload_private_picture(store.record().picture(picture), picture, f"Picture {n}")
-                             for n, picture in enumerate(images, 1)]
-                    blocks = [cards.md(part) for part in sections(text)] + [
-                        cards.picture(file, f"Picture {n}") for n, file in enumerate(files, 1)]
-                    ts = slackapi.post(blocks, text, thread_ts=rec["thread_ts"], **config.channel_args(rec))
-                else:
-                    ts = slackapi.note(rec["thread_ts"], text, **config.channel_args(rec))
-            except Exception as e:
-                resp = getattr(e, "response", None) or {}
-                meta = resp.get("response_metadata") if hasattr(resp, "get") else None
-                detail = resp.get("errors") if hasattr(resp, "get") else None
-                if meta or detail:
-                    log.warning("%s: Slack rejected comment post (error=%s, errors=%s, meta=%s)",
-                                rid, resp.get("error"), detail, meta)
-                return (resp.get("error") if hasattr(resp, "get") else None) or str(e), None
-            store.keep_comment_post(answer_id, ts)
+        ts, refused = self.post_comment(rec, answer_id, text, images)
+        if refused:
+            return refused, None
         def apply(r):
             dm = (core.conversation_send(r)
                   if comment_version is None and user == config.card_target(r)["approver"] else None)
@@ -1759,23 +1758,92 @@ class Listener:
             self.refresh_list()
         return "ok", follow_up
 
+    @staticmethod
+    def post_comment(rec, answer_id, text, images):
+        """The comment's post in the card's thread, made once for its answer: (its Slack id, None), or (None, Slack's
+        refusal in its words). Before posting, a pass takes the answer's entry in the hub's folder with a mark naming
+        this run of the hub and when; the entry holds the post's id once Slack gives it. A pass that finds the entry
+        uses the id kept there, and leaves the answer waiting while this run is posting it. A mark an earlier run left
+        (it stopped between the post and keeping the id) or a post Slack gave no answer to is settled from the thread
+        itself: the hub's own post of these words since the mark is the comment's post, and with none it is posted."""
+        rid = rec["id"]
+        since = f"{time.time():.6f}"
+        mark = f"posting:{PROCESS}:{since}"
+        kept = store.claim_comment_post(answer_id, mark)
+        while kept is not None and kept.startswith("posting:"):
+            _, run, then = kept.split(":", 2)
+            if run == PROCESS:
+                raise Unsettled(f"answer {answer_id} is being posted by another pass")
+            found = next((m["ts"] for m in slackapi.replies(rec["thread_ts"], oldest=then, **config.channel_args(rec))
+                          if m.get("ts") != rec["thread_ts"] and m.get("bot_id") == slackapi.bot_id()
+                          and m.get("text") == text), None)
+            kept = store.claim_comment_post(answer_id, found or mark, replacing=kept)
+            if kept is None and found:
+                return found, None
+        if kept is not None:
+            return kept, None   # posted by an earlier pass whose write didn't land
+        try:
+            # This pass holds the entry. A pass that carried the answer out lets its entry go once its write lands, so
+            # the record says whether that happened after this pass read the waiting answers.
+            code, status = store.record().answer_status(answer_id)
+            if code != 200 or status.get("carried_at") or status.get("refused"):
+                raise Unsettled(f"answer {answer_id} was carried out or refused by another pass")
+        except Exception:
+            store.forget_comment_post(answer_id, only=mark)
+            raise
+        try:
+            if images:
+                files = [slackapi.upload_private_picture(store.record().picture(picture), picture, f"Picture {n}")
+                         for n, picture in enumerate(images, 1)]
+                blocks = [cards.md(part) for part in sections(text)] + [
+                    cards.picture(file, f"Picture {n}") for n, file in enumerate(files, 1)]
+                post = lambda: slackapi.post(blocks, text, thread_ts=rec["thread_ts"], **config.channel_args(rec))
+            else:
+                post = lambda: slackapi.note(rec["thread_ts"], text, **config.channel_args(rec))
+        except Exception as e:
+            store.forget_comment_post(answer_id, only=mark)
+            return None, slack_refusal(rid, e)
+        try:
+            ts = post()
+        except Exception as e:
+            if getattr(e, "response", None) is None:   # Slack gave no answer: the post may have gone
+                store.claim_comment_post(answer_id, f"posting:ended:{since}", replacing=mark)
+                raise Unsettled(f"answer {answer_id}: whether its post reached Slack is not known yet ({e})") from e
+            store.forget_comment_post(answer_id, only=mark)
+            return None, slack_refusal(rid, e)
+        store.claim_comment_post(answer_id, ts, replacing=mark)
+        return ts, None
+
+    def mark_refused(self, answer_id, words):
+        """Mark the answer refused with these words, or raise Unsettled when the record has it carried out or refused
+        already: another pass got to it first, and its outcome stands."""
+        try:
+            store.record().refuse(answer_id, words)
+        except store.Refused as e:
+            raise Unsettled(f"answer {answer_id} was carried out or refused by another pass ({e})") from e
+
     def carry_waiting(self):
-        """Every answer the record took and nothing has carried out, oldest first. A pass that can't reach the record
-        stops where it is, so the next carries on from the same answer."""
-        with self.carrying:
-            for a in store.record().answers():
+        """Every answer the record took and nothing has carried out, oldest first. Passes may run at once (the carrier,
+        and an answer given here carried as it is given): the record carries out or refuses each answer once, and a
+        pass that finds an answer already settled leaves it to the pass that settled it. A pass that can't reach the
+        record stops where it is, so the next carries on from the same answer."""
+        for a in store.record().answers():
+            try:
                 try:
                     outcome = self.carry(a)
                 except store.Refused as refused:   # the record refused the write that would carry it out
                     outcome = str(refused)
+                    self.mark_refused(a["id"], outcome)
                     log.warning("the record refused carrying out answer %s on %s: %s", a["id"], a["card"], refused)
-                    store.record().refuse(a["id"], outcome)
                 except FileNotFoundError:   # the card was taken out of the store since
                     outcome = self.REFUSED["gone"]
-                    store.record().refuse(a["id"], outcome)
-                self.outcomes[a["id"]] = outcome
-                while len(self.outcomes) > 1000:
-                    self.outcomes.popitem(last=False)
+                    self.mark_refused(a["id"], outcome)
+            except Unsettled as unsettled:
+                log.info("answer %s on %s left waiting: %s", a["id"], a["card"], unsettled)
+                continue
+            self.outcomes[a["id"]] = outcome
+            while len(self.outcomes) > 1000:
+                self.outcomes.popitem(last=False)
 
     def give(self, answer):
         """An answer given on this hub or sent to it (the deputy's call, one an agent records, its own timers): taken by
@@ -1785,7 +1853,11 @@ class Listener:
             self.answers_waiting.set()
             return taken
         self.carry_waiting()
-        refused = self.outcomes.get(taken["answer"])
+        if taken["answer"] in self.outcomes:
+            refused = self.outcomes[taken["answer"]]
+        else:   # another pass carried it out or refused it: the record has which
+            code, status = store.record().answer_status(taken["answer"])
+            refused = status.get("refused") if code == 200 else None
         if refused:
             raise store.Refused(refused)
         return "ok"
