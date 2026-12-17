@@ -105,8 +105,9 @@ def test_a_route_for_another_maker_does_not_apply():
 
 
 @pytest.mark.parametrize("transferred", [False, True], ids=["moved asker", "transferred card"])
-@pytest.mark.parametrize("scenario", ["live", "offline", "moved again", "wrong member"])
-def test_registered_answer_uses_only_the_current_route(monkeypatch, transferred, scenario):
+@pytest.mark.parametrize("kind", ["answer", "expired"])
+@pytest.mark.parametrize("scenario", ["live", "offline", "moved again", "wrong member", "holder changed"])
+def test_registered_answer_uses_only_the_current_route(monkeypatch, transferred, kind, scenario):
     rec = make_rec(SAMPLES["reply"], asker=OWNER, reach=dict(OLD), status="approved")
     if transferred:
         rec.update(transferred_from="Old seat", owner_revision=1)
@@ -114,8 +115,7 @@ def test_registered_answer_uses_only_the_current_route(monkeypatch, transferred,
         route = {"registered_transfer": True, "owner_revision": 1, "member": OWNER, "seat": "area-owner"}
     else:
         route = {"registered_asker": True, "member": OWNER, "seat": "area-owner"}
-    # The incidents had expiry notices. They need the same recipient as decisions.
-    core.enqueue(rec, "expired", "The approval card expired.")
+    core.enqueue(rec, kind, "The reply to this test card.")
     item = rec["outbox"][0]
     key = f"{rec['id']}:{item['ref']}"
     worker = object.__new__(listener.Listener)
@@ -130,6 +130,10 @@ def test_registered_answer_uses_only_the_current_route(monkeypatch, transferred,
         def send(prompt, authorized):
             if scenario == "moved again":
                 route["provider_session"] = "different-session"
+            if scenario == "holder changed":
+                route.update(member="M-9", seat="area-other", asker=OWNER)
+                if transferred:
+                    rec["owner_revision"] += 1
             if not authorized():
                 return False
             prompts.append((target["provider_session"], prompt))
@@ -162,6 +166,17 @@ def test_registered_answer_uses_only_the_current_route(monkeypatch, transferred,
         assert not prompts
         assert not item.get("job_decision_target")
         assert not item.get("delivered_at")
+
+
+def test_a_registered_transfer_cannot_be_claimed_on_the_former_route():
+    rec = make_rec(SAMPLES["reply"], asker=OWNER, reach=dict(OLD), status="approved")
+    rec.update(transferred_from="Old seat", owner_revision=1)
+    rec["reach"]["seat"] = {"pod": "area", "copy": "owner", "registry_member": OWNER}
+    core.enqueue(rec, "answer", "The reply to this test card.")
+    item = rec["outbox"][0]
+    item["stray"] = True
+    assert core.to_deliver([rec], OLD["machine"]) == ([], [])
+    assert not core.claim(rec, item["ref"], OLD["machine"])
 
 
 @pytest.mark.parametrize("changed", ["name", "terminal_id", "agent_session"])

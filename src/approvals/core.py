@@ -2231,6 +2231,7 @@ def to_deliver(records, machine, reviewer=None, deputy=None, decision_routes=Non
                     due_now.append([rec["id"], i["ref"]])
                 continue
             if (route is None and i.get("stray")
+                    and not registered_transfer_notice(rec, i)
                     and not i.get("job_decision_target") and not i.get("job_decision_obsolete_at")
                     and "return_owner_revision" not in i
                     and not i.get("to") and not i.get("delivered_at") and not i.get("seen_by_agent")
@@ -2246,7 +2247,7 @@ def claim(rec, ref, machine):
     machine took it first."""
     item = next((i for i in rec.get("outbox", []) if i["ref"] == ref), None)
     if (not item or not item.get("stray") or item.get("delivered_at") or item.get("seen_by_agent")
-            or "return_owner_revision" in item):
+            or "return_owner_revision" in item or registered_transfer_notice(rec, item)):
         return False
     item.update(stray=False, inbox_only=False, next_try=store.iso())
     rec["reach"] = dict(rec.get("reach") or {}, machine=machine)
