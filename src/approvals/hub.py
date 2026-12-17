@@ -288,8 +288,9 @@ class Client:
         return self.call("GET", "/deputy")[1].get("deputy")   # a hub from before the deputy has none
 
     def set_deputy(self, d):
-        if self.call("PUT", "/deputy", {"deputy": d})[0] != 200:
-            raise store.StoreError(f"the approvals hub on {config.hub()} runs a version without the deputy; update it first")
+        code, body = self.call("PUT", "/deputy", {"deputy": d})
+        if code != 200:
+            raise store.StoreError(body.get("error") or f"The approvals hub could not save the deputy ({code}).")
 
     def health(self):
         return self.call("GET", "/health")[1]
