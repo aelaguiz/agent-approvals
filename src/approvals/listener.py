@@ -26,7 +26,7 @@ from datetime import datetime, timedelta, timezone
 from slack_sdk.socket_mode import SocketModeClient
 from slack_sdk.socket_mode.response import SocketModeResponse
 
-from . import cards, config, core, digest, groups, policy_training, router, slackapi, store, transcripts
+from . import cards, config, core, digest, groups, pods, policy_training, router, slackapi, store, transcripts
 from . import reach as reach_of
 
 log = logging.getLogger("approvals")
@@ -62,6 +62,7 @@ WATCH_DAYS = 14          # threads stay watched this long after their last activ
 POLL_BUDGET_PER_MIN = 40
 DM_POLL_SECONDS = 15
 FAILURE_NOTE_AFTER = 3
+UNPOSTED_ALARM_MINUTES = 10   # a card saved this long ago and still not in Slack is alarmed
 ACK_MINUTES = 10         # a delivered answer the agent hasn't acknowledged by then gets a warning in the thread
 ASK_AGAIN_MINUTES = 30   # after that, a reply it hasn't answered is typed in again this often, until it posts on the card
 FETCH_SECONDS = 5        # how often a machine other than the hub asks it for answers to deliver
@@ -133,6 +134,7 @@ class Listener:
         self.me = config.machine()
         self.next_stray_look = 0.0
         self.swept_routes = {}
+        self.unposted_alarmed = set()     # cards already alarmed as never reaching Slack, once per run of the hub
         self.carrying = threading.Lock()  # one pass over the record's waiting answers at a time, so each in order
         self.answers_waiting = threading.Event()
         self.outcomes = collections.OrderedDict()   # answer id -> None (carried out) or the refusal's words
@@ -1951,8 +1953,8 @@ class Listener:
             return
         records = store.all_records(shared=True)
         now = store.now()
+        record_failure = self.alarm_unposted(alarm, records, now)
         routes = self.due_routes(records)
-        record_failure = None
         overdue = core.overdue(records, now, routes)
         decisions = store.decision_routes([
             {"card": rec["id"], "ref": item["ref"]} for rec, item, _ in overdue if item["kind"] == "decision"
@@ -1987,54 +1989,86 @@ class Listener:
             age = int((now - store.parse(i["created"])).total_seconds())
             machine = core.machine_of(r)
             name = i.get("answerer") or core.who(r)
-            if alarm.get("channel"):
-                try:
-                    line = (f"🚨 {name}'s answer on {rid} ({core.one_line(r['title'])}) hasn't reached "
+            line = lambda: (f"🚨 {name}'s answer on {rid} ({core.one_line(r['title'])}) hasn't reached "
                             f"{core.one_line(r['agent'])} after {age} seconds: {core.one_line(reason)}."
                             # A card made without a Slack post has no thread to link (AP-1942, November 21, 2026).
                             + (f" {slackapi.message_url(r['thread_ts'], **config.channel_args(r))}" if r.get("thread_ts") else ""))
-                    slackapi.post([], line, channel_id=alarm["channel"])
-                except Exception:
-                    log.exception("alarm post for %s %s failed", rid, ref)
             paragraph = (f"This is an alarm from the approvals service on the hub, not a person. "
                          f"{name}'s answer on {rid} ({core.one_line(r['title'])}) has not reached "
                          f"{core.one_line(r['agent'])} on {machine}: {core.one_line(reason)}. "
                          f"The answer is safe on the hub and will be typed in as soon as delivery works, "
                          f"or handed over when the agent runs `approvals inbox`. "
                          f"Look at {machine}'s ~/.approvals/logs/listener.log.")
-            via = alarm.get("via")
-            if via == "record":
-                payload = {
-                    "target_seat": alarm.get("target_seat"),
-                    "backup_seat": alarm.get("backup_seat"),
-                    "message": paragraph,
-                    "card_id": rid,
-                    "machine": machine,
-                    **core.alarm_decision_scope(r, i, route),
-                }
-                try:
-                    rec_store = store.record()
-                    if not rec_store:
-                        raise store.StoreError("alarm.via is 'record' but record_url is not configured")
-                    rec_store.alarm(payload)
-                except Exception as e:
-                    log.exception("alarm record post for %s %s failed", rid, ref)
-                    if record_failure is None:
-                        record_failure = e
-            elif via is None:
-                if alarm.get("wake"):
-                    try:
-                        cmd = [os.path.expanduser(alarm["wake"][0]), *alarm["wake"][1:]]
-                        subprocess.run(cmd, input=paragraph, text=True, timeout=60, check=True)
-                    except Exception:
-                        log.exception("alarm wake for %s %s failed", rid, ref)
-            else:
-                err = config.ConfigError(f"unknown alarm.via: {via!r}")
-                log.error("alarm for %s %s failed: %s", rid, ref, err)
-                if record_failure is None:
-                    record_failure = err
+            failure = self.say_alarm(alarm, rid, ref, line, paragraph, machine, core.alarm_decision_scope(r, i, route))
+            if record_failure is None:
+                record_failure = failure
         if record_failure is not None:
             raise record_failure
+
+    def alarm_unposted(self, alarm, records, now):
+        """A card saved more than UNPOSTED_ALARM_MINUTES ago that never reached Slack, said once. Its submitter was told
+        nothing when its own process died mid-submit, and the approver can't see it: AP-6879 to AP-6882 sat that way
+        for up to an hour on December 16, 2026. Returns the first failure to raise, as alarm() does."""
+        failure = None
+        cutoff = now - timedelta(minutes=UNPOSTED_ALARM_MINUTES)
+        for r in records:
+            rid = r["id"]
+            if (r["status"] != "pending" or r.get("thread_ts") or r.get("test") or rid in self.unposted_alarmed
+                    or not r.get("created") or store.parse(r["created"]) > cutoff):
+                continue
+            self.unposted_alarmed.add(rid)
+            minutes = int((now - store.parse(r["created"])).total_seconds() // 60)
+            machine = core.machine_of(r)
+            seat = pods.name((r.get("reach") or {}).get("seat")) or core.one_line(r["agent"])
+            line = lambda: (f"🚨 {rid} ({core.one_line(r['title'])}) from {seat} was saved {minutes} minutes ago and "
+                            f"never reached Slack, so the approver can't see it.")
+            paragraph = (f"This is an alarm from the approvals service on the hub, not a person. {rid} "
+                         f"({core.one_line(r['title'])}) from {seat} on {machine} was saved {minutes} minutes ago and "
+                         f"never reached Slack, so the approver can't see it. From {seat}'s session, "
+                         f"`approvals recover {rid}` attaches its Slack post if there is one, or says how to withdraw "
+                         f"it and submit the same card again.")
+            log.warning("%s never reached Slack after %d minutes (from %s)", rid, minutes, seat)
+            failure = failure or self.say_alarm(alarm, rid, "unposted", line, paragraph, machine, {})
+        return failure
+
+    def say_alarm(self, alarm, rid, ref, line, paragraph, machine, scope):
+        """Say one alarm by the hub's alarm route: the alarm channel (line() draws its line), then the record or the wake
+        command. Returns the failure for the caller to raise once its pass is done, or None."""
+        if alarm.get("channel"):
+            try:
+                slackapi.post([], line(), channel_id=alarm["channel"])
+            except Exception:
+                log.exception("alarm post for %s %s failed", rid, ref)
+        via = alarm.get("via")
+        if via == "record":
+            payload = {
+                "target_seat": alarm.get("target_seat"),
+                "backup_seat": alarm.get("backup_seat"),
+                "message": paragraph,
+                "card_id": rid,
+                "machine": machine,
+                **scope,
+            }
+            try:
+                rec_store = store.record()
+                if not rec_store:
+                    raise store.StoreError("alarm.via is 'record' but record_url is not configured")
+                rec_store.alarm(payload)
+            except Exception as e:
+                log.exception("alarm record post for %s %s failed", rid, ref)
+                return e
+        elif via is None:
+            if alarm.get("wake"):
+                try:
+                    cmd = [os.path.expanduser(alarm["wake"][0]), *alarm["wake"][1:]]
+                    subprocess.run(cmd, input=paragraph, text=True, timeout=60, check=True)
+                except Exception:
+                    log.exception("alarm wake for %s %s failed", rid, ref)
+        else:
+            err = config.ConfigError(f"unknown alarm.via: {via!r}")
+            log.error("alarm for %s %s failed: %s", rid, ref, err)
+            return err
+        return None
 
     def loop(self, every, fn):
         while not self.stop.is_set():

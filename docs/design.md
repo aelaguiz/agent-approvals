@@ -184,6 +184,8 @@ When there's a message for the agent, the listener:
 
 When `alarm` is configured, the hub checks every 30 seconds for answers at least 60 seconds old that failed delivery, can only be picked up from the inbox, or have not been typed at all. It marks each once before posting to the operations channel and waking the tool's owner; stopped agents, decisions held for their turn, and answers typed but awaiting transcript confirmation do not raise alarms.
 
+The same pass, by the same route, says once per run of the hub when a card other than a TEST card has been pending more than 10 minutes with no Slack post, naming the card, its submitter's seat and `approvals recover`. That is a submit whose process died between the hub's create and the Slack post, which no one else would hear of. It changes nothing on the card and reads only the cards the pass already holds.
+
 A reply addressed to a particular comment or card event stays on its original version. It leaves the approval decision and any open approval question alone. An ordinary untargeted answer to that question still answers it.
 
 Before warning about a decision, the hub and the Slack listener check the card version, decision event and recipient together. If that recipient has acknowledged the decision or acted on it, the warning no longer applies. An action leaves the acknowledgment field alone. A later decision on the same card still gets its own delivery and warning.

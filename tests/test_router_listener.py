@@ -1030,3 +1030,32 @@ def test_switched_runtime_seat_never_ping_pongs_between_take_strays_and_elsewher
     assert res.status == "delivered"
     assert not res.elsewhere
     assert res.reach.get("runtime") == "codex"
+
+
+def test_alarm_says_once_when_a_card_never_reached_slack(monkeypatch):
+    """A submitter whose process died mid-submit leaves a saved card nobody posts and nobody hears of (B-2233)."""
+    from datetime import timedelta
+
+    now = store.now()
+    monkeypatch.setattr(store, "now", lambda: now)
+    calls, wakes = [], []
+    monkeypatch.setattr(listener.slackapi, "post", lambda blocks, text, channel_id: calls.append(text))
+    monkeypatch.setattr(listener.subprocess, "run", lambda cmd, **kw: wakes.append(kw["input"]))
+    stranded = make_rec(SAMPLES["money"], reach={"machine": "mini-5"}, thread_ts=None,
+                        created=store.iso(now - timedelta(minutes=11)))
+    fresh = make_rec(SAMPLES["money"], id="AP-0002", thread_ts=None, created=store.iso(now - timedelta(minutes=2)))
+    test = make_rec(SAMPLES["money"], id="AP-0003", thread_ts=None, test=True, created=store.iso(now - timedelta(minutes=30)))
+    gone = make_rec(SAMPLES["money"], id="AP-0004", thread_ts=None, status="withdrawn",
+                    created=store.iso(now - timedelta(minutes=30)))
+    posted = make_rec(SAMPLES["money"], id="AP-0005", created=store.iso(now - timedelta(minutes=30)))
+    for r in (stranded, fresh, test, gone, posted):
+        store.save(r)
+    before = store.load("AP-0001")
+    L = listener.Listener()
+    L.s["alarm"] = {"channel": "COPS", "wake": ["~/wake"]}
+    L.alarm()
+    L.alarm()
+    assert len(calls) == len(wakes) == 1
+    assert calls[0].startswith("🚨 AP-0001") and "11 minutes" in calls[0] and "never reached Slack" in calls[0]
+    assert "approvals recover AP-0001" in wakes[0] and "mini-5" in wakes[0]
+    assert store.load("AP-0001") == before
