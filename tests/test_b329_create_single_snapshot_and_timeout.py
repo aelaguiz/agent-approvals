@@ -151,10 +151,10 @@ def test_real_http_client_handles_slow_create_and_create_lock_contention(hubbox,
     assert ("GET", f"/records/{r1['id']}", hub.TIMEOUT) in seen_timeouts
 
 
-def test_ambiguous_post_timeout_never_retries_and_unposted_withdraw_unblocks_resubmit(hubbox, monkeypatch):
+def test_ambiguous_post_timeout_never_retries_and_late_create_is_withdrawn(hubbox, monkeypatch):
     """When POST /records exceeds CREATE_TIMEOUT, hub.Client raises StoreError after exactly 1 POST
-    (no auto-retry). Once the server finishes creating the unlinked pending record, a duplicate
-    submit fails closed with 422, and withdrawing the unposted record unblocks a clean resubmit."""
+    (no auto-retry). The hub, finishing after the submitter stopped waiting, withdraws the card it saved
+    (nobody would post it: AP-6879 to AP-6882), so submitting the same card again just works."""
     monkeypatch.setattr(hub, "CREATE_TIMEOUT", 0.15)
     real_local_create = store.local_create
     post_attempts = []
@@ -171,36 +171,46 @@ def test_ambiguous_post_timeout_never_retries_and_unposted_withdraw_unblocks_res
 
     monkeypatch.setattr(store, "local_create", slow_first_create)
 
-    # 1. First POST times out at CREATE_TIMEOUT after exactly 1 attempt (no retry).
     with pytest.raises(store.StoreError, match="isn't answering"):
         hub.Client().create(_draft("Timed out card", about="ST-501", submit_key="timeout-key"))
     assert len(post_attempts) == 1
     assert finished.wait(timeout=2.0)
+    for _ in range(50):
+        recs = store.local_all()
+        if recs and recs[0]["status"] == "withdrawn":
+            break
+        time.sleep(0.05)
+    assert len(recs) == 1 and recs[0]["thread_ts"] is None and recs[0]["status"] == "withdrawn"
+    assert "stopped waiting" in recs[0]["withdrawn"]["text"]
 
-    # 2. The unposted pending record exists with thread_ts=None; a retry fails closed with Refused.
     monkeypatch.setattr(hub, "CREATE_TIMEOUT", 2.0)
-    recs = store.local_all()
-    assert len(recs) == 1 and recs[0]["thread_ts"] is None and recs[0]["status"] == "pending"
-    rid = recs[0]["id"]
-    with pytest.raises(store.Refused, match=rid):
-        hub.Client().create(_draft("Timed out card", about="ST-501", submit_key="timeout-key"))
+    resubmitted = hub.Client().create(_draft("Timed out card", about="ST-501", submit_key="timeout-key"))
+    assert resubmitted["id"] != recs[0]["id"] and resubmitted["status"] == "pending"
 
-    # 3. Sender withdraws the unposted record cleanly (no Slack calls needed).
-    monkeypatch.setattr(reach, "capture", lambda agent=None: {"agent": "Research pod · Writer", "session_id": "sid-1"})
-    monkeypatch.setattr(slackapi, "update", lambda *a, **kw: pytest.fail("unposted withdraw must not call slackapi.update"))
-    monkeypatch.setattr(slackapi, "note", lambda *a, **kw: pytest.fail("unposted withdraw must not call slackapi.note"))
-    cli.main(["withdraw", rid, "Timed out before Slack post; never reached channel."])
-    assert store.load(rid)["status"] == "withdrawn"
 
-    # With an about target, _check_new_ask still treats withdrawn as SETTLED; allow_parallel unblocks resubmit,
-    # while _check_submit_key skips withdrawn drafts so the same submit_key is accepted.
-    with pytest.raises(store.Refused, match=f"ST-501 already has {rid} \\(withdrawn\\)"):
-        hub.Client().create(_draft("Timed out card", about="ST-501", submit_key="timeout-key"))
-    resubmit_draft = _draft("Timed out card", about="ST-501", submit_key="timeout-key")
-    resubmit_draft["allow_parallel"] = f"Prior draft {rid} timed out before posting and was withdrawn."
-    resubmitted = hub.Client().create(resubmit_draft)
-    assert resubmitted["id"] != rid
-    assert resubmitted["status"] == "pending"
+def test_create_gives_up_before_saving_once_its_budget_is_spent(hubbox, monkeypatch):
+    """A create still waiting when its budget runs out is answered with the stated reason and saves nothing."""
+    monkeypatch.setattr(hub, "CREATE_BUDGET", 0.2)
+    real_all = store.local_all
+
+    def slow_look(*a, **kw):
+        time.sleep(0.3)
+        return real_all(*a, **kw)
+
+    monkeypatch.setattr(store, "local_all", slow_look)
+    with pytest.raises(store.GaveUp, match="nothing was saved"):
+        hub.Client().create(_draft("Slow look card", about="ST-503", submit_key="slow-look"))
+    monkeypatch.setattr(store, "local_all", real_all)
+    assert store.local_all() == []
+
+
+def test_unposted_cards_on_the_same_target(hubbox):
+    """A card withdrawn before it reached Slack doesn't hold up a new submit; one still open sends you to recover."""
+    first = store.local_create(_draft("First", about="ST-504", submit_key="k1"))
+    with pytest.raises(store.Refused, match=f"approvals recover {first['id']}"):
+        store.local_create(_draft("Second", about="ST-504", submit_key="k2"))
+    store.update(first["id"], lambda r: store.withdraw_untouched(r, "test"))
+    assert store.local_create(_draft("Second", about="ST-504", submit_key="k2"))["status"] == "pending"
 
 
 def test_cmd_recover_no_receipt_diagnostic_matches_positional_withdraw_parser(hubbox, monkeypatch):

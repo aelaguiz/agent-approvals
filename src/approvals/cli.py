@@ -898,11 +898,12 @@ def _submit_one(card, a, set_pos, thread=None):
             rec = store.create(rec, media)
     except store.ExistingSubmission as existing:
         return cmd_recover(argparse.Namespace(id=existing.record["id"]))
-    except store.Refused:
+    except (store.Refused, store.GaveUp):
         raise
     except store.StoreError as e:
         raise store.StoreError(
-            f"{e} — the card may still have been created on the hub; check `approvals list --open` before retrying."
+            f"{e} — the hub may still have saved the card. Submit the same card again once: if it was saved, "
+            f"that finds it and says how to get it to Slack."
         ) from e
     try:
         ts = slackapi.post(cards.card_blocks(rec, 1, "open"), cards.card_text(rec, 1), **config.channel_args(rec))
@@ -920,22 +921,13 @@ def _submit_one(card, a, set_pos, thread=None):
             # concurrent deputy approval or fail open on read error). Use atomic CAS store.update so an untouched
             # draft is cleanly withdrawn (allowing a fresh retry) while any concurrent decision/call is preserved.
             err_msg = str(exc)[:300]
-
-            def _on_definite_rejection(r):
-                if (r.get("status") != "pending" or r.get("decision") or r.get("calls")
-                        or r.get("thread_ts") or len(r["versions"]) != 1):
-                    if not r.get("thread_ts"):
-                        r["post_uncertain"] = {"at": store.iso(), "error": err_msg}
-                    return
-                reason = f"Slack rejected post: {err_msg}"
-                r["status"] = "withdrawn"
-                r["withdrawn"] = {"text": reason, "at": store.iso()}
-                store.event(r, "withdrawn", text=reason)
-
             try:
-                store.update(rec["id"], _on_definite_rejection)
+                withdrawn = store.update(rec["id"], lambda r: store.withdraw_untouched(r, f"Slack rejected post: {err_msg}"))
             except Exception:
-                pass
+                withdrawn = False
+            print(f"{rec['id']} was not posted: Slack rejected it ({core.one_line(err_msg)}). "
+                  + ("It was withdrawn; correct the error and submit the same card again." if withdrawn
+                     else f"Run `approvals recover {rec['id']}`."), file=sys.stderr)
         else:
             # Ambiguous failure (timeout, network error, 5xx): Slack may have accepted the post.
             # Keep the record intact and mark post_uncertain so retries do not post a duplicate.
@@ -948,6 +940,8 @@ def _submit_one(card, a, set_pos, thread=None):
                 )
             except Exception:
                 pass
+            print(f"{rec['id']} is saved, but Slack may not have it ({core.one_line(err_msg)}). "
+                  f"Do not submit it again: run `approvals recover {rec['id']}`.", file=sys.stderr)
         raise
     try:
         link = slackapi.permalink(ts, **config.channel_args(rec))
@@ -1150,8 +1144,7 @@ def cmd_recover(a):
             f"and confirm no submit is still in flight first: "
             f"if {rid} is already in Slack, run `approvals recover {rid} --ts <slack_ts>`; "
             f"if you verified nothing was posted and no submit is running, run `approvals withdraw {rid} \"<why>\"`, "
-            f"verify `approvals show {rid}` reads `withdrawn`, then submit once "
-            f"(passing `--allow-parallel \"<why>\"` if the card has an `about` target)."
+            f"verify `approvals show {rid}` reads `withdrawn`, then submit the same card once."
         )
 
     if saved_ts and ts == saved_ts:
@@ -1466,9 +1459,9 @@ def cmd_revise(a):
     rec = store.load(a.id)
     if not rec.get("thread_ts"):
         if rec.get("post_uncertain") or rec.get("submit_key") or _load_pending_receipt(a.id):
-            print(f"{a.id} v{n} is saved. Its Slack card will show the revision when the original post is confirmed.")
-            if a.answer:
-                print("The Slack reply needs the original thread.", file=sys.stderr)
+            print(f"{a.id} v{n} is saved in the record only. It was not posted: {a.id} has never reached Slack, "
+                  f"and posting here could duplicate a submit still in flight. Run `approvals recover {a.id}` to get "
+                  f"it there; its Slack card shows v{n} once it has one.", file=sys.stderr)
             return
         # Card was orphaned before its initial Slack post: post v{n} as the root message and heal thread_ts + events.
         ts_root = slackapi.post(cards.card_blocks(rec, n, "open"), cards.card_text(rec, n), **config.channel_args(rec))

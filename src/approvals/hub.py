@@ -37,6 +37,9 @@ TIMEOUT = 30
 # lock waits, and POST /api/cards; 65s mitigates slow creates while staying under reverse-proxy
 # read timeouts (100s) without guaranteeing completion.
 CREATE_TIMEOUT = 65
+# The hub gives up on a create before saving it once this is spent, so it answers while the submitter still waits; the
+# rest of CREATE_TIMEOUT covers the record's write itself.
+CREATE_BUDGET = 45
 DEFAULT_PORT = 8790
 STREAM_CHUNK_BYTES = 32768
 _CREATE_LOCK = threading.Lock()
@@ -107,11 +110,13 @@ def _retryable_hub_url_error(method, exc):
     return isinstance(reason, (socket.gaierror, ConnectionRefusedError))
 
 
+_ASKER_HUBS = set()   # hub URLs that said they take Pod Base chat attribution, asked once per command
+
+
 class Client:
     def __init__(self):
         self.url = config.hub_url()
         self.token = config.hub_token()
-        self.supports_approval_asker = False
 
     def call(self, method, path, body=None, answers=(), *, timeout=TIMEOUT):
         """(HTTP status, JSON body). A missing record (404), a changed one (409) and any status in answers are
@@ -123,10 +128,10 @@ class Client:
         if method == "GET" and (path == "/records" or path.startswith("/records?")):
             headers["Accept-Encoding"] = "gzip"
         proof = store.ASKER_PROOF.get() if method in ("POST", "PUT") and path.startswith("/records") else None
-        if proof and not self.supports_approval_asker:
-            self.supports_approval_asker = self.call("GET", "/health")[1].get("approval_asker")
-            if not self.supports_approval_asker:
+        if proof and self.url not in _ASKER_HUBS:
+            if not self.call("GET", "/health")[1].get("approval_asker"):
                 raise store.Refused("The approvals hub has not enabled Pod Base chat attribution.")
+            _ASKER_HUBS.add(self.url)
         for attempt in range(len(RETRY_DELAYS) + 1):
             req = urllib.request.Request(self.url + path, data=data, method=method, headers=headers)
             if proof:
@@ -142,6 +147,8 @@ class Client:
                 text = e.read().decode(errors="replace")
                 if e.code in (404, 409, *answers):
                     return e.code, json.loads(text or "{}")
+                if e.code == 503 and path == "/records" and (gave_up := json.loads(text or "{}").get("gave_up")):
+                    raise store.GaveUp(gave_up)
                 if e.code == 422:
                     refusal = json.loads(text)
                     if existing := refusal.get("existing_submission"):
@@ -398,7 +405,7 @@ class Handler(BaseHTTPRequestHandler):
                                                card_id=body.get("card_id")) if rec_store else False
                 return self._send(200, {"ok": bool(ok)})
             if method == "GET" and parts == ["health"]:
-                return self._send(200, {"machine": config.machine(), "id_prefix": config.settings()["id_prefix"],
+                return self._send(200, {"machine": config.machine(), "id_prefix": config.file_settings()["id_prefix"],
                                         "files": bool(store.record()), "record": bool(store.record()),
                                         "approval_asker": bool(store.record())})
             if method == "GET" and parts == ["who"]:
@@ -514,12 +521,7 @@ class Handler(BaseHTTPRequestHandler):
                                  "agent": r["agent"], "title": r["title"]} for r in recs]
                     return self._send_records(recs)
                 if method == "POST":
-                    body = self._body()
-                    rec = body["record"]
-                    with _CREATE_LOCK:
-                        with store.approval_asker(self.headers.get(store.ASKER_HEADER)):
-                            created = store.local_create(rec, body.get("media"))
-                    return self._send(200, {"record": created})
+                    return self._create(self._body())
             if len(parts) == 2 and parts[0] == "records" and RID.match(parts[1]):
                 rid = parts[1]
                 if method == "GET":
@@ -537,6 +539,9 @@ class Handler(BaseHTTPRequestHandler):
                         core.ensure_submitted(rec)
                     with store.approval_asker(self.headers.get(store.ASKER_HEADER)):
                         rev = store.local_put(rec, body.get("rev"), body.get("media"))
+                    if rev and not rec.get("thread_ts") and (rec.get("status") == "withdrawn" or rec.get("post_uncertain")):
+                        log.warning("%s saved without a Slack post (%s): %s", rid, rec["status"], core.one_line(
+                            (rec.get("withdrawn") or {}).get("text") or (rec.get("post_uncertain") or {}).get("error") or ""))
                     if rev:
                         return self._send(200, {"rev": rev, "owner": rec.get("owner")})
                     return self._send(409, {"error": f"{rid} changed"})
@@ -558,6 +563,57 @@ class Handler(BaseHTTPRequestHandler):
                 self.close_connection = True
                 return
             return self._send(500, {"error": str(e)[:300]})
+
+    def _create(self, body):
+        """Create a card, answering before the submitter stops waiting; logs its start and end with where the time
+        went, so a slow create can be timed from this log alone."""
+        rec = body["record"]
+        about = next((v.get("card", {}).get("about") for v in rec.get("versions") or []), None)
+        what = f"{rec.get('agent')} {rec.get('type')} about {about} key {rec.get('submit_key')}"
+        clock = store.CreateClock(CREATE_BUDGET)
+        log.info("create start: %s", what)
+        token = store.CREATE_CLOCK.set(clock)
+        try:
+            if not _CREATE_LOCK.acquire(timeout=CREATE_BUDGET):
+                raise clock.gave_up("waiting for another card's create")
+            try:
+                clock.mark("queue")
+                with store.approval_asker(self.headers.get(store.ASKER_HEADER)):
+                    created = store.local_create(rec, body.get("media"))
+                clock.mark("record")
+            finally:
+                _CREATE_LOCK.release()
+        except store.GaveUp as gave_up:
+            log.warning("create gave up after %.1fs (%s): %s", clock.elapsed(), clock, what)
+            return self._send(503, {"gave_up": str(gave_up)})
+        except store.Refused as refused:
+            log.info("create refused after %.1fs (%s): %s: %s", clock.elapsed(), clock, what, core.one_line(refused))
+            raise
+        except Exception as e:
+            log.warning("create failed after %.1fs (%s): %s: %s", clock.elapsed(), clock, what, core.one_line(e))
+            raise
+        finally:
+            store.CREATE_CLOCK.reset(token)
+        rid = created["id"]
+        if clock.elapsed() < CREATE_TIMEOUT:
+            try:
+                self._send(200, {"record": created})
+                log.info("create ok %s after %.1fs (%s)", rid, clock.elapsed(), clock)
+                return
+            except OSError as e:
+                gone = f"the submitter's connection closed before the hub answered ({e})"
+        else:
+            gone = f"the submitter had stopped waiting: the create took {clock.elapsed():.0f} s"
+        # Nobody will post this card: withdraw it while it is untouched, so the same card can be submitted again.
+        self.close_connection = True
+        reason = f"Never posted to Slack: {gone}."
+        try:
+            withdrawn = store.update(rid, lambda r: store.withdraw_untouched(r, reason))
+        except Exception as e:
+            withdrawn = False
+            reason += f" Withdrawing it failed: {core.one_line(e)}"
+        log.warning("create %s %s after %.1fs (%s): %s: %s", rid, "withdrawn" if withdrawn else "left unposted",
+                    clock.elapsed(), clock, what, reason)
 
     def do_GET(self):
         self._handle("GET")

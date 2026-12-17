@@ -112,6 +112,53 @@ class Refused(StoreError):
     """The record refused a write or an answer by its rules, in its own words: the words the giver is shown."""
 
 
+class GaveUp(StoreError):
+    """The hub stopped working on a new card before saving it, so the submitter hears why while it is still waiting."""
+
+
+class CreateClock:
+    """The time a create on the hub has, and where it went. The submitter stops waiting after hub.CREATE_TIMEOUT; a
+    hub still working after that saved cards nobody would post (AP-6879 to AP-6882, December 16), so it gives up
+    before saving once its budget is spent, and says where the time went."""
+
+    def __init__(self, budget):
+        self.start = self.last = time.monotonic()
+        self.deadline = self.start + budget
+        self.marks = []
+
+    def elapsed(self):
+        return time.monotonic() - self.start
+
+    def left(self):
+        return self.deadline - time.monotonic()
+
+    def mark(self, phase):
+        at = time.monotonic()
+        self.marks.append(f"{phase} {at - self.last:.1f}s")
+        self.last = at
+
+    def check(self, phase):
+        """Give up, before anything is saved, once the budget is spent."""
+        if self.left() <= 0:
+            raise self.gave_up(phase)
+
+    def gave_up(self, phase):
+        return GaveUp(f"The approvals hub gave up on this card after {self.elapsed():.0f} s, while {phase}, "
+                      f"before saving it: nothing was saved or posted. Submit the same card again.")
+
+    def __str__(self):
+        return ", ".join(self.marks)
+
+
+CREATE_CLOCK = contextvars.ContextVar("create_clock", default=None)
+
+
+def _time_for(delay):
+    """Whether a create on the hub still has time to wait delay seconds and try again; always, outside one."""
+    clock = CREATE_CLOCK.get()
+    return clock is None or clock.left() > delay
+
+
 class ExistingSubmission(Refused):
     """The existing record for this submit attempt. Only its first caller can post it."""
 
@@ -193,6 +240,20 @@ def update(rid, fn, media=None):
         if h.put(rec, rev, media):
             return result
     raise StoreError(f"{rid} kept changing on the hub while this tried to change it; try again")
+
+
+def withdraw_untouched(r, reason):
+    """Withdraw a card that never reached Slack and nobody has acted on, so the same card can be submitted again.
+    Anything else is kept and marked post_uncertain. Returns whether it withdrew; use inside update()."""
+    if (r.get("status") != "pending" or r.get("decision") or r.get("calls")
+            or r.get("thread_ts") or len(r["versions"]) != 1):
+        if not r.get("thread_ts"):
+            r["post_uncertain"] = {"at": iso(), "error": reason}
+        return False
+    r["status"] = "withdrawn"
+    r["withdrawn"] = {"text": reason, "at": iso()}
+    event(r, "withdrawn", text=reason)
+    return True
 
 
 def all_records(shared=False, *, open_only=False):
@@ -334,6 +395,8 @@ def send_media(n, files):
     """Send version n's pictures and videos, (key, path) on this machine, to where the cards are kept, each file once
     under its sha256 and extension. Returns how a card's write names them, [{"version", "key", "address"}]: none when
     the cards are kept where files can't go (no record, or a hub from before files), and without a file it refused."""
+    if not files:
+        return []
     h = hub_client()
     if h:
         if not h.health().get("files"):
@@ -556,6 +619,12 @@ def _check_new_ask(new, target, records):
                 and (not new.get("submit_key") or new["submit_key"] != rec.get("submit_key"))):
             continue
         state, rid = rec["status"], rec["id"]
+        if state == "withdrawn" and not rec.get("thread_ts"):
+            continue   # never reached Slack, so there is no thread to continue: withdraw, then submit again
+        if state in IN_PROGRESS and not rec.get("thread_ts"):
+            raise Refused(f"{target} already has {rid} ({state}), which never reached Slack. "
+                          f"Run `approvals recover {rid}`: it attaches the Slack post if there is one, "
+                          f"or says how to withdraw {rid} and submit again.")
         if state in IN_PROGRESS:
             owner = rec.get("reach") or {}
             seat = pods.name(owner.get("seat"))
@@ -627,6 +696,7 @@ def local_create(rec_without_id, media=None):
         raise Refused("This approvals hub does not keep cards in Pod Base.")
     if not target:
         _check_new_ask(rec_without_id, None, ())
+    clock = CREATE_CLOCK.get()
     with locked():
         existing = None
         if rec_without_id.get("submit_key") or target:
@@ -634,10 +704,14 @@ def local_create(rec_without_id, media=None):
                 (held.all(shared=True, fresh=True) if isinstance(held, Record) else held.all(shared=True))
                 if held else local_all(shared=True, fresh=True)
             )
+            if clock:
+                clock.mark("look")
         if rec_without_id.get("submit_key"):
             _check_submit_key(rec_without_id, existing)
         if target:
             _check_new_ask(rec_without_id, target, existing)
+        if clock:
+            clock.check("reading the open cards")
         if held:
             try:
                 return held.create(rec_without_id, media)
@@ -934,12 +1008,13 @@ class Record:
                             return e.code, {"error": text}
                     if e.code == 422:
                         raise Refused(json.loads(text)["error"])
-                    if e.code in RECORD_RETRY_STATUSES and attempt < len(delays) and _is_idempotent_record_call(method, path):
+                    if (e.code in RECORD_RETRY_STATUSES and attempt < len(delays) and _is_idempotent_record_call(method, path)
+                            and _time_for(delays[attempt])):
                         time.sleep(delays[attempt])
                         continue
                     raise StoreError(f"the record refused {method} {path}: {e.code} {text[:300]}")
                 except (urllib.error.URLError, OSError, http.client.HTTPException) as e:
-                    if attempt < len(delays) and (
+                    if attempt < len(delays) and _time_for(delays[attempt]) and (
                         _is_preconnect_error(e)
                         or (_is_idempotent_record_call(method, path) and _is_transient_record_error(e))
                     ):
@@ -1039,6 +1114,9 @@ class Record:
         if shared and not fresh and self.shared[0] is not None:
             if not self.looking.acquire(blocking=False):
                 return self.shared[1]
+        elif (clock := CREATE_CLOCK.get()) is not None:
+            if not self.looking.acquire(timeout=max(clock.left(), 0)):
+                raise clock.gave_up("waiting for another look at the open cards")
         else:
             self.looking.acquire()
         try:

@@ -311,8 +311,8 @@ def here():
     if not sid or not pane:
         return None
     # The shell may be in a work folder; the folder the session started in is the member's.
-    found = command(os.getcwd()) or command(next((cwd for runtime in ("claude", "codex", "agy")
-                                                  for _, s, cwd in transcripts.live_sessions(runtime)
+    runtime = "claude" if env.get("CLAUDE_CODE_SESSION_ID") else "codex" if env.get("CODEX_THREAD_ID") else "agy"
+    found = command(os.getcwd()) or command(next((cwd for _, s, cwd in transcripts.live_sessions(runtime)
                                                   if s == sid.lower()), None))
     if not found:
         return None
