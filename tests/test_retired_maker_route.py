@@ -152,6 +152,8 @@ def test_registered_answer_uses_only_the_current_route(monkeypatch, transferred,
     if scenario == "wrong member":
         route["member"] = "M-9"
     assert core.to_deliver([rec], OLD["machine"], decision_routes={key: route}) == ([], [])
+    if scenario == "offline":
+        assert core.overdue([rec], store.now() + timedelta(minutes=5), {key: route}) == []
     worker.deliver_one(rec["id"], item["ref"])
 
     if scenario == "live":
@@ -177,6 +179,19 @@ def test_a_registered_transfer_cannot_be_claimed_on_the_former_route():
     item["stray"] = True
     assert core.to_deliver([rec], OLD["machine"]) == ([], [])
     assert not core.claim(rec, item["ref"], OLD["machine"])
+
+
+def test_the_current_seat_can_get_the_withdrawal_of_a_queued_approval():
+    rec = make_rec(SAMPLES["reply"], asker=OWNER, reach=dict(OLD), status="declined")
+    rec["taken_back"] = {"at": store.iso(), "by": "Approver"}
+    decision = core.enqueue(rec, "decision", "Deputy approved.")
+    withdrawal = core.enqueue(rec, "taken_back", "The approval was withdrawn.")
+    route = {"registered_asker": True, "member": OWNER, "seat": "area-owner", **CURRENT}
+    routes = {f"{rec['id']}:{ref}": route for ref in (decision, withdrawal)}
+
+    due, _ = core.to_deliver([rec], CURRENT["machine"], decision_routes=routes)
+    assert due == [[rec["id"], withdrawal]]
+    assert not core.registered_direct(rec, rec["outbox"][1], route)
 
 
 @pytest.mark.parametrize("changed", ["name", "terminal_id", "agent_session"])

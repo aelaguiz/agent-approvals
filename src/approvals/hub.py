@@ -266,7 +266,8 @@ class Client:
         self.call("DELETE", f"/records/{rid}")
 
     def due(self, machine):
-        body = self.call("GET", f"/due?machine={machine}")[1]
+        query = urlencode({"machine": machine, "registered_delivery": "1"})
+        body = self.call("GET", f"/due?{query}")[1]
         return body["due"], body["strays"]
 
     def decision_routes(self, items):
@@ -481,6 +482,11 @@ class Handler(BaseHTTPRequestHandler):
                 else:
                     routes = self.server.due_routes(recs)
                 due, strays = core.to_deliver(recs, machine, store.local_reviewer(), store.local_deputy(), routes)
+                if q.get("registered_delivery") != ["1"]:
+                    # An older listener can read an inbox wake as an instruction to type the reply.
+                    registered = {key for key, route in routes.items() if route and (
+                        route.get("registered_transfer") or route.get("registered_asker"))}
+                    due = [[card, ref] for card, ref in due if f"{card}:{ref}" not in registered]
                 return self._send(200, {"due": due, "strays": strays})
             if method == "POST" and parts == ["due"]:
                 items = self._body().get("items")

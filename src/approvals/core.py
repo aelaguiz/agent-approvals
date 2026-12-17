@@ -1907,7 +1907,8 @@ def overdue(records, now, decision_routes=None):
             if ((route or {}).get("registered_asker")
                     or registered_transfer_notice(rec, item) and (not route or route.get("registered_transfer"))):
                 target = registered_destination(rec, item, route)
-                if (target and item.get("registered_asker_wake") != target and not item.get("alarmed_at")
+                if (target and not item.get("registered_inbox")
+                        and item.get("registered_asker_wake") != target and not item.get("alarmed_at")
                         and now - store.parse(item["created"]) >= timedelta(seconds=ALARM_SECONDS)):
                     out.append((rec, item, "the answer has not reached the current registered session"))
                 continue
@@ -2063,7 +2064,8 @@ def registered_destination(rec, item, route):
 
 
 def registered_direct(rec, item, route):
-    if item.get("registered_inbox") or item.get("inbox_only") or item.get("registered_asker_wake"):
+    if (rec.get("taken_back") or item.get("registered_inbox") or item.get("inbox_only")
+            or item.get("registered_asker_wake")):
         return None
     if registered_transfer_matches(rec, item, route):
         if target := registered_session(route):

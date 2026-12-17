@@ -217,6 +217,28 @@ def test_confirm_decision_route_through_the_same_delivery_endpoint(hubbox, monke
         client.decision_routes(candidates)
 
 
+@pytest.mark.parametrize("transferred", [False, True])
+def test_only_current_listeners_receive_registered_inbox_wakes(hubbox, monkeypatch, transferred):
+    client = store.hub_client()
+    rec = make_rec(SAMPLES["reply"], asker="M-2", reach={"machine": "previous"})
+    target = {"member": "M-2", "seat": "area-owner", "machine": "current",
+              "terminal": "terminal", "pane": "pane", "provider_session": "session"}
+    if transferred:
+        rec.update(transferred_from="Previous seat", owner_revision=1)
+        rec["reach"]["seat"] = {"pod": "area", "copy": "owner", "registry_member": "M-2"}
+        target.update(registered_transfer=True, owner_revision=1)
+    else:
+        target["registered_asker"] = True
+    ref = core.enqueue(rec, "answer", "An answer left while its owner was offline.")
+    rec["outbox"][0]["registered_inbox"] = True
+    routes = {f"{rec['id']}:{ref}": target}
+    monkeypatch.setattr(store, "local_all", lambda **kw: [rec])
+    monkeypatch.setattr(store, "decision_routes", lambda *a, **kw: routes)
+
+    assert client.call("GET", "/due?machine=current") == (200, {"due": [], "strays": []})
+    assert client.due("current") == ([[rec["id"], ref]], [])
+
+
 def test_the_reviewer_is_kept_on_the_hub_and_hears_on_its_own_machine(hubbox):
     """The CFO reviews from the laptop; a money card asked from the hub machine is answered to its asker there."""
     store.set_reviewer({"types": ["money"], "reach": {"runtime": "claude", "session_id": "sid-cfo", "machine": "laptop"}})
