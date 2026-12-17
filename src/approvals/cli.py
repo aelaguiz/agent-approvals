@@ -1810,6 +1810,8 @@ def cmd_status(a):
         _die('--continues must name an approval ID, for example AP-1234.')
     if prior == a.id:
         _die(f"{a.id} cannot continue itself. Name the earlier approval.")
+    if a.text == "-":
+        a.text = sys.stdin.read().strip()
     if not a.text and not a.headline and a.part_of is None and not a.stands_alone and not prior:
         _die("Say what happened, or give a --headline, --part-of, --stands-alone or --continues.")
     frame = a.part_of if a.part_of is not None else (None if a.stands_alone else core.UNSET)
@@ -2870,7 +2872,7 @@ def main(argv=None):
 
     s = sub.add_parser("status", help="keep a posted card true in place, with no new version: where it stands after the yes, or what it's part of")
     s.add_argument("id")
-    s.add_argument("text", nargs="?", help="what happened, e.g. 'Built, and live for half of new users'")
+    s.add_argument("text", nargs="?", help="what happened, or - to read the text from standard input")
     s.add_argument("--part", help="the row of a set it is about, by number (1, 2, 3) or id")
     k = s.add_mutually_exclusive_group()
     k.add_argument("--next", action="store_true", help="what comes next, shown with ⏳ until a later line")
