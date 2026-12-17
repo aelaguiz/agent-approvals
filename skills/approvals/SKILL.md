@@ -64,7 +64,7 @@ The title tells the reader what their yes authorizes. Use *Why* to give them the
 
 Take them to the moment you saw a reason to act. What drew your attention, what did you find, and what happens if we leave it alone? Explain why you’d choose this option, including the strongest reason to hesitate if it could change the decision. If you’re back for another yes, explain what changed since the last one. Give the facts that matter in this case. You don’t need to answer a checklist.
 
-Worked examples from real cards, each a weak *Why* beside a strong one, are in your workspace's pod skill under "Asking the founder".
+Worked examples from real cards, each a weak *Why* beside a strong one, are in your workspace's pod skill: `$pod-system`, `references/asking-the-founder.md`, under "Why is this worth doing? Examples."
 
 Before sending, read just the title and *Why* with the thread closed. Wherever the reader would have to ask “Which one?”, “What happened?” or “Why would I pick that?”, put the missing fact there.
 
