@@ -104,6 +104,66 @@ def test_a_route_for_another_maker_does_not_apply():
     assert core.registered_asker_destination(rec, item, dict(owner_route(**CURRENT), asker="M-9")) is None
 
 
+@pytest.mark.parametrize("transferred", [False, True], ids=["moved asker", "transferred card"])
+@pytest.mark.parametrize("scenario", ["live", "offline", "moved again", "wrong member"])
+def test_registered_answer_uses_only_the_current_route(monkeypatch, transferred, scenario):
+    rec = make_rec(SAMPLES["reply"], asker=OWNER, reach=dict(OLD), status="approved")
+    if transferred:
+        rec.update(transferred_from="Old seat", owner_revision=1)
+        rec["reach"]["seat"] = {"pod": "area", "copy": "owner", "registry_member": OWNER}
+        route = {"registered_transfer": True, "owner_revision": 1, "member": OWNER, "seat": "area-owner"}
+    else:
+        route = {"registered_asker": True, "member": OWNER, "seat": "area-owner"}
+    # The incidents had expiry notices. They need the same recipient as decisions.
+    core.enqueue(rec, "expired", "The approval card expired.")
+    item = rec["outbox"][0]
+    key = f"{rec['id']}:{item['ref']}"
+    worker = object.__new__(listener.Listener)
+    worker.me = CURRENT["machine"]
+    monkeypatch.setattr(store, "load", lambda rid: rec)
+    monkeypatch.setattr(store, "update", lambda rid, change: change(rec))
+    monkeypatch.setattr(router, "deliver", lambda *a, **kw: pytest.fail("used the original address"))
+    monkeypatch.setattr(store, "decision_routes", lambda *a, **kw: {key: route})
+    prompts = []
+
+    def sender(target):
+        def send(prompt, authorized):
+            if scenario == "moved again":
+                route["provider_session"] = "different-session"
+            if not authorized():
+                return False
+            prompts.append((target["provider_session"], prompt))
+            return True
+        return send
+
+    monkeypatch.setattr(router, "job_decision_sender", sender)
+    if scenario == "offline":
+        assert core.to_deliver([rec], OLD["machine"], decision_routes={key: route}) == ([], [])
+        assert core.to_deliver([rec], worker.me, decision_routes={key: route}) == ([], [])
+        assert core.overdue([rec], store.now() + timedelta(minutes=5), {key: route}) == []
+        worker.keep_offline_answers([rec], {key: route})
+        assert item["registered_inbox"]
+
+    route.update(CURRENT)
+    if scenario == "wrong member":
+        route["member"] = "M-9"
+    assert core.to_deliver([rec], OLD["machine"], decision_routes={key: route}) == ([], [])
+    worker.deliver_one(rec["id"], item["ref"])
+
+    if scenario == "live":
+        assert prompts == [(CURRENT["provider_session"], item["text"])]
+        assert item["delivered_at"]
+    elif scenario == "offline":
+        worker.deliver_one(rec["id"], item["ref"])
+        assert len(prompts) == 1
+        assert "has an answer waiting. Run `approvals inbox`" in prompts[0][1]
+        assert not item.get("delivered_at")
+    else:
+        assert not prompts
+        assert not item.get("job_decision_target")
+        assert not item.get("delivered_at")
+
+
 def test_a_live_makers_bounce_keeps_its_route():
     rec, item = bounced_card()
     item.pop("inbox_only")

@@ -1808,7 +1808,7 @@ def just_typed(item):
 
 def requeue_return(item):
     for key in ("return_owner_revision", "return_receipt", "sent_at", "typed_at", "inbox_only", "stray",
-                "noted_failure", "waiting_for_agent"):
+                "noted_failure", "waiting_for_agent", "registered_inbox", "registered_asker_wake"):
         item.pop(key, None)
     item.update(attempts=0, next_try=store.iso())
 
@@ -1904,11 +1904,12 @@ def overdue(records, now, decision_routes=None):
             route = decision_routes.get(f"{rec['id']}:{item['ref']}")
             if (route or {}).get("obsolete"):
                 continue
-            if (route or {}).get("registered_asker"):
-                target = registered_asker_destination(rec, item, route)
+            if ((route or {}).get("registered_asker")
+                    or registered_transfer_notice(rec, item) and (not route or route.get("registered_transfer"))):
+                target = registered_destination(rec, item, route)
                 if (target and item.get("registered_asker_wake") != target and not item.get("alarmed_at")
                         and now - store.parse(item["created"]) >= timedelta(seconds=ALARM_SECONDS)):
-                    out.append((rec, item, "the answer is waiting and the current registered session has not been prompted"))
+                    out.append((rec, item, "the answer has not reached the current registered session"))
                 continue
             if (item.get("to") or replies_in_record(rec, item) and not item.get("job_decision_target")
                     or needs_job_route(rec, item) and process_owns_route(route)
@@ -1958,7 +1959,7 @@ def needs_job_route(rec, item):
     # The registered recipient owns the entire requester queue, including
     # a bounce or unread expiry ahead of the next human comment.
     reach = rec.get("reach") or {}
-    if (reach.get("seat") or {}).get("registry_member"):
+    if registered_transfer_notice(rec, item):
         return True
     if registered_asker_notice(rec, item):
         return True
@@ -2005,13 +2006,17 @@ def process_comment_event(rec, item):
 def registered_asker_notice(rec, item):
     # A bounce is asked about only while the card is bounced. Only a retired maker's route names one.
     return (bool(rec.get("asker")) and not item.get("to")
-            and (item["kind"] in REPLIES | {"decision", "taken_back"}
+            and (item["kind"] in REPLIES | {"decision", "taken_back", "expired"}
                  or item["kind"] == "bounced" and rec.get("status") == "bounced")
             and not rec.get("transferred_from") and not replies_in_record(rec, item))
 
 
 def registered_asker_unread(rec, item):
-    return (registered_asker_notice(rec, item) and not suppressed(rec, item)
+    return registered_asker_notice(rec, item) and registered_unread(rec, item)
+
+
+def registered_unread(rec, item):
+    return (not suppressed(rec, item)
             and not (item["kind"] == "decision" and rec.get("taken_back"))
             and not sent(item) and not item.get("acked_at")
             and not item.get("typed_at") and not item.get("job_decision_obsolete_at")
@@ -2026,9 +2031,54 @@ def registered_asker_destination(rec, item, route):
     if "choice_event" in route and (route["choice_event"] != item.get("decision_event")
                                     or route["version"] != len(rec["versions"]) or rec["status"] != "approved"):
         return None
-    fields = ("member", "seat", "machine", "terminal", "pane", "provider_session")
+    return registered_session(route)
+
+
+REGISTERED_SESSION_FIELDS = ("member", "seat", "machine", "terminal", "pane", "provider_session")
+
+
+def registered_session(route):
+    fields = REGISTERED_SESSION_FIELDS
     if all(route.get(key) for key in fields):
         return {key: route[key] for key in fields}
+
+
+def registered_transfer_notice(rec, item):
+    return (not item.get("to") and bool(rec.get("transferred_from"))
+            and bool(((rec.get("reach") or {}).get("seat") or {}).get("registry_member")))
+
+
+def registered_transfer_matches(rec, item, route):
+    seat = (rec.get("reach") or {}).get("seat") or {}
+    return (registered_transfer_notice(rec, item) and registered_unread(rec, item)
+            and (route or {}).get("registered_transfer")
+            and route.get("owner_revision") == rec.get("owner_revision")
+            and route.get("member") == seat.get("registry_member") and route.get("seat") == pods.name(seat))
+
+
+def registered_destination(rec, item, route):
+    if registered_transfer_matches(rec, item, route):
+        return registered_session(route)
+    return registered_asker_destination(rec, item, route)
+
+
+def registered_direct(rec, item, route):
+    if item.get("registered_inbox") or item.get("inbox_only") or item.get("registered_asker_wake"):
+        return None
+    if registered_transfer_matches(rec, item, route):
+        if target := registered_session(route):
+            return dict(target, registered_transfer=True, owner_revision=route["owner_revision"])
+    elif (route or {}).get("registered_asker") and "asker" not in route and "choice_event" not in route:
+        return registered_asker_destination(rec, item, route)
+
+
+def registered_offline(rec, item, route):
+    if not route or route.get("machine") or item.get("registered_inbox"):
+        return False
+    if registered_transfer_matches(rec, item, route):
+        return True
+    return (route.get("registered_asker") and route.get("member") == rec.get("asker")
+            and "asker" not in route and "choice_event" not in route and registered_asker_unread(rec, item))
 
 
 def inbox_choice_ack(rec, item, session):
@@ -2112,7 +2162,7 @@ def decision_candidates(records):
             reply_timestamp = item["kind"] in REPLIES and item.get("react_ts")
             if needs_job_route(rec, item) and (process_pending or (
                 not item.get("delivered_at") and not item.get("job_decision_obsolete_at")
-                and (registered_asker_notice(rec, item)
+                and (registered_asker_notice(rec, item) or registered_transfer_notice(rec, item)
                      or item.get("decision_event") is not None or reply_timestamp or process_origin(rec)
                      or item.get("stray") or item is head and due(item))
             )):
@@ -2141,10 +2191,15 @@ def to_deliver(records, machine, reviewer=None, deputy=None, decision_routes=Non
                 destination = None   # The process inbox owns delivery.
             elif route and route.get("obsolete"):
                 destination = config.hub()
-            elif (route or {}).get("registered_asker") and not item.get("job_decision_target"):
-                # Reconcile any answer already offered on the old route. New
-                # notices for the registered asker are picked up below.
-                destination = machine_of(rec) if sent(item) or item.get("acked_at") else None
+            elif item.get("job_decision_target"):
+                destination = target.get("machine")
+            elif (route or {}).get("registered_asker"):
+                direct = registered_direct(rec, item, route)
+                destination = direct["machine"] if direct else (
+                    machine_of(rec) if sent(item) or item.get("acked_at") else None)
+            elif registered_transfer_notice(rec, item) and (not route or route.get("registered_transfer")):
+                direct = registered_direct(rec, item, route)
+                destination = direct["machine"] if direct else None
             elif target is not None:
                 destination = target.get("machine")
             elif replies_in_record(rec, item):
@@ -2164,8 +2219,9 @@ def to_deliver(records, machine, reviewer=None, deputy=None, decision_routes=Non
             route = decision_routes.get(f"{rec['id']}:{i['ref']}")
             if needs_job_route(rec, i) and process_owns_route(route):
                 continue
-            target = registered_asker_destination(rec, i, route)
-            if target and target["machine"] == machine and i.get("registered_asker_wake") != target:
+            target = registered_destination(rec, i, route)
+            if (target and not registered_direct(rec, i, route)
+                    and target["machine"] == machine and i.get("registered_asker_wake") != target):
                 due_now.append([rec["id"], i["ref"]])
             # The listener's in-memory confirmation may have timed out or restarted.
             # Only the original machine can check the receipt. Never type a second copy.

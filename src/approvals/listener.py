@@ -1019,12 +1019,29 @@ class Listener:
             route = routes.get(key) or {}
             routes[key] = {**route, "process_notice": receipt} if "process_notice" in route else receipt
         self.keep_process_receipts(candidates, routes)
+        self.keep_offline_answers(records, routes)
         # A dashboard answer is deliverable even when its card has no Slack post.
         # to_deliver itself skips unposted cards without an outbox.
         due, strays = core.to_deliver(records, self.me, store.reviewer(), store.deputy(), routes)
         self.queue(due)
         self.take_strays(strays)
         self.clear_waiting([r for r in records if r.get("waiting_shown")])
+
+    @staticmethod
+    def keep_offline_answers(records, routes):
+        for rec in records:
+            rid = rec["id"]
+            offline = {item["ref"]: route for item in rec.get("outbox", [])
+                       if core.registered_offline(rec, item, route := routes.get(f"{rid}:{item['ref']}"))}
+            if not offline:
+                continue
+
+            def keep(doc):
+                for item in doc["outbox"]:
+                    if core.registered_offline(doc, item, offline.get(item["ref"])):
+                        item["registered_inbox"] = True
+
+            store.update(rid, keep)
 
     @staticmethod
     def keep_process_receipts(candidates, routes):
@@ -1175,12 +1192,21 @@ class Listener:
                             item["return_owner_revision"])
             return
         if core.needs_job_route(rec, item) and not item.get("delivered_at"):
-            if (route or {}).get("registered_asker") and not item.get("job_decision_target"):
+            if item.get("job_decision_target"):
+                self.deliver_job_decision(rec, item, route or {})
+                return
+            if core.registered_direct(rec, item, route):
+                self.deliver_job_decision(rec, item, route, registered=True)
+                return
+            if (route or {}).get("registered_asker"):
                 if (item.get("acked_at") or item.get("seen_by_agent")
                         or item.get("sent_at") and router.already_delivered(rec.get("reach") or {}, ref)):
                     self.record(rid, ref, router.Result("delivered", "confirmed on the original route"))
                 else:
                     self.wake_registered_asker(rec, item, route)
+                return
+            if core.registered_transfer_notice(rec, item) and (not route or route.get("registered_transfer")):
+                self.wake_registered_asker(rec, item, route)
                 return
             if route is not None or item.get("job_decision_target") or item.get("job_decision_obsolete_at"):
                 self.deliver_job_decision(rec, item, route or {})
@@ -1251,7 +1277,7 @@ class Listener:
 
     def wake_registered_asker(self, rec, item, route):
         rid, ref = rec["id"], item["ref"]
-        target = core.registered_asker_destination(rec, item, route)
+        target = core.registered_destination(rec, item, route)
         if not target or target["machine"] != self.me or item.get("registered_asker_wake") == target:
             return
         sender = router.job_decision_sender(target)
@@ -1266,11 +1292,12 @@ class Listener:
             doc = store.load(rid)
             row = current(doc)
             return (row is not None and row.get("registered_asker_wake") != target
-                    and core.registered_asker_destination(doc, row, fresh) == target)
+                    and not core.registered_direct(doc, row, fresh)
+                    and core.registered_destination(doc, row, fresh) == target)
 
         def mark_prompted(doc):
             row = current(doc)
-            if row is not None and core.registered_asker_destination(doc, row, route) == target:
+            if row is not None and core.registered_destination(doc, row, route) == target:
                 row["registered_asker_wake"] = target
 
         prompt = f"[Approvals] {rid} has an answer waiting. Run `approvals inbox` to read it."
@@ -1280,7 +1307,7 @@ class Listener:
             store.update(rid, mark_prompted)
             log.info("%s %s: prompted the current registered asker to check approvals inbox", rid, ref)
 
-    def deliver_job_decision(self, rec, item, route):
+    def deliver_job_decision(self, rec, item, route, *, registered=False):
         rid, ref = rec["id"], item["ref"]
         if item.get("job_decision_obsolete_at") or core.suppressed(rec, item):
             return
@@ -1294,7 +1321,9 @@ class Listener:
             store.update(rid, retire)
             return
         pinned = item.get("job_decision_target")
-        target = job_destination(pinned or route)
+        target = core.registered_direct(rec, item, route) if registered else job_destination(pinned or route)
+        if not target:
+            return
         if target.get("registered_transfer") and not pinned and target["owner_revision"] != rec.get("owner_revision"):
             return
         if target.get("machine") != self.me:
@@ -1318,6 +1347,8 @@ class Listener:
                 return False
             if target.get("registered_transfer") and doc.get("owner_revision") != target["owner_revision"]:
                 return False
+            if registered and core.registered_direct(doc, current, route) != target:
+                return False
             current.update(job_decision_target=target, sent_at=store.iso())
             if "process_notice" in route and not current.get("process_route"):
                 current["process_notice_pending"] = True
@@ -1332,9 +1363,22 @@ class Listener:
                 current.pop("job_decision_target")
                 current.pop("sent_at")
 
-        text = item["text"] if target.get("registered_transfer") else self.job_decision_prompt(rec, item, target)
+        def authorized():
+            fresh = self.job_decision_route(rid, ref)
+            if not registered:
+                return job_destination(fresh) == target
+            doc = store.load(rid)
+            current = next((row for row in doc["outbox"] if row["ref"] == ref), None)
+            if (not current or current.get("job_decision_target") != target
+                    or doc.get("owner_revision", 0) != rec.get("owner_revision", 0)
+                    or current.get("delivered_at") or current.get("acked_at") or current.get("seen_by_agent")):
+                return False
+            unclaimed = {key: value for key, value in current.items() if key not in ("job_decision_target", "sent_at")}
+            return core.registered_direct(doc, unclaimed, fresh) == target
+
+        text = item["text"] if registered or target.get("registered_transfer") else self.job_decision_prompt(rec, item, target)
         try:
-            sent = sender(text, lambda: job_destination(self.job_decision_route(rid, ref)) == target)
+            sent = sender(text, authorized)
         except store.StoreError:
             store.update(rid, release)
             raise
@@ -2002,11 +2046,14 @@ class Listener:
             route = decisions.get(key) or routes.get(key)
             if (route or {}).get("obsolete"):
                 continue
+            registered = (route or {}).get("registered_asker") or (route or {}).get("registered_transfer")
+            if registered:
+                route = self.job_decision_route(rid, ref)
 
             def mark(r):
                 i = next(i for i in r["outbox"] if i["ref"] == ref)
-                if (route or {}).get("registered_asker"):
-                    target = core.registered_asker_destination(r, i, route)
+                if registered:
+                    target = core.registered_destination(r, i, route)
                     if i.get("alarmed_at") or not target or i.get("registered_asker_wake") == target:
                         return None
                 elif (i.get("alarmed_at") or i.get("delivered_at") or i.get("seen_by_agent")
@@ -2022,7 +2069,8 @@ class Listener:
                 continue
             r, i = marked
             age = int((now - store.parse(i["created"])).total_seconds())
-            machine = core.machine_of(r)
+            target = core.registered_destination(r, i, route)
+            machine = target["machine"] if target else core.machine_of(r)
             name = i.get("answerer") or core.who(r)
             line = lambda: (f"🚨 {name}'s answer on {rid} ({core.one_line(r['title'])}) hasn't reached "
                             f"{core.one_line(r['agent'])} after {age} seconds: {core.one_line(reason)}."

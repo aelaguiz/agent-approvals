@@ -256,6 +256,8 @@ The page shows each card's state, latest status and screens, with one viewer acr
 
 [docs/design.md](docs/design.md) covers the cards, the thread, how each answer is routed back to its session, and what happens when a session has closed or moved.
 
+Answers to registered seats follow the card's current owner and the owner's current session. When an answer arrives while the seat is offline, the next session gets a prompt to run `approvals inbox`.
+
 - **Records:** one JSON file per request in `~/.approvals/requests/`, on the hub.
 - **Log:** `~/.approvals/logs/listener.log`, on each machine.
 - **The lists:** the default approver's newest list and what it lists in `~/.approvals/digest.json`, and `~/.approvals/digest-<name>.json` for each named approver, on the hub.

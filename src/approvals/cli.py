@@ -2476,12 +2476,10 @@ def cmd_inbox(a):
         return _owns_card(rec, me)
 
     def registered_transfer_here(rec, item, route):
-        if not (route or {}).get("registered_transfer") or item.get("job_decision_target"):
-            return False
-        if route.get("owner_revision") != rec.get("owner_revision"):
+        if not core.registered_transfer_matches(rec, item, route):
             return False
         fields = ("member", "seat", "terminal", "machine", "pane", "provider_session")
-        return (all(route.get(key) for key in fields)
+        return (bool(core.registered_session(route))
                 and tuple(route[key] for key in fields) == identity)
 
     def route_refs(rec, theirs):
