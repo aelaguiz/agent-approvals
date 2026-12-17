@@ -8,6 +8,7 @@ import time
 from pathlib import Path
 
 from . import cards, journey
+from .launch_evidence import run_direct
 
 def lines(v, pad="  "):
     if isinstance(v, list): return "\n".join(pad + "- " + str(x) for x in v)
@@ -514,9 +515,9 @@ def run(brief_text, reader, company=None):
             remaining = 300 - (time.monotonic() - start)
             if remaining <= 0:
                 return pooled
-            direct = run_it(cmd, remaining)
+            direct = run_direct(cmd, cwd=directory, input_text=brief_text, env=env, timeout=remaining)
             if direct.returncode:
                 direct.stderr = (f"Pooled attempt:\n{pooled.stdout or ''}\n{pooled.stderr or ''}\n"
                                  f"Direct attempt:\n{direct.stdout or ''}\n{direct.stderr or ''}")
             return direct
-        return run_it(cmd)
+        return run_direct(cmd, cwd=directory, input_text=brief_text, env=env, timeout=300)

@@ -131,6 +131,8 @@ def test_reader_command_and_isolation(which, monkeypatch):
         calls.append((cmd, kw))
         return result
     monkeypatch.setattr(reader.subprocess, "run", fake_run)
+    monkeypatch.setattr(reader, "run_direct", lambda cmd, input_text, **kw:
+                        fake_run(cmd, input=input_text, capture_output=True, text=True, **kw))
     assert reader.run("the brief", which) is result
     assert len(calls) == 1
     cmd, kw = calls[0]
@@ -185,6 +187,7 @@ def test_read_fallbacks_keep_the_selected_workspace_and_standalone_seat(folder, 
         return subprocess.CompletedProcess(cmd, int(cmd[0] != "claude"), stdout="read\n", stderr="")
 
     monkeypatch.setattr(reader.subprocess, "run", run)
+    monkeypatch.setattr(reader, "run_direct", run)
     Path("card.json").write_text("{}")
     cli.main(["read", "card.json"])
     assert calls == ["aim", "codex", "claude"]
@@ -201,6 +204,8 @@ def test_codex_reader_uses_the_machines_own_login_when_ai_manager_refuses(monkey
         calls.append((cmd, kw))
         return pooled if cmd[0] == "aim" else direct
     monkeypatch.setattr(reader.subprocess, "run", fake_run)
+    monkeypatch.setattr(reader, "run_direct", lambda cmd, input_text, **kw:
+                        fake_run(cmd, input=input_text, capture_output=True, text=True, **kw))
     assert reader.run("the brief", "codex") is direct
     assert len(calls) == 2
     assert [cmd[0] for cmd, _ in calls] == ["aim", "codex"] and calls[0][0][4:] == calls[1][0][1:]
@@ -214,6 +219,7 @@ def test_codex_reader_reports_both_failures(monkeypatch):
     results = iter([pooled, direct])
     monkeypatch.setattr(reader.shutil, "which", lambda name: "aim")
     monkeypatch.setattr(reader.subprocess, "run", lambda *args, **kwargs: next(results))
+    monkeypatch.setattr(reader, "run_direct", lambda *args, **kwargs: next(results))
     result = reader.run("the brief", "codex")
     assert result is direct and result.returncode == 2
     assert result.stderr.index("pooled output") < result.stderr.index("direct output")
@@ -230,6 +236,8 @@ def test_codex_reader_does_not_fallback_when_budget_is_gone(monkeypatch):
         calls.append(cmd)
         return pooled
     monkeypatch.setattr(reader.subprocess, "run", fake_run)
+    monkeypatch.setattr(reader, "run_direct", lambda cmd, input_text, **kw:
+                        fake_run(cmd, input=input_text, capture_output=True, text=True, **kw))
     assert reader.run("the brief", "codex") is pooled
     assert len(calls) == 1
 
@@ -245,6 +253,8 @@ def test_codex_reader_propagates_timeout(monkeypatch, attempt):
             raise error
         return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="failed")
     monkeypatch.setattr(reader.subprocess, "run", fake_run)
+    monkeypatch.setattr(reader, "run_direct", lambda cmd, input_text, **kw:
+                        fake_run(cmd, input=input_text, capture_output=True, text=True, **kw))
     with pytest.raises(subprocess.TimeoutExpired) as exc:
         reader.run("the brief", "codex")
     assert exc.value is error and len(calls) == attempt + 1
@@ -276,6 +286,7 @@ def test_readers_run_together_and_results_are_in_file_order(tmp_path, monkeypatc
     monkeypatch.setattr(config, "ROOT", config.HOME)
     monkeypatch.setattr(reader.shutil, "which", lambda name: None)
     monkeypatch.setattr(reader.subprocess, "run", fake_run)
+    monkeypatch.setattr(reader, "run_direct", lambda cmd, input_text, **kw: fake_run(cmd, input=input_text, **kw))
     monkeypatch.setenv("CLAUDECODE", "1")
     monkeypatch.delenv("SLACK_BOT_TOKEN", raising=False)
     monkeypatch.delenv("SLACK_APP_TOKEN", raising=False)
