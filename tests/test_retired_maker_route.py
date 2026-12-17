@@ -164,6 +164,28 @@ def test_registered_answer_uses_only_the_current_route(monkeypatch, transferred,
         assert not item.get("delivered_at")
 
 
+@pytest.mark.parametrize("changed", ["name", "terminal_id", "agent_session"])
+def test_registered_sender_refuses_a_pane_that_changed_after_lookup(monkeypatch, changed):
+    target = owner_route(**CURRENT)
+    agent = {"name": target["seat"], "terminal_id": target["terminal"], "pane_id": target["pane"],
+             "agent": "codex", "agent_session": {"value": target["provider_session"]}}
+
+    class Terminal:
+        def __init__(self, _):
+            pass
+
+        def call(self, noun, verb, pane, *args, **kwargs):
+            assert (noun, verb, pane) == ("agent", "get", target["pane"])
+            return {"result": {"agent": agent}}
+
+    monkeypatch.setattr(router, "herdr_sessions", lambda: ["current"])
+    monkeypatch.setattr(router, "Herdr", Terminal)
+    send = router.job_decision_sender(target)
+    assert send is not None
+    agent[changed] = {"value": "different-session"} if changed == "agent_session" else "different"
+    assert not send("This answer must stay in the inbox.", lambda: True)
+
+
 def test_a_live_makers_bounce_keeps_its_route():
     rec, item = bounced_card()
     item.pop("inbox_only")
