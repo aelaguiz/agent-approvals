@@ -2,10 +2,13 @@
 import functools
 import html
 import os
+import random
 import re
 import subprocess
 import time
 import urllib.request
+from http.client import RemoteDisconnected
+from urllib.error import URLError
 from pathlib import Path
 from urllib.parse import urlparse, parse_qs
 
@@ -94,6 +97,43 @@ def update(ts, blocks, text, channel_id=None):
         lambda: client().chat_update(channel=channel_id or channel(), ts=ts, blocks=blocks, text=text),
         has_media=_has_slack_file(blocks),
     )
+
+
+class RedrawRetry(RuntimeError):
+    """A redraw may retry the latest saved card after this delay."""
+
+    def __init__(self, error, delay, quick_retries):
+        super().__init__(str(error))
+        self.delay = delay
+        self.quick_retries = quick_retries
+
+
+@functools.lru_cache(maxsize=1)
+def redraw_client():
+    # Retries belong to the card's worker, which rereads the card before sending
+    # again. The SDK would otherwise resend the old blocks after Retry-After.
+    return WebClient(token=config.bot_token(), retry_handlers=[])
+
+
+def redraw_update(ts, blocks, text, channel_id=None):
+    try:
+        redraw_client().chat_update(channel=channel_id or channel(), ts=ts, blocks=blocks, text=text)
+    except SlackApiError as error:
+        if getattr(error.response, "status_code", None) == 429:
+            headers = error.response.headers or {}
+            after = next((value for key, value in headers.items() if key.lower() == "retry-after"), "1")
+            if isinstance(after, (list, tuple)):
+                after = next(iter(after), "1")
+            try:
+                delay = max(0, int(after))
+            except (ValueError, TypeError):
+                delay = 1
+            raise RedrawRetry(error, delay + random.random(), 5) from error
+        if _is_retryable_media_error(error, has_media=_has_slack_file(blocks)):
+            raise RedrawRetry(error, 2, 7) from error
+        raise
+    except (URLError, ConnectionResetError, RemoteDisconnected) as error:
+        raise RedrawRetry(error, .5 + random.random(), 1) from error
 
 
 def note(thread_ts, text, channel_id=None, sender=None):

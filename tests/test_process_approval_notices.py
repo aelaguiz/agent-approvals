@@ -510,6 +510,18 @@ def test_a_comment_nobody_answered_in_two_weeks_stops_being_looked_up(monkeypatc
     assert not core.decision_candidates([rec])
 
 
+def test_delivered_comment_with_only_a_process_route_remains_in_the_delivery_index(monkeypatch):
+    rec = make_rec(dict(SAMPLES["reply"], about="ST-8"),
+                   reach={"machine": "old", "session_id": "old-session"})
+    monkeypatch.setattr(store, "update", lambda _, fn: fn(rec))
+    item = routed_comment(rec, 41, "dashboard")
+    item["delivered_at"] = store.iso()
+    assert not item.get("process_notice_pending") and not item.get("job_decision_target")
+    snapshot = [rec]
+    assert store.delivery_records(snapshot) == [rec]
+    assert core.decision_candidates(store.delivery_records(snapshot)) == [{"card": rec["id"], "ref": item["ref"]}]
+
+
 def test_native_answer_marks_the_routed_comment_and_retires_its_hub_warning(monkeypatch):
     rec = make_rec(dict(SAMPLES["reply"], about="ST-8"), thread_ts="1.1")
     monkeypatch.setattr(store, "update", lambda _, fn: fn(rec))

@@ -406,12 +406,14 @@ def test_standing_deputy_notice_keeps_the_original_transcript_until_confirmed(mo
         assert core.next_item(rec, "deputy") is item
 
 
-def test_listener_carries_deputy_call_bounce_without_slack_refresh(monkeypatch):
+def test_listener_carries_deputy_call_bounce_and_schedules_only_a_dirty_refresh(monkeypatch):
     rec = _make_rec("AP-5823")
     later_calls = []
 
     L = listener.Listener.__new__(listener.Listener)
     L.later = lambda fn: later_calls.append(fn)
+    refreshed = []
+    L.try_refresh = lambda rid, **kwargs: refreshed.append((rid, kwargs))
 
     monkeypatch.setattr(core, "who", lambda r: "Founder")
     monkeypatch.setattr(core, "tell_reviewer", lambda *a, **k: None)
@@ -433,7 +435,9 @@ def test_listener_carries_deputy_call_bounce_without_slack_refresh(monkeypatch):
     assert rec["status"] == "bounced"
     assert rec["events"][-1]["kind"] == "bounced"
     assert any(e["kind"] == "call" and e.get("answer") == 99 for e in rec["events"])
-    assert later_calls == []
+    assert len(later_calls) == 1 and not refreshed
+    later_calls[0]()
+    assert refreshed == [(rec["id"], {"only_dirty": True})]
 
 
 def test_record_policy_call_uses_defined_hub_timeout(monkeypatch):
