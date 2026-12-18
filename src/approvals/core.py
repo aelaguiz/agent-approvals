@@ -2156,6 +2156,10 @@ def decision_candidates(records):
             process_pending = not item.get("process_route") and (
                 item.get("process_notice_pending") or job.get("process_notice") or job and process_origin(rec)
             )
+            # A delivered notice is still a candidate if its process has to claim it or report a reply.
+            # Ordinary delivery history needs no route lookup.
+            if item.get("delivered_at") and not (process_pending or item.get("process_route")):
+                continue
             reply_timestamp = item["kind"] in REPLIES and item.get("react_ts")
             if needs_job_route(rec, item) and (process_pending or awaiting_reply(rec, item) or (
                 not item.get("delivered_at") and not item.get("job_decision_obsolete_at")
@@ -2178,7 +2182,10 @@ def to_deliver(records, machine, reviewer=None, deputy=None, decision_routes=Non
     decision_routes = decision_routes or {}
     deputy_target = deputy_destination(deputy)
     for rec in records:
-        if not rec.get("thread_ts") and not rec.get("outbox"):
+        # An already delivered notice cannot be due, need a return receipt, or be claimed as a stray.
+        # Most of the shared snapshot is delivery history, and every remote machine polls this path.
+        outbox = rec.get("outbox", [])
+        if not any(not item.get("delivered_at") for item in outbox):
             continue
         item = next_item(rec)
         has_route = not rec.get("transferred_from") or (rec.get("reach") or {}).get("session_id")
@@ -2205,15 +2212,19 @@ def to_deliver(records, machine, reviewer=None, deputy=None, decision_routes=Non
             if destination == machine:
                 due_now.append([rec["id"], item["ref"]])
         for to, role in (("reviewer", reviewer), ("deputy", deputy if rec.get("target") is None else None)):
+            if not role:
+                continue
             item = next_item(rec, to)
-            if not role or not item or not due(item):
+            if not item or not due(item):
                 continue
             current_deputy = to == "deputy" and appointed_deputy(role)
             here = (deputy_target and deputy_target["machine"] == machine if current_deputy
                     else one_machine or role["reach"].get("machine") == machine)
             if here:
                 due_now.append([rec["id"], item["ref"]])
-        for i in rec.get("outbox", []):
+        for i in outbox:
+            if i.get("delivered_at"):
+                continue
             route = decision_routes.get(f"{rec['id']}:{i['ref']}")
             if needs_job_route(rec, i) and process_owns_route(route):
                 continue

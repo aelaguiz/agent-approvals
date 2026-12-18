@@ -166,3 +166,23 @@ def test_socket_watches_named_channel_and_keeps_threads_in_each_channel_distinct
     monkeypatch.setattr(L, "poll_thread", lambda rec: polled.append(rec["id"]))
     L.poll_once()
     assert set(polled) == {"AP-0001", "AP-0002"} and polled[0] == "AP-0002"
+
+
+def test_poll_resolves_each_watched_approver_once_per_pass(named, monkeypatch):
+    records = [make_rec(SAMPLES["money"], id=f"AP-{n:04d}", thread_ts=f"{n}.1", target=target)
+               for n, target in enumerate([None, None, "alex", "alex"], 1)]
+    for rec in records:
+        store.save(rec)
+    hub = listener.Listener()
+    reads = []
+    original = config.card_target
+
+    def target(rec):
+        reads.append(rec.get("target"))
+        return original(rec)
+
+    monkeypatch.setattr(config, "card_target", target)
+    monkeypatch.setattr(hub, "poll_thread", lambda rec: None)
+    hub.poll_once()
+    hub.poll_once()
+    assert reads.count(None) == reads.count("alex") == 2

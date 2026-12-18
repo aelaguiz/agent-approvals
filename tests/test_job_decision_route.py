@@ -6,6 +6,25 @@ from samples import SAMPLES
 from test_cards_store import make_rec
 
 
+def test_delivered_history_does_not_need_route_lookup(monkeypatch):
+    rec = make_rec(dict(SAMPLES["reply"], about="ST-980"))
+    core.enqueue(rec, "decision", "Earlier answer")
+    old = rec["outbox"][-1]
+    old["delivered_at"] = store.iso()
+    core.enqueue(rec, "comment", "Next reply")
+    new = rec["outbox"][-1]
+    checked = []
+    original = core.needs_job_route
+
+    def check(card, item):
+        checked.append(item["ref"])
+        return original(card, item)
+
+    monkeypatch.setattr(core, "needs_job_route", check)
+    assert core.decision_candidates([rec]) == [{"card": rec["id"], "ref": new["ref"]}]
+    assert checked == [new["ref"]]
+
+
 @pytest.mark.parametrize("record_only", [False, True])
 def test_job_decision_wakes_current_lead_once(monkeypatch, record_only):
     settings = config.settings() | {"hub": "earlier"}
