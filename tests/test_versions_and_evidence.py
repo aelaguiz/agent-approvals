@@ -281,7 +281,7 @@ def test_waiting_on_someone_else_shows_on_the_card_and_keeps_it_off_the_morning_
 def test_a_card_without_a_why_is_refused_and_says_what_goes_in_it():
     card = dict(SAMPLES["money"]); card.pop("why")
     errs = cards.validate(card)
-    assert any(e.startswith("why is required") and "what the business gets" in e for e in errs)
+    assert any(e.startswith("why is required") and "judgment you gained by doing the work" in e for e in errs)
 
 
 def test_revision_shows_what_changed_before_why():

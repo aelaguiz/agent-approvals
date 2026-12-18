@@ -11,7 +11,7 @@ Contents: [Fields](#fields) · [What goes on the card](#what-goes-on-the-card-an
 | `type` | One of the types below. It sets the card's icon, its button labels and its default deadline. |
 | `meta_audit` | The five-block audit required for [Meta ad actions](#meta_action). It shows which ads change, the money at stake, the rule that decides the call, and the proof behind it. |
 | `title` | The action, said plainly, as the approver would say it out loud. |
-| `why` | Required. One or two sentences, drawn first under the title: what the business gets and why now, in the approver's words. For a test, what its result decides. Under 400 characters. |
+| `why` | Required. Drawn first under the title. The title says what a yes authorizes; `why` gives the judgment you gained by doing the work, as the skill's "Why is this worth doing?" says. For a test, what its result decides. Under 400 characters. |
 | `facts` | `[label, value]` pairs. Each is drawn as its own block with its label above it, so keep labels short ("Cost", "Who gets it", "What it takes away") and values to a sentence or two. A value that is a list puts each item on its own line starting with "- ", and they show as bullets. |
 | `approves`, `does_not_approve` | Exactly what a yes covers, and the nearby things it doesn't cover. |
 | `quotes` | `{"label", "text", "link"?, "link_text"?, "note"?}`, for words shown exactly: a post being answered, a draft, an email body. |
@@ -80,10 +80,10 @@ And the paragraph moves to `evidence`, with the link to its source. The approver
 
 Here is a whole-card repair from `AP-5603` (shallow heads-up flop grading):
 
-- **Not like that (645 words — 8 narrative essay paragraphs under *Today*, *With this plan*, *When the player sees it*, *Ask Max*, *Getting more onto the live line*, *What it costs*, *Left out*, *Checked*, opening with *Why* before *What*):** buries 18 numbers inside dense prose walls where the approver cannot scan cost, timing, or scope on a phone.
-- **Like this (roughly half the words — WHAT before WHY + structured `facts` bullets + native card `table`, every number & caveat intact):**
+- **Not like that (645 words — 8 narrative essay paragraphs under *Today*, *With this plan*, *When the player sees it*, *Ask Max*, *Getting more onto the live line*, *What it costs*, *Left out*, *Checked*):** buries 18 numbers inside dense prose walls where the approver cannot scan cost, timing, or scope on a phone.
+- **Like this (roughly half the words — a concrete title, a `why` that carries the finding and the reason to hesitate, structured `facts` bullets + native card `table`, every number & caveat intact):**
   - `title`: `"Switch shallow heads-up flops (SPR < 10) to exact seated-bot grading ($2,127/wk)"`
-  - `why` (leading with what is changing, then why, never repeating the same fact): `"Grade every shallow heads-up Sit & Go flop (SPR < 10) exactly against the seated bot on 3 on-demand machines ($2,127/wk) + AI speed-up, never showing Max's general grade or Not assessed. Today Max marks 35 of 205 sampled flops a mistake (Nov 28–Dec 4, ~7,300 mistake marks/wk), 33 of those 35 are good plays against that bot, and he passes 7 of 170 flops the exact grade calls a small mistake."` (Keep any record ID strictly as a clickable link in `links`/`evidence`, never bare in prose.)
+  - `why` (the title already says what changes): `"Today Max marks 35 of 205 sampled shallow heads-up flops a mistake (about 7,300 marks a week), and 33 of those 35 are good plays against the bot actually in the seat, so players are told they erred when they didn't. I'd grade against that bot for $2,127 a week. Until the AI speed-up lands, 46% of those grades would arrive after the hand."` (Keep any record ID strictly as a clickable link in `links`/`evidence`, never bare in prose.)
   - `facts`: short labeled entries (`Single grade everywhere`, `Cost & serving`, `Out of scope`, `Checked`) using `- ` bullets, plus a native card `table` for timing (`54%` live → `~67%` after 1.5–2.5x speed-up; `66%` by next deal; `34%` later hand/finish; Ask Max `37%` instant · `~50%` ≤10s · `86%` ≤60s at the busiest hour) — never raw Markdown pipe tables inside `facts`.
 
 ## Kinds: how he judges it and answers it
@@ -533,15 +533,15 @@ A push, email, in-app message or survey that reaches users or customers. The app
 Prices, offers, discounts, or the words on a paywall. The approver judges each change next to what's there today.
 
 - **Must include:** a `table` with today beside proposed, one row per thing changing.
-- **Good facts:** what it's expected to bring, with its range, and which stores.
+- **Good facts:** which stores. What it's expected to bring, with its range, belongs in `why`.
 
 ```json
 {"type": "price", "title": "Lower the yearly price in Brazil and Mexico",
- "why": "Today's yearly price is above what local competitors charge, which costs us payers in both countries.",
+ "why": "Our yearly price in Brazil and Mexico sits above what local competitors charge, and that costs us payers in both. At these prices I'd expect about 2 more payers a month with money about level. A lower price is hard to raise again later.",
  "part_of": "Prices that fit each country",
  "stands": {"whole": "Yearly prices in Brazil and Mexico", "his_latest": "No earlier words, cards, decks or threads on these two prices; checked today with Pricing.", "state": "new-to-him"},
  "table": {"columns": ["Country", "Yearly today", "Yearly new"], "rows": [["Brazil", "R$399.90", "R$219.90"], ["Mexico", "MX$1,299", "MX$899"]]},
- "facts": [["Brings", "about 2 more payers a month; money about level"]],
+ "facts": [["Stores", "App Store and Google Play"]],
  "approves": "these two countries at these prices, on both stores.", "does_not_approve": "other countries or the free trial."}
 ```
 
@@ -549,12 +549,12 @@ Prices, offers, discounts, or the words on a paywall. The approver judges each c
 
 Turning a test or feature flag on or off, or changing who's in it, when everything it switches is already built. An experiment that needs app or server work before it can run — or a new message to a new user group with half held out — is a decision to build, which goes on a card only when your repository's rules send it there with its deck, plan, and requirements list ([A test to build and read](#a-test-to-build-and-read)); engineering build steps (event wiring, migrations, build settings) go in a GitHub issue, never an approval card. The approver judges what users will see, how many, and for how long.
 
-Where your repository has its own layout or experiment-worthiness gate for experiment cards (such as `PROC-191` / `$running-experiments`), run that gate first and open `why` with its 2-line "Should this be an experiment?" answer (what specifically reverts if flat or behind, and 2–3 week reach beside smallest readable move — a No in either stops the split unless leadership explicitly asked for one), then write the card in that layout: the kind of experiment first, what each result does as one marked line a result, how it is read on one line each, and, on a card that ends an experiment or sends it to everyone, the numbers as a table.
+Where your repository has its own layout or experiment-worthiness gate for experiment cards (such as `PROC-191` / `$running-experiments`), run that gate first and put its 2-line "Should this be an experiment?" answer in the first section under `why` (what specifically reverts if flat or behind, and 2–3 week reach beside smallest readable move — a No in either stops the split unless leadership explicitly asked for one), then write the card in that layout: the kind of experiment first, what each result does as one marked line a result, how it is read on one line each, and, on a card that ends an experiment or sends it to everyone, the numbers as a table.
 
 For new experiment-start or build-and-test proposals, attach the live 2-tab formula-driven Google Sheet URL (`https://docs.google.com/spreadsheets/d/...`) with canonical inputs and formula-driven target + top-line metrics + break-even sensitivity, plus a non-proposing independent math auditor PASS stamp. Experiment stops/endings/rollouts of a finished read pass automatically without a funnel model sheet, and pure backend/infra/crash-guard splits making no funnel-lift claim pass via `--no-funnel-model "<reason>"` (direct-ship bug fixes and copy/layout polish require no funnel spreadsheet).
 
 - **Must include:** facts for what's being tested, who is in it and how many, and what users see.
-- **Good facts:** what goes wrong if nothing is done.
+- **Good facts:** what was checked. What goes wrong if nothing is done belongs in `why`.
 
 ```json
 {"type": "experiment", "title": "Keep version 2.5 users in the home screen test, 50/50",
@@ -572,11 +572,11 @@ A feature deck, design direction pick, or build go-ahead for a user-facing featu
 Run `approvals read <card.json>` (or `approvals read --type feature <card.json>`) so the cold reader runs the 6-intuition pre-flight check against the rendered visuals, Slide-2 journey strip, and linked `PL-…`/`RQ-…` records before `approvals submit`.
 
 - **Must include:** rendered mocks or screenshots (today beside proposed), exact player-facing wording, and — whenever a yes triggers software or host changes — the linked `PL-…` plan and `RQ-…` requirements list (pure design-direction picks without premature build plans and focused single-screen tweaks need no multi-step journey or build plan yet).
-- **Good facts:** what user evidence or problem drove this, what a yes covers vs does not cover, and any real downside or tradeoff.
+- **Good facts:** what a yes covers vs does not cover. The evidence that drove it and its real downside belong in `why`.
 
 ```json
 {"type": "feature", "title": "Add quick rematch button on post-game summary",
- "why": "38% of players who finish a Sit & Go start another within 60 seconds; a direct rematch button cuts three taps without changing the summary layout.",
+ "why": "38% of players who finish a Sit & Go start another within 60 seconds, and today that takes three taps through the lobby. I'd put a rematch button on the summary, keeping its layout. Some players who meant to stop will tap it by reflex.",
  "part_of": "Faster session loop after finished games",
  "stands": {"whole": "Post-game quick rematch", "his_latest": "No prior cards or threads on this surface; checked today with Product.", "state": "new-to-him"},
  "facts": [["Plan & requirements", "PL-900 and RQ-900"], ["Design", "https://share.fun.country/quick-rematch/index.html"]],
@@ -588,7 +588,7 @@ Run `approvals read <card.json>` (or `approvals read --type feature <card.json>`
 A store listing, website page, directory listing or public profile. The approver judges each field next to what's there today.
 
 - **Must include:** a `table` with each field changing, today beside proposed. For a visual page, add a screenshot as `image`.
-- **Good facts:** what it's worth, and when it goes live.
+- **Good facts:** when it goes live. What it's worth belongs in `why`.
 
 ```json
 {"type": "page", "title": "Test a new store listing title",
