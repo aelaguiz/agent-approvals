@@ -232,18 +232,21 @@ def save(rec):
         local_put(rec)
 
 
-def update(rid, fn, media=None, *, initial=None):
+def update(rid, fn, media=None, *, initial=None, expected_rev=None):
     """Load, change with fn(rec), save. Returns fn's result. media goes with the write, as in create().
 
     A caller that just read the card may supply (record, revision) for the first optimistic attempt.
-    Keep that snapshot intact. A conflict reads the latest card and reruns fn as usual.
+    Keep that snapshot intact. A conflict normally reads the latest card and reruns fn.
+    A revision prepared against expected_rev must never rebase over another edit or answer.
     """
     h = hub_client()
     if not h and record():
         h = _RecordAsHub()
     if not h:
         with locked():
-            rec = local_read(rid)[0]
+            rec, rev = local_read(rid)
+            if expected_rev is not None and rev != expected_rev:
+                raise Refused(f"{rid} changed before the save. Read it before revising.")
             result = fn(rec)
             _write(rec)
             return result
@@ -254,9 +257,13 @@ def update(rid, fn, media=None, *, initial=None):
             initial = None
         else:
             rec, rev = h.read(rid)
+        if expected_rev is not None and rev != expected_rev:
+            raise Refused(f"{rid} changed before the save. Read it before revising.")
         result = fn(rec)
         if h.put(rec, rev, media):
             return result
+        if expected_rev is not None:
+            raise StoreError(f"{rid} changed during the save. Read it before revising.")
     raise StoreError(f"{rid} kept changing on the hub while this tried to change it; try again")
 
 
@@ -1004,6 +1011,12 @@ class Record:
             if (method == "POST" and path == "/api/cards") or (method == "PUT" and path.startswith("/api/cards/")):
                 req.add_unredirected_header(ASKER_HEADER, proof)
         delays = RECORD_CONNECT_DELAYS if answer_timeout is None and timeout > 2 else ()
+        # The record retries the transaction. A pending revision already has a
+        # publication key for readback if the caller loses the response.
+        if method == "PUT" and path.startswith("/api/cards/") and body:
+            versions = body.get("record", {}).get("versions")
+            if versions and versions[-1].get("revision_post", {}).get("done") is False:
+                delays = ()
         try:
             for attempt in range(len(delays) + 1):
                 try:

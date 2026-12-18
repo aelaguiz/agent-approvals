@@ -1478,7 +1478,7 @@ def _finish_saved_revision(rec, publication):
 
 
 def cmd_revise(a):
-    rec = store.load(a.id)
+    rec, base_rev = store.read(a.id)
     about = (rec.get("decides") or {}).get("id") or store._decision_target(rec)
     card = _load_card(a.card, about=about)
     draft_hash = hashlib.sha256(json.dumps({k: v for k, v in card.items() if k != "about"},
@@ -1598,19 +1598,23 @@ def cmd_revise(a):
     with RevisionPublication(a.id, n, publication_key, card=card) as publication:
         with store.approval_asker(asker.get("proof")):
             try:
-                rec = store.update(a.id, add, media)
+                rec = store.update(a.id, add, media, expected_rev=base_rev)
             except store.Refused:
                 raise
             except store.StoreError as error:
                 # A transport timeout is not a refusal. The hub may have
                 # committed the exact version before the caller lost its reply.
+                uncertain = store.StoreError(
+                    f"{a.id} v{n} save unconfirmed ({publication_key}). Keep the original request. "
+                    "Check the saved version and answers before continuing. Do not submit another version. "
+                    f"{error}")
                 try:
                     rec = store.load(a.id)
-                except store.StoreError:
-                    raise error
-                if (len(rec["versions"]) != n
+                except store.StoreError as read_error:
+                    raise uncertain from read_error
+                if (rec["id"] != a.id or len(rec["versions"]) != n or rec["versions"][-1]["n"] != n
                         or rec["versions"][-1].get("revision_post", {}).get("key") != publication_key):
-                    raise error
+                    raise uncertain from error
         _finish_saved_revision(rec, publication)
 
 

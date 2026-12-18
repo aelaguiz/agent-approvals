@@ -126,3 +126,21 @@ def test_record_call_retries_reset_timeout_and_gateway_5xx_on_idempotent_press_p
         assert status == 200
         assert body == {"ok": True}
         assert len(slept) == 5
+
+
+@pytest.mark.parametrize("media", [[], [{"address": "same.png"}]])
+def test_revision_put_leaves_ambiguous_outcome_for_readback(monkeypatch, media):
+    calls = []
+
+    def unavailable(req, timeout=None):
+        calls.append(req)
+        raise urllib.error.HTTPError(req.full_url, 503, "busy", {}, io.BytesIO(b"busy"))
+
+    monkeypatch.setattr(urllib.request, "urlopen", unavailable)
+    monkeypatch.setattr(store.time, "sleep", lambda _: pytest.fail("unexpected retry"))
+    record = store.Record("http://localhost", "unused")
+    with pytest.raises(store.StoreError, match="503"):
+        record.call("PUT", "/api/cards/TEST-1", {
+            "record": {"versions": [{}, {"revision_post": {"key": "test", "done": False}}]},
+            "rev": 1, "media": media})
+    assert len(calls) == 1
