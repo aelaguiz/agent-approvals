@@ -1717,3 +1717,25 @@ def test_record_checks_the_live_head(repair, record, monkeypatch, capsys):
                                 "https://github.com@other.test/example/project/pull/12"])
 def test_repair_head_addresses_must_be_canonical_github_urls(pr):
     assert not core.REPAIR_PR.fullmatch(pr)
+
+
+def test_carried_answer_wins_race_with_prepared_revision(hub, record, monkeypatch, slack):
+    card()
+    _, base = store.read(RID)
+    put = record.put
+    attempts = []
+
+    def answer_first(rec, rev=None, media=None):
+        if len(rec["versions"]) == 2:
+            attempts.append(rev)
+            assert carried(hub, record, "approve", via="slack") is None
+        return put(rec, rev, media)
+
+    monkeypatch.setattr(record, "put", answer_first)
+    with pytest.raises(store.StoreError, match="changed during the save"):
+        store.update(RID, lambda r: r["versions"].append(dict(r["versions"][0], n=2)), expected_rev=base)
+    assert attempts == [base]
+    saved = store.load(RID)
+    assert len(saved["versions"]) == 1
+    assert saved["decision"]["version"] == 1
+    assert [e["answer"] for e in saved["events"] if e.get("answer")] == [1]
