@@ -182,6 +182,80 @@ def test_an_answer_from_the_record_saves_and_redraws_what_the_slack_press_does(t
     assert fake.rows[0]["carried"] and fake.answers() == []
 
 
+@pytest.mark.parametrize("what,kind", [("approve", None), ("p1:approve", "set")])
+def test_record_press_and_redraw_reuse_each_read(hub, record, monkeypatch, slack, what, kind):
+    card(kind=kind)
+    calls = []
+    read, put = record.read, record.put
+
+    def tracked_read(rid):
+        calls.append("read")
+        return read(rid)
+
+    def tracked_put(rec, rev=None, media=None):
+        calls.append("put")
+        return put(rec, rev, media)
+
+    monkeypatch.setattr(record, "read", tracked_read)
+    monkeypatch.setattr(record, "put", tracked_put)
+    assert carried(hub, record, what, via="slack") is None
+    assert calls == ["read", "put", "read", "put"]
+    saved, _ = read(RID)
+    assert not saved["card_dirty"] and record.rows[0]["carried"]
+    [event] = [e for e in saved["events"] if e.get("answer")]
+    assert event["actor"] == APPROVER and event["answer"] == 1
+    assert len(slack.updates) == 1
+
+    # A sweep holding the pre-refresh dirty snapshot sees the current clean card and skips the duplicate edit.
+    hub.try_refresh(RID, only_dirty=True)
+    assert calls[-1] == "read" and len(calls) == 5 and len(slack.updates) == 1
+
+
+def test_record_press_conflict_rechecks_the_saved_version(hub, record, monkeypatch, slack):
+    card()
+    put = record.put
+    first = True
+
+    def concurrent_revision(rec, rev=None, media=None):
+        nonlocal first
+        if first:
+            first = False
+            current, current_rev = record.read(RID)
+            current["versions"].append(dict(current["versions"][0], n=2))
+            assert put(current, current_rev)
+        return put(rec, rev, media)
+
+    monkeypatch.setattr(record, "put", concurrent_revision)
+    assert carried(hub, record, "approve", via="slack") == hub.REFUSED["stale"]
+    saved = store.load(RID)
+    assert len(saved["versions"]) == 2 and saved["decision"] is None
+    assert not any(e.get("answer") for e in saved["events"])
+    assert record.rows[0]["refused"] and not slack.updates
+
+
+def test_record_redraw_conflict_keeps_new_row_answer(hub, record, monkeypatch, slack):
+    card(kind="set")
+    assert carried(hub, record, "p1:approve") is None
+    first = True
+    update = slackapi.update
+
+    def later_row(ts, blocks, text, **kwargs):
+        nonlocal first
+        if first:
+            first = False
+            # A second decision lands while Slack has the previous card rendering.
+            assert store.update(RID, lambda r: core.press(r, 1, "p2:decline", APPROVER)) == "ok"
+        update(ts, blocks, text, **kwargs)
+
+    monkeypatch.setattr(slackapi, "update", later_row)
+    hub.try_refresh(RID)
+    saved = store.load(RID)
+    assert [a["verdict"] for a in saved["answers"].values()] == ["approved", "declined"]
+    assert not saved["card_dirty"]
+    assert "p2:decline" not in json.dumps(slack.updates[-1])
+    assert "p3:approve" in json.dumps(slack.updates[-1])
+
+
 def test_open_card_reminder_uses_current_assignments_oldest_first(team, slack, monkeypatch):
     team["team"]["riley"]["remind_open"] = True
     config.CONFIG.write_text(json.dumps(team))

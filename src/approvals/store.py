@@ -6,6 +6,7 @@ new copy, so a function passed to update() can run more than once and must only 
 """
 import contextlib
 import contextvars
+import copy
 import fcntl
 import hashlib
 import http.client
@@ -212,9 +213,14 @@ def create(rec_without_id, media=None):
     return h.create(rec_without_id, media) if h else local_create(rec_without_id, media)
 
 
-def load(rid):
+def read(rid):
+    """Read a card and the revision that protects a subsequent write."""
     h = hub_client()
-    return (h.read(rid) if h else local_read(rid))[0]
+    return h.read(rid) if h else local_read(rid)
+
+
+def load(rid):
+    return read(rid)[0]
 
 
 def save(rec):
@@ -225,8 +231,12 @@ def save(rec):
         local_put(rec)
 
 
-def update(rid, fn, media=None):
-    """Load, change with fn(rec), save. Returns fn's result. media goes with the write, as in create()."""
+def update(rid, fn, media=None, *, initial=None):
+    """Load, change with fn(rec), save. Returns fn's result. media goes with the write, as in create().
+
+    A caller that just read the card may supply (record, revision) for the first optimistic attempt.
+    Keep that snapshot intact. A conflict reads the latest card and reruns fn as usual.
+    """
     h = hub_client()
     if not h and record():
         h = _RecordAsHub()
@@ -237,7 +247,12 @@ def update(rid, fn, media=None):
             _write(rec)
             return result
     for _ in range(UPDATE_TRIES):
-        rec, rev = h.read(rid)
+        if initial is not None:
+            rec, rev = initial
+            rec = copy.deepcopy(rec)
+            initial = None
+        else:
+            rec, rev = h.read(rid)
         result = fn(rec)
         if h.put(rec, rev, media):
             return result

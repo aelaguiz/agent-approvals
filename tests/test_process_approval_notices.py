@@ -108,7 +108,7 @@ def test_dashboard_voice_comment_keeps_its_original_actor_version_and_words(monk
     worker = object.__new__(listener.Listener)
     worker.later = lambda _: None
     worker.comment = lambda *args: pytest.fail("A process chat was copied to the original thread")
-    monkeypatch.setattr(store, "load", lambda _: rec)
+    monkeypatch.setattr(store, "read", lambda _: (rec, 1))
     monkeypatch.setattr(store, "update", lambda _, fn: fn(rec))
     calls = []
 

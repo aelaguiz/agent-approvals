@@ -319,10 +319,10 @@ def test_revise_recovers_save_with_lost_ack(revision_with_media, monkeypatch, sl
     update = store.update
     interrupted = False
 
-    def lose_save_ack(rid, fn, media=None):
+    def lose_save_ack(rid, fn, media=None, **kwargs):
         nonlocal interrupted
         before = len(store.load(rid)["versions"])
-        result = update(rid, fn, media)
+        result = update(rid, fn, media, **kwargs)
         if not interrupted and before == 1 and len(store.load(rid)["versions"]) == 2:
             interrupted = True
             raise store.StoreError("record response timed out")
@@ -343,9 +343,9 @@ def test_revise_recovers_lost_publication_completion_ack(revision_with_media, mo
     update = store.update
     interrupted = False
 
-    def lose_completion_ack(rid, fn, media=None):
+    def lose_completion_ack(rid, fn, media=None, **kwargs):
         nonlocal interrupted
-        result = update(rid, fn, media)
+        result = update(rid, fn, media, **kwargs)
         if not interrupted and store.load(rid)["versions"][-1].get("revision_post", {}).get("done"):
             interrupted = True
             raise store.StoreError("completion response timed out")
@@ -366,14 +366,14 @@ def test_revise_recovers_after_pictures_with_lost_record_ack(revision_with_media
     update = store.update
     interrupted = False
 
-    def lose_picture_ack(rid, fn, media=None):
+    def lose_picture_ack(rid, fn, media=None, **kwargs):
         nonlocal interrupted
         if not interrupted and len([p for p in slack if "pictures" in p]) == 2:
             interrupted = True
             if persist:
-                update(rid, fn, media)
+                update(rid, fn, media, **kwargs)
             raise store.StoreError("record response timed out")
-        return update(rid, fn, media)
+        return update(rid, fn, media, **kwargs)
 
     monkeypatch.setattr(store, "update", lose_picture_ack)
     with pytest.raises(SystemExit):

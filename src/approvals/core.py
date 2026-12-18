@@ -1734,10 +1734,14 @@ def refresh_cards(rec):
                 logging.getLogger(__name__).exception("direct message refresh for %s failed", rec["id"])
 
 
-def refresh_and_clear(rid):
+def refresh_and_clear(rid, *, only_dirty=False):
+    refreshed = False
     for _ in range(2):
-        rec = store.load(rid)
+        rec, revision = store.read(rid)
+        if only_dirty and not rec.get("card_dirty"):
+            break
         refresh_cards(rec)
+        refreshed = True
 
         def clear(r):
             # A stale Slack write can land last. A row answer changes the buttons even while the card stays pending.
@@ -1745,8 +1749,9 @@ def refresh_and_clear(rid):
             r["card_dirty"] = changed or bool(r.get("also") and r != rec)
             return r["card_dirty"]
 
-        if not store.update(rid, clear):
-            return
+        if not store.update(rid, clear, initial=(rec, revision)):
+            break
+    return refreshed
 
 
 def due(item):

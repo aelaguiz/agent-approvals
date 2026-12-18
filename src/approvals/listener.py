@@ -369,7 +369,7 @@ class Listener:
         except Exception as e:
             log.warning("reminder for %s after %s failed: %s", user, rid, e)
 
-    def press(self, rec, n, what, user, words=None, until=None):
+    def press(self, rec, n, what, user, words=None, until=None, *, revision=None):
         """A press of one of the card's buttons, saved, as (result, what follows it): the card and the list redrawn,
         and for a hand-back the line in the thread. The pod dashboard's presses come here too (`approvals press`), and
         its yes or no with a note adds his words as a reply in the thread, in the same write: the two things he does
@@ -389,7 +389,8 @@ class Listener:
                 core.take_replies(r, [(None, words)], react_ts=core.card_ts(r), by=user)
             send = cards.also_on(r, n) if result == "ok" and hand_action else dm
             return result, send
-        r, send = store.update(rid, apply)
+        initial = {"initial": (rec, revision)} if revision is not None else {}
+        r, send = store.update(rid, apply, **initial)
         log.info("click %s v%s %s -> %s", rid, n, what, r)
         if r != "ok":
             return r, None
@@ -662,10 +663,12 @@ class Listener:
         except Exception as e:
             log.warning("copying reply to source for %s failed: %s", rec["id"], e)
 
-    def try_refresh(self, rid):
+    def try_refresh(self, rid, *, only_dirty=False):
         started = time.monotonic()
         try:
-            core.refresh_and_clear(rid)
+            refreshed = core.refresh_and_clear(rid, only_dirty=True) if only_dirty else core.refresh_and_clear(rid)
+            if refreshed is False:
+                return
         except Exception as e:
             log.warning("card refresh for %s failed, will retry: %s", rid, e)
         else:
@@ -869,7 +872,7 @@ class Listener:
                         self.return_hand(rec)
                     rec = store.load(rec["id"])
             if rec.get("card_dirty"):
-                self.try_refresh(rec["id"])
+                self.try_refresh(rec["id"], only_dirty=True)
             self.warn_unacknowledged(rec)
             records[i] = rec
 
@@ -1641,7 +1644,7 @@ class Listener:
 
             follow_up = refresh
             if via in ("slack", "dashboard"):
-                rec = store.load(rid)
+                rec, revision = store.read(rid)
                 what = self.hand_back_action(rec, what) if isinstance(what, str) else ""
                 if what == "comment":
                     detail = a.get("detail") or {}
@@ -1663,7 +1666,7 @@ class Listener:
                 elif what in ("change", "edit", "items", "send_to_approver") or re.fullmatch(r"p[1-9][0-9]*:change", what):
                     r, follow_up = self.submit(rec, n, what, words or "", user, f"answer:{a['id']}", a.get("items"))
                 else:
-                    r, follow_up = self.press(rec, n, what, user, words=words, until=a.get("until_at"))
+                    r, follow_up = self.press(rec, n, what, user, words=words, until=a.get("until_at"), revision=revision)
             elif via == "deputy":
                 if what not in ("call:approve", "call:his", "call:bounce"):
                     r = "gone"
