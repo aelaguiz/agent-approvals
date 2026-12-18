@@ -666,7 +666,8 @@ class Listener:
     def try_refresh(self, rid, *, only_dirty=False):
         started = time.monotonic()
         try:
-            if core.refresh_and_clear(rid, only_dirty=only_dirty) is False:
+            refreshed = core.refresh_and_clear(rid, only_dirty=True) if only_dirty else core.refresh_and_clear(rid)
+            if refreshed is False:
                 return
         except Exception as e:
             log.warning("card refresh for %s failed, will retry: %s", rid, e)
