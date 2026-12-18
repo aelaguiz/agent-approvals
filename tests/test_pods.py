@@ -192,6 +192,36 @@ def test_command_resolves_pod_homes_symlinks_env_and_config(pod_home_layout, tmp
     assert pods.command(ext_member) == (str(custom_pod.resolve()), "gamma", str(ext_member.resolve()))
 
 
+def test_job_host_home_resolves_the_company_and_still_requires_the_members_tab(pod_home_layout, monkeypatch):
+    ly = pod_home_layout
+    monkeypatch.setattr(pods.Path, "home", staticmethod(lambda: ly.home))
+    company_config = ly.home / ".approvals" / "exampleco"
+    company_config.mkdir(parents=True)
+    (company_config / "config.json").write_text(json.dumps({"pod_command": str(ly.cmd)}))
+    (ly.repo / "pod.toml").write_text('company_slug = "exampleco"\n')
+    (ly.repo / "pods" / "alpha" / "roster.toml").touch()
+    jobs = ly.home / ".config" / "pod-dashboard" / "jobs"
+    homes = jobs / "exampleco" / "homes"
+    folder = homes / "alpha" / "lead"
+    (folder / "scratch").mkdir(parents=True)
+    assert pods.command(folder / "scratch") == (str(ly.cmd), "alpha", str(folder))
+    assert pods.command(jobs / "unknown" / "homes" / "alpha" / "lead") is None
+    for non_roster in (homes / "pod-42" / "job-eng", homes / "process-owners" / "M-42"):
+        non_roster.mkdir(parents=True)
+        assert pods.command(non_roster) is None
+
+    monkeypatch.chdir(folder)
+    monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
+    monkeypatch.setenv("CODEX_THREAD_ID", "sid-new")
+    monkeypatch.setenv("HERDR_PANE_ID", "w2:p9")
+    pods.here.cache_clear()
+    assert pods.name(pods.here()) == "alpha-lead"
+    monkeypatch.setenv("HERDR_PANE_ID", "w2:p8")
+    pods.here.cache_clear()
+    assert pods.here() is None
+    pods.here.cache_clear()
+
+
 def test_of_single_copy_fallback_heals_rotated_pane_and_refuses_multi_copy(pod, pod_home_layout):
     ly = pod_home_layout
     # Single-copy seat rotated from old pane w2:p1 to w2:p9 (lead-designer is a different role, not a numbered copy).
