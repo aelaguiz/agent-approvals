@@ -365,6 +365,59 @@ def test_deferred_redraw_is_recovered_by_a_new_listeners_first_sweep(hub, record
         assert blocks == core.cards.card_blocks(after, 2, core.mode_for(after))
 
 
+def test_exhausted_quick_redraw_retries_wait_for_the_sweep_interval(hub, record, monkeypatch, slack):
+    rec = card(kind="set")
+    rec["versions"].append(dict(rec["versions"][0], n=2, copy_ts="1.2"))
+    store.save(rec)
+    clock = [100.0]
+    monkeypatch.setattr(listener.time, "monotonic", lambda: clock[0])
+    attempts = []
+    update = slackapi.update
+
+    def failing_update(ts, blocks, text, **kwargs):
+        attempts.append((ts, clock[0]))
+        if len(attempts) <= 2:
+            raise slackapi.RedrawRetry(ConnectionResetError("Slack disconnected"), .75, 1)
+        update(ts, blocks, text, **kwargs)
+
+    monkeypatch.setattr(slackapi, "redraw_update", failing_update)
+    assert hub.s["sweep_seconds"] == 30
+    assert carried(hub, record, "p1:approve", n=2, via="slack") is None
+    assert hub.refreshing_cards[RID].retry_at == 100.75
+    clock[0] = 100.74
+    hub.retry_redraws()
+    assert attempts == [(rec["thread_ts"], 100.0)]
+    clock[0] = 100.75
+    hub.retry_redraws()
+    assert attempts == [(rec["thread_ts"], 100.0), (rec["thread_ts"], 100.75)]
+    due = 100.75 + hub.s["sweep_seconds"]
+    assert hub.refreshing_cards[RID].retry_at == due
+
+    # A second saved answer and the regular sweep must respect the exhausted retry budget.
+    clock[0] = 101.0
+    assert carried(hub, record, "p2:decline", n=2, via="slack") is None
+    clock[0] = due - .01
+    hub.sweep()
+    hub.retry_redraws()
+    assert len(attempts) == 2 and store.load(RID)["card_dirty"]
+    rows_before = copy.deepcopy(record.rows)
+    saved_before = store.load(RID)
+
+    clock[0] = due
+    hub.retry_redraws()
+    assert attempts[2:] == [(rec["thread_ts"], due), ("1.2", due)]
+    after = store.load(RID)
+    assert not after["card_dirty"] and not hub.refreshing_cards
+    assert record.rows == rows_before
+    assert after["answers"] == saved_before["answers"]
+    assert after["events"] == saved_before["events"]
+    assert after["outbox"] == saved_before["outbox"]
+    assert [answer["verdict"] for answer in after["answers"].values()] == ["approved", "declined"]
+    for ts in (rec["thread_ts"], "1.2"):
+        blocks = [blocks for edit_ts, blocks, _ in slack.updates if edit_ts == ts][-1]
+        assert blocks == core.cards.card_blocks(after, 2, core.mode_for(after))
+
+
 def test_busy_redraw_workers_give_the_next_card_a_turn_before_a_follower(hub, monkeypatch):
     rid_list = [f"AP-{j:04d}" for j in range(listener.REDRAW_WORKERS + 1)]
     blocked = {rid: threading.Event() for rid in rid_list[:-1]}
