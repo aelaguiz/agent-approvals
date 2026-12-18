@@ -537,11 +537,11 @@ Prices, offers, discounts, or the words on a paywall. The approver judges each c
 
 ```json
 {"type": "price", "title": "Lower the yearly price in Brazil and Mexico",
- "why": "Today's yearly price is above what local competitors charge, which costs us payers in both countries.",
+ "why": "Our yearly price in Brazil and Mexico sits above what local competitors charge, and that costs us payers in both. At these prices I'd expect about 2 more payers a month with money about level. A lower price is hard to raise again later.",
  "part_of": "Prices that fit each country",
  "stands": {"whole": "Yearly prices in Brazil and Mexico", "his_latest": "No earlier words, cards, decks or threads on these two prices; checked today with Pricing.", "state": "new-to-him"},
  "table": {"columns": ["Country", "Yearly today", "Yearly new"], "rows": [["Brazil", "R$399.90", "R$219.90"], ["Mexico", "MX$1,299", "MX$899"]]},
- "facts": [["Brings", "about 2 more payers a month; money about level"]],
+ "facts": [["Stores", "App Store and Google Play"]],
  "approves": "these two countries at these prices, on both stores.", "does_not_approve": "other countries or the free trial."}
 ```
 
