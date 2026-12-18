@@ -708,8 +708,14 @@ class Listener:
         with self.poke_lock:
             poked = dict.fromkeys(self.poke)
         recs = {}
+        # A rotation can include thousands of cards for the same approver. Read its channel once per pass;
+        # the thread read itself still resolves the current configuration.
+        channels = {}
         for rec in self.watched(poked):
-            recs[config.card_target(rec)["channel"], rec["thread_ts"]] = (rec, None)
+            target = rec.get("target")
+            if target not in channels:
+                channels[target] = config.card_target(rec)["channel"]
+            recs[channels[target], rec["thread_ts"]] = (rec, None)
             if send := self._delegated_thread(rec):
                 recs[send["channel"], send["ts"]] = (rec, send)
         recs.update((key, match) for key, match in poked.items() if match is not None)
