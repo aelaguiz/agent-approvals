@@ -100,6 +100,10 @@ def _save_state(path, state):
 
 def refresh(records):
     """Publish only changed pages and return the IDs whose buttons need to be redrawn."""
+    # Without a publisher, rebuilding these pages every sweep cannot succeed.
+    # Keep the last published links and resume when the local configuration returns.
+    if not config.file_settings().get("page_share_command"):
+        return []
     pages = build_pages(records, store.now())
     path = config.HOME / "groups.json"
     try:
