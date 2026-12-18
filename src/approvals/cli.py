@@ -1524,6 +1524,8 @@ def cmd_revise(a):
                 print(f"{a.id} v{prev['n']} is already posted.")
                 return
     answers = card.get("answers")
+    if isinstance(answers, str) and len(answers) > 400:
+        _die(f"Not posted yet. The `answers` field is {len(answers)} characters long. Shorten it to at most 400 characters and run this again.")
     if (not new_round or "answers" in card) and not cards._text(answers, 400):
         _die(_REVISE_ANSWERS_REQUIRED)
     errs = cards.validate(dict(card, stands=cards.stands_for(rec, card)), revision=True, previous=prev["card"],

@@ -119,14 +119,21 @@ def test_a_decline_tells_the_agent_to_drop_the_proposal_not_the_goal():
             "find that out before you promise him one.") in text
 
 
-@pytest.mark.parametrize("fields", [{}, {"answers": ""}, {"answers": " "}, {"answers": 42}, {"answers": "x" * 401}])
+@pytest.mark.parametrize("fields, expected", [
+    ({}, cli._REVISE_ANSWERS_REQUIRED),
+    ({"answers": ""}, cli._REVISE_ANSWERS_REQUIRED),
+    ({"answers": " "}, cli._REVISE_ANSWERS_REQUIRED),
+    ({"answers": 42}, cli._REVISE_ANSWERS_REQUIRED),
+    ({"answers": "x" * 401}, "Not posted yet. The `answers` field is 401 characters long. "
+                            "Shorten it to at most 400 characters and run this again."),
+])
 @pytest.mark.parametrize("reply", [[], ["--answer", "Here's my answer."]])
-def test_every_revision_needs_answers_before_posting(tmp_path, slack, capsys, fields, reply):
+def test_every_revision_needs_answers_before_posting(tmp_path, slack, capsys, fields, expected, reply):
     rec = saved()
     with pytest.raises(SystemExit) as exc:
         cli.main(["revise", "AP-0001", card_file(tmp_path, changes="Corrected the amount.", **fields), *reply])
     assert exc.value.code == 1
-    assert capsys.readouterr().err == cli._REVISE_ANSWERS_REQUIRED + "\n"
+    assert capsys.readouterr().err == expected + "\n"
     assert not slack and store.load("AP-0001")["versions"] == rec["versions"]
 
 
