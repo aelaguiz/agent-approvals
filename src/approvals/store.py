@@ -998,7 +998,7 @@ class Record:
                         continue
                     raise StoreError(f"the record ({self.url}) isn't answering: {e}")
         finally:
-            if answer_timeout is not None:
+            if answer_timeout is not None and ANSWER.get() is not None:
                 log.info("approval record %s %s for answer %s took %.3fs", method, path.split("?", 1)[0],
                          ANSWER.get(), time.monotonic() - started)
             if mutating:

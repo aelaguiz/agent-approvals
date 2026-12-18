@@ -390,6 +390,44 @@ def test_failed_first_answer_is_retried_before_the_next_row(hub, record, monkeyp
     assert not thread.is_alive()
 
 
+def test_carrier_recovers_when_waiting_answers_read_fails(hub, record, monkeypatch):
+    card()
+    aid = taken(record, "approve")
+    read = record.answers
+    reads = 0
+    done = threading.Event()
+    carry = hub.carry
+
+    def answers(card=None):
+        nonlocal reads
+        reads += 1
+        if reads == 1:
+            raise KeyError("answers")
+        return read(card)
+
+    def carry_answer(answer):
+        result = carry(answer)
+        done.set()
+        return result
+
+    monkeypatch.setattr(record, "answers", answers)
+    monkeypatch.setattr(hub, "carry", carry_answer)
+    monkeypatch.setattr(listener, "CARRY_RETRY_SECONDS", 0.05)
+    thread = threading.Thread(target=hub.carrier)
+    thread.start()
+    try:
+        assert done.wait(3)
+        assert thread.is_alive()
+        assert reads >= 2
+        assert read() == []
+        assert [event["answer"] for event in store.load(RID)["events"] if event.get("answer")] == [aid]
+    finally:
+        hub.stop.set()
+        hub.answers_waiting.set()
+        thread.join(5)
+    assert not thread.is_alive()
+
+
 def test_a_saved_old_choice_gets_a_refusal_and_the_new_choice_keeps_its_version(hub, record, slack):
     card(kind="choice")
     first = taken(record, "pick:0", n=1, via="slack")

@@ -2014,6 +2014,8 @@ class Listener:
             self.give({"card": rec["id"], "version": len(rec["versions"]), "what": what, "via": "timer", "key": key})
         except store.Refused as refused:
             log.info("%s: the record took no %s: %s", rec["id"], what, refused)
+        except store.StoreError as error:
+            log.warning("%s: could not carry out %s: %s", rec["id"], what, error)
 
     def carrier(self):
         """Carries out the waiting answers each time the record says a card changed, and at least every sweep, so an
@@ -2044,9 +2046,10 @@ class Listener:
                     continue
                 try:
                     cards = self.waiting_cards()
-                except store.StoreError as error:
-                    log.warning("looking for waiting answers: %s", error)
+                except Exception:
+                    log.exception("looking for waiting answers failed")
                     self.stop.wait(CARRY_RETRY_SECONDS)
+                    self.answers_waiting.set()
                     continue
                 now = time.monotonic()
                 retry_at = {rid: at for rid, at in retry_at.items() if rid in cards and at > now}
