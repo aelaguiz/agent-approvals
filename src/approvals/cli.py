@@ -3060,8 +3060,8 @@ def main(argv=None):
         p.error(f"--round-label must be at most {cards.ROUND_LABEL_MAX} characters")
     if a.cmd == "transfer":
         a.to_agent = a.to_agent.strip()
-        if not a.to_agent:
-            p.error("--to-agent must name a pod seat")
+        if not re.fullmatch(r"\S+-\S+", a.to_agent):
+            p.error("--to-agent must use the exact pod-and-copy handle; find it with pd registry show <member ID>")
     if a.cmd in ("hand", "take-mine"):
         a.by_directive = a.by_directive.strip()
         if not a.by_directive:
