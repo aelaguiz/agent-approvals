@@ -99,6 +99,80 @@ def test_answered_lines_cross_off_and_a_new_version_brings_one_back(slack, monke
     assert "2 cards are waiting on you" in text and "~" not in text_of(blocks)
 
 
+def test_digest_waits_for_shared_snapshot_after_concurrent_answer(slack, monkeypatch):
+    """The digest reads the objects shared by other hub readers, but still waits for a current look."""
+    import copy
+    import marshal
+    import threading
+    from concurrent.futures import ThreadPoolExecutor, TimeoutError
+
+    from approvals import config
+
+    first, second, reopened = card(1), card(2), card(3)
+    docs = {r["id"]: (1, r) for r in (first, second)}
+    remote = store.Record("http://record.invalid", "fixture")
+
+    def call(method, path, body=None, **kwargs):
+        if method == "GET" and path == "/api/cards":
+            return 200, {"cards": [{"id": rid, "rev": rev} for rid, (rev, _) in docs.items()]}
+        if method == "POST" and path == "/api/cards/read":
+            return 200, {"cards": [{"rev": docs[rid][0], "record": copy.deepcopy(docs[rid][1])}
+                                   for rid in body["ids"]]}
+        if method == "GET" and path == "/api/cards/who":
+            return 200, {"deputy": None}
+        raise AssertionError(f"unexpected {method} {path}")
+
+    monkeypatch.setattr(remote, "call", call)
+    monkeypatch.setattr(config, "lists", lambda: None)
+    monkeypatch.setattr(store, "record", lambda: remote)
+    def no_copy(_):
+        pytest.fail("digest copied the card cache")
+    monkeypatch.setattr(marshal, "loads", no_copy)
+    posted, updated = slack
+    digest.tick(MON_8AM)
+    assert "2 cards are waiting on you" in posted[0][1]
+    old_snapshot = remote.all(shared=True)
+    assert old_snapshot[0]["status"] == "pending"
+
+    answer_time = MON_8AM + timedelta(minutes=1)
+    changed = copy.deepcopy(first)
+    changed.update(status="approved", decision={"verdict": "approved", "by": "UAPPROVER",
+                                                 "at": store.iso(answer_time), "version": 1})
+    reopened["versions"][-1]["reopen_kind"] = "declined"
+    started = threading.Event()
+    original_all = store.all_records
+
+    def read(*args, **kwargs):
+        started.set()
+        return original_all(*args, **kwargs)
+
+    monkeypatch.setattr(store, "all_records", read)
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        with remote.looking:
+            # A record write invalidates the previous look while another reader owns the lookup lock.
+            docs[first["id"]] = (2, changed)
+            docs[reopened["id"]] = (1, reopened)
+            remote.writes += 1
+            remote.fresh = None
+            assert remote.all(shared=True) is old_snapshot
+            refresh = worker.submit(digest.tick, answer_time)
+            assert started.wait(2)
+            with pytest.raises(TimeoutError):
+                refresh.result(timeout=0.1)
+            assert not updated
+        refresh.result(timeout=2)
+
+    assert len(updated) == 1
+    _, blocks, text = updated[0]
+    assert "2 of 3 still waiting on you" in text
+    assert "✅ You approved it" in text_of(blocks)
+    assert "AP-0003" in text_of(blocks)
+    assert old_snapshot[0]["status"] == "pending"
+    assert remote.all(shared=True)[0]["status"] == "approved"
+    digest.tick(answer_time + timedelta(seconds=5))
+    assert len(updated) == 1
+
+
 def test_each_way_a_card_stops_waiting_says_what_happened(slack):
     _, updated = slack
     for n in range(1, 5):

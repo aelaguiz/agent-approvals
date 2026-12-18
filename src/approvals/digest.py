@@ -304,7 +304,7 @@ def _tick(now, asked, target=None):
     selected = config.target(target)
     kw = {"channel_id": selected["channel"]} if target is not None else {}
     st = load_state(target) if target is not None else load_state()
-    all_records = store.all_records()
+    all_records = store.all_records(shared=True, wait=True)
     records = [r for r in all_records if _ours(r) and r.get("target") == target]
     eight = local.replace(hour=HOUR, minute=0, second=0, microsecond=0)
     morning = local >= eight and (not st or datetime.fromisoformat(st["posted_at"]) < eight)

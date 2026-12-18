@@ -159,7 +159,7 @@ def test_morning_summary_includes_unlinked_deputy_approvals_and_preserves_bounda
     ]
     deputy_doc = {"live": True, "reach": {"agent": "Exec pod · approver"}}
 
-    monkeypatch.setattr(store, "all_records", lambda shared=False: records)
+    monkeypatch.setattr(store, "all_records", lambda shared=False, **kwargs: records)
     monkeypatch.setattr(store, "deputy", lambda: deputy_doc)
 
     posted = []
