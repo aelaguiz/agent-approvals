@@ -12,7 +12,7 @@ from test_team import DM, NOW, RID, USER, card, click, latest, leave, reply, rev
 
 APPROVER = "UAPPROVER"
 CHANNEL = "CTEST"
-CREDIT = "Sam handed this card to Riley, and Riley's answer counts as Sam's, for exactly what the card describes."
+CREDIT = "Sam handed this card to Riley, and Riley's answer counts as Sam's, for this card."
 BACK = "Sam has this card too. Whoever answers first has answered."
 
 
@@ -70,7 +70,7 @@ def test_a_hand_off_moves_the_deadline_and_tells_the_asker_and_deputy_once(team,
     [notice] = to(RID)
     assert notice["kind"] == "handed" and notice["needs_ack"] is False
     assert ("Sam handed this card to Riley to answer (Mon 12:00 pm). Riley's answer counts as Sam's, "
-            "for exactly what the card describes. If Riley hasn't answered by Mon 3:00 pm, it goes back to Sam. "
+            "for this card. If Riley hasn't answered by Mon 3:00 pm, it goes back to Sam. "
             "With no answer by Wed 3:00 pm, it closes as before. Nothing to do or acknowledge.") in notice["text"]
     [deputy] = to(RID, "deputy")
     assert "Sam handed it to Riley (Mon 12:00 pm). It waits on Riley until Mon 3:00 pm; there is nothing to call." in deputy["text"]

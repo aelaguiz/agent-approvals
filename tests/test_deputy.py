@@ -244,7 +244,7 @@ def test_with_auto_approval_on_the_approve_is_his_yes_and_done_works(monkeypatch
     assert msg["kind"] == "decision" and msg["needs_ack"] and msg["react_ts"] == "1.1"
     assert msg["text"].startswith('[Approvals] AP-0001 v1 "Add $250 to the search ads learning budget": approved for Sam by '
                                   'his deputy, Exec · approver (auto-approval, ')
-    assert ('Why: "Inside the test\'s cap.". Act on it as on his yes, for exactly what the card describes; he has not seen it, so to him it is \'your deputy approved it\', never \'you approved\'. First acknowledge'
+    assert ('Why: "Inside the test\'s cap.". Act on it as on his yes, for this card; he has not seen it, so to him it is \'your deputy approved it\', never \'you approved\'. First acknowledge'
             in msg["text"] and "approvals done AP-0001" in msg["text"])
     assert "Sam approved it (auto-approval by his deputy" in to("AP-0001", "reviewer")[0]["text"]
     assert to("AP-0001", "deputy") == []   # its own yes doesn't come back to it
@@ -310,9 +310,11 @@ def test_an_approve_takes_the_pick_the_card_names_and_says_so_to_the_asker_and_o
     assert [e.get("choice") for e in rec["events"] if e["kind"] == "decision"] == ["Build the hand-count panel"]
     [msg] = to("AP-0001")
     assert msg["kind"] == "decision" and msg["needs_ack"]
-    assert ('Act on it as on his yes, for exactly what the card describes; he has not seen it, so to him it is \'your deputy approved it\', never \'you approved\'. It took the pick the card names, Build the hand-count panel ("a panel that opens from the hand count"). '
+    assert ('Act on it as on his yes, for this card; he has not seen it, so to him it is \'your deputy approved it\', never \'you approved\'. It took the pick the card names, Build the hand-count panel ("a panel that opens from the hand count"). '
             'First acknowledge' in msg["text"])
-    assert "Then take the step the card describes for Build the hand-count panel, nothing else (what comes after it stays yours), and" in msg["text"] and "approvals done AP-0001" in msg["text"]
+    assert ("Then take the step the card describes for Build the hand-count panel and the steps needed to finish it, "
+            "as your base instructions say a yes covers (what comes after it stays yours). Then run"
+            in msg["text"] and "approvals done AP-0001" in msg["text"])
     assert to("AP-0001", "deputy") == []   # its own pick doesn't come back to it
     final = txt(cards.card_blocks(rec, 1, "final"))
     assert "🤖 Auto-approved: Pick how users see" in final and "🤖 Approved for you by Exec · approver, taking the card's pick, Build the hand-count panel, " in final
@@ -340,14 +342,15 @@ def test_an_approve_takes_a_rows_pick_and_covers_rows_that_need_their_own_yes(mo
     assert (a2["verdict"], a2["where"], a2["choice"]) == ("chose", "deputy", "Stop at 72 h, resume if the read says so")
     [msg] = to("AP-0002")
     assert 'On part 2 it took the pick the card names, "Stop at 72 h, resume if the read says so". First acknowledge' in msg["text"]
-    assert "Then take the step the card describes, with that pick (what comes after it stays yours), and" in msg["text"]
+    assert ("Then take the step the card describes, with that pick and the steps needed to finish it, "
+            "as your base instructions say a yes covers (what comes after it stays yours).") in msg["text"]
     seen = txt(cards.card_blocks(s, 1, "final"))
     assert "✅ *Stop at 72 h, resume if the read says so* · chosen" in seen and "· for you by Exec · approver" in seen and "· deputy" not in seen
     r = store.load("AP-0003")
     assert r["status"] == "approved" and r["decision"]["where"] == "deputy"
     assert [(a["verdict"], a["where"]) for a in r["answers"].values()] == [("approved", "deputy")] * 3
     [msg] = to("AP-0003")
-    assert "Act on it as on his yes, for exactly what the card describes; he has not seen it, so to him it is 'your deputy approved it', never 'you approved'. First acknowledge" in msg["text"]
+    assert "Act on it as on his yes, for this card; he has not seen it, so to him it is 'your deputy approved it', never 'you approved'. First acknowledge" in msg["text"]
     assert "AP-0003|1|takeback" in values(cards.card_blocks(r, 1, "final"))
     # His own Approve all still skips rows that need their own yes; only the deputy's yes covers them.
     card("AP-0005", "release")
