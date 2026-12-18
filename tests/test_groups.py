@@ -139,6 +139,7 @@ def test_open_and_folded_cards_link_to_the_page():
 
 @pytest.fixture
 def published(monkeypatch):
+    config.CONFIG.write_text(json.dumps(dict(config.file_settings(), page_share_command=["fixture-publisher"])))
     calls = []
 
     def share(folder, title, description, slug):
@@ -342,3 +343,23 @@ def test_submit_names_excludes_the_new_card_and_prints_the_move_command(monkeypa
     path.write_text(json.dumps(dict(req, about="G-13", part_of="library   search")))
     cli.main(["submit", str(path)])
     assert capsys.readouterr().err == ""
+
+
+
+def test_no_publisher_skips_group_work_and_resumes_when_configured(monkeypatch, published):
+    for rec in (card(1), card(2)):
+        store.save(rec)
+    assert groups.refresh(store.all_records()) == ["AP-0001", "AP-0002"]
+    links = [r["group"] for r in store.all_records()]
+    config.CONFIG.write_text(json.dumps(dict(config.file_settings(), page_share_command=None)))
+    with monkeypatch.context() as patch:
+        patch.setattr(groups, "build_pages", lambda *args: pytest.fail("built pages without a publisher"))
+        patch.setattr(store, "update", lambda *args: pytest.fail("changed links without a publisher"))
+        for _ in range(2):
+            assert groups.refresh(store.all_records()) == []
+    assert [r["group"] for r in store.all_records()] == links
+    assert len(published) == 1
+    store.update("AP-0001", lambda r: core.add_status(r, "Search is ready"))
+    config.CONFIG.write_text(json.dumps(dict(config.file_settings(), page_share_command=["fixture-publisher"])))
+    assert groups.refresh(store.all_records()) == ["AP-0001", "AP-0002"]
+    assert len(published) == 2 and published[0][1] == published[1][1]
