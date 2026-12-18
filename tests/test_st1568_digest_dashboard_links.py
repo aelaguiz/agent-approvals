@@ -210,7 +210,7 @@ def test_existing_states_keep_prior_hashes_zero_upgrade_edits_and_ordinary_updat
         prior_st["content"] = prior_hash
         digest._save_state(prior_st, target)
 
-    monkeypatch.setattr(store, "all_records", lambda: all_records)
+    monkeypatch.setattr(store, "all_records", lambda **kwargs: all_records)
 
     # Now enable dashboard_review_links (simulating upgrade/restart on Cratejoy hub)
     cfg_on = _write_cratejoy_like_config(tmp_path, enabled=True)

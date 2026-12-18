@@ -273,11 +273,11 @@ def withdraw_untouched(r, reason):
     return True
 
 
-def all_records(shared=False, *, open_only=False):
+def all_records(shared=False, *, open_only=False, wait=False):
     h = hub_client()
     if h:
         return h.records(open_only=True) if open_only else h.records()
-    records = local_all(shared)
+    records = local_all(shared, wait=wait)
     if open_only:
         return [rec for rec in records if rec["status"] not in ("done", "declined", "withdrawn")]
     return records
@@ -725,14 +725,14 @@ def local_put(rec, rev=None, media=None):
         return _write(rec)
 
 
-def local_all(shared=False, *, fresh=False):
+def local_all(shared=False, *, fresh=False, wait=False):
     """Every card. A caller that only reads passes shared=True and gets the one copy all such callers share until a
     card is written (every write renames a file into the folder, which moves its mtime). Copying 2,654 cards took
     0.15 s, and the hub's every-5-second polls and each machine's /due did it about three times a second, about a
     third of the Studio's core and asks that timed out behind it (November 27)."""
     global _shared
     if rec_obj := record():
-        return rec_obj.all(shared, fresh=True) if fresh and isinstance(rec_obj, Record) else rec_obj.all(shared)
+        return rec_obj.all(shared, fresh=fresh, wait=wait) if isinstance(rec_obj, Record) else rec_obj.all(shared)
     config.ensure_dirs()
     with _records_cache_lock:
         stamp = config.REQUESTS.stat().st_mtime_ns
@@ -1093,7 +1093,7 @@ class Record:
             if rev is not None:
                 return None
 
-    def all(self, shared=False, *, fresh=False):
+    def all(self, shared=False, *, fresh=False, wait=False):
         """Every card, read again only where its revision moved since the last look. A caller that only reads passes
         shared=True and gets the one copy of that look all such callers share (see local_all).
 
@@ -1105,7 +1105,9 @@ class Record:
         # A slow record held every machine's /due behind one look for over 30 s, their asks timed out, and Amir's
         # answer on AP-3275 waited (Studio, November 30, 7:09 to 7:11 am). A minute's limit on that copy's age made
         # them wait again whenever the hub's own sweep kept the record busy past it (13:09 to 13:11 the same day).
-        if shared and not fresh and self.shared[0] is not None:
+        # A read-only caller that needs to see the completed look (such as a digest immediately after an answer)
+        # can wait just as a copying reader does, without copying the entire cache.
+        if shared and not fresh and not wait and self.shared[0] is not None:
             if not self.looking.acquire(blocking=False):
                 return self.shared[1]
         elif (clock := CREATE_CLOCK.get()) is not None:
