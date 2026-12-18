@@ -439,12 +439,12 @@ def test_revise_recovery_requires_original_media(revision_with_media, monkeypatc
     update = store.update
     interrupted = False
 
-    def lose_ack(rid, fn, media=None):
+    def lose_ack(rid, fn, media=None, **kwargs):
         nonlocal interrupted
         if not interrupted and len([p for p in slack if "pictures" in p]) == 2:
             interrupted = True
             raise store.StoreError("record response timed out")
-        return update(rid, fn, media)
+        return update(rid, fn, media, **kwargs)
 
     monkeypatch.setattr(store, "update", lose_ack)
     with pytest.raises(SystemExit):
@@ -516,10 +516,10 @@ def test_revise_publication_keeps_newer_feedback_actionable(revision_with_media,
             else:
                 update = store.update
 
-                def fail(rid, fn, media=None):
+                def fail(rid, fn, media=None, **kwargs):
                     if "_post_revision_reply" in fn.__qualname__:
                         raise store.StoreError("record response interrupted before the reply receipt")
-                    return update(rid, fn, media)
+                    return update(rid, fn, media, **kwargs)
                 patch.setattr(store, "update", fail)
             with pytest.raises(SystemExit):
                 cli.main(revision_with_media)
@@ -579,3 +579,55 @@ def test_explicit_reply_still_acknowledges_sent_notices(revision_with_media, sla
     rec = store.load(rid)
     assert [bool(i["acked_at"]) for i in rec["outbox"]] == [True, True, False]
     assert [e["acknowledges"] for e in rec["events"] if e["kind"] == "ack"] == [["feedback", "feedback"]]
+
+
+@pytest.mark.parametrize("pictures", [False, True])
+def test_revision_commits_after_timeout(revision_with_media, monkeypatch, pictures, capsys, slack):
+    args = revision_with_media
+    if not pictures:
+        path = Path(args[2])
+        draft = json.loads(path.read_text())
+        draft.pop("gallery")
+        draft.pop("journey")
+        path.write_text(json.dumps(draft))
+    original, rev = store.read(args[1])
+    pending = []
+
+    def delay(rid, fn, media=None, **kwargs):
+        assert kwargs["expected_rev"] == rev
+        pending.append(fn(original))
+        raise store.StoreError("response timed out")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "update", delay)
+        with pytest.raises(SystemExit):
+            cli.main(args)
+    assert "save unconfirmed" in capsys.readouterr().err
+    assert len(store.load(args[1])["versions"]) == 1
+    delayed, = pending
+    assert store.local_put(delayed, rev)
+    cli.main(args)
+    first, saved = store.load(args[1])["versions"]
+    assert saved["revision_post"]["done"]
+    assert saved["revision_post"]["key"] == delayed["versions"][-1]["revision_post"]["key"]
+    if pictures:
+        assert set(saved["files"]) == set(first["files"])
+        assert len(saved["files"]) == 5
+
+
+@pytest.mark.parametrize("field", ["title", "decision"])
+def test_revision_cannot_overwrite_concurrent_change(revision_with_media, monkeypatch, field):
+    args = revision_with_media
+    update = store.update
+    change = "Edited" if field == "title" else {"verdict": "approved"}
+
+    def race(rid, fn, media=None, **kwargs):
+        update(rid, lambda rec: rec.update({field: change}))
+        return update(rid, fn, media, **kwargs)
+
+    monkeypatch.setattr(store, "update", race)
+    with pytest.raises(SystemExit):
+        cli.main(args)
+    current = store.load(args[1])
+    assert len(current["versions"]) == 1
+    assert current[field] == change
