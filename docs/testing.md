@@ -3,6 +3,7 @@
 ## Unit tests
 
 `make test` runs the unit tests without external network access; hub tests use a temporary localhost server. They cover:
+- the read receipt `submit` checks: kept for the seat however it gives its name and for the session that read, refused for another seat or a changed type, title, approves or primitive_check, with the refusal naming the seat and keys;
 - guide and read preparation recording, including missing records, a hub that cannot be reached and unchanged command output when recording fails;
 - every card type rendering, required fields, escaping;
 - the proposal before Why on standard, choice, row, batch and revised cards, in the cold reader, and on the standalone journey page; older card JSON renders without new fields;
@@ -154,6 +155,17 @@ A test hub must not connect to Slack: a second connection with the workspace's a
 **Clean-up:** `approvals purge-tests --only <ids>` with the test folder's settings, then stop both services, close the agent and any Herdr session the test started, and delete the scratch folders.
 
 ## Results
+
+### December 18, 2026: read and submit name the seat the same way (B-610)
+
+Unit tests: the 13 new ones pass and fail on `main`; the whole suite has the same 2 failures before and after (`test_external_volume_transcript`, `test_pods`, both environment-bound). Then a test hub (`hub.serve()` alone, Slack faked on hub and agent so nothing posted, id prefix BT) and the real `approvals read` and `submit` run as a second machine with `APPROVALS_TEST=1`, on the Trust lead's own Dec 18 content card (core key `3a6ec9c72c719877`), with a cold reader each time:
+
+| What was checked | `main` | This change |
+| --- | --- | --- |
+| Plain `read`, then `submit --agent "Trust lead"`, one session (the Dec 18 case) | Receipt `read::3a6ec9c72c719877`; refused | Receipt also under the session; posted BT-0003 |
+| Name in the card's `agent`, `--agent` on both, `APPROVALS_FROM`, `APPROVALS_AGENT`; read and submit in different sessions | | Each posted (BT-0004 to BT-0007) |
+| `--agent CFO`, or no name, from another session on the Trust lead's read | | Refused, naming the seat and the keys looked for |
+| `type`, `title`, `approves` or `primitive_check` edited after a clean read, same seat and session | | Each refused, naming the new key |
 
 ### December 14, 2026: an answer after the deadline is taken
 
