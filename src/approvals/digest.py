@@ -318,7 +318,9 @@ def _tick(now, asked, target=None):
         _rendered.clear()
     key = (config.HOME, target, config.is_test_run())
     settings = config.settings()
-    if not morning and not asked and st and _rendered.get(key) == (settings, st):
+    # The hand menu preserves the configured team order, which dict equality ignores.
+    settings_key = (settings, tuple(settings["team"]))
+    if not morning and not asked and st and _rendered.get(key) == (settings_key, st):
         return
     records = [r for r in all_records if _ours(r) and r.get("target") == target]
     if morning or asked:
@@ -338,7 +340,7 @@ def _tick(now, asked, target=None):
         new["ts"] = slackapi.post(blocks, text, sender=sender, **kw) if sender else slackapi.post(blocks, text, **kw)
         new["content"] = content
         _save_state(new, target) if target is not None else _save_state(new)
-        _rendered[key] = (settings, new)
+        _rendered[key] = (settings_key, new)
         log.info("%s posted: %d waiting, %d closed with no answer", "morning list" if morning else "list asked for",
                  len(new["listed"]), len(new["closed"]))
         if st:
@@ -362,14 +364,14 @@ def _tick(now, asked, target=None):
         st["closed"] = [rid for rid in st["closed"] if rid not in added]
     _, _, content = render(st, records)
     if content == st.get("content"):
-        _rendered[key] = (settings, st)
+        _rendered[key] = (settings_key, st)
         return
     st["updated_at"] = store.iso(now)
     blocks, text, content = render(st, records)
     slackapi.update(st["ts"], blocks, text, **kw)
     st["content"] = content
     _save_state(st, target) if target is not None else _save_state(st)
-    _rendered[key] = (settings, st)
+    _rendered[key] = (settings_key, st)
     log.info("list of %s updated", st["posted_at"])
 
 
