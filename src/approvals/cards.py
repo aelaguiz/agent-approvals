@@ -408,6 +408,11 @@ def _validate_meta_table(table):
     return errs
 
 
+def table_header_error(table):
+    if isinstance(table, dict) and any(c is None or not str(c).strip() for c in table.get("columns") or []):
+        return "table.columns needs a non-empty label for each column"
+
+
 def validate(card, revision=False, previous=None, card_id=None, new_round=False):
     errs = _validate_meta_audit(card) if _requires_meta_audit(card) or (previous and _requires_meta_audit(previous)) else []
     t = card.get("type")
@@ -459,6 +464,8 @@ def validate(card, revision=False, previous=None, card_id=None, new_round=False)
     if table:
         cols = table.get("columns") or []
         rows = table.get("rows") or []
+        if error := table_header_error(table):
+            errs.append(error)
         if not cols or not rows:
             errs.append("table needs columns and at least one row")
         for r in rows:

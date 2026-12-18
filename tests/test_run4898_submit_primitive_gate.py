@@ -223,3 +223,56 @@ def test_submit_test_flag_bypasses_prep_gate(tmp_path, monkeypatch):
     monkeypatch.setattr(cli, "_prep_seat", lambda explicit=None: "feature-lead")
 
     cli._enforce_submit_prep_gate(_make_card(), types.SimpleNamespace(test=True, agent=None))
+
+
+def test_read_and_submit_with_explicit_seat(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("APPROVALS_PREP_FILE", str(tmp_path / "ledger.json"))
+    monkeypatch.setattr(cli.reach, "capture", lambda name: {"agent": name})
+    monkeypatch.setattr(cli.store, "record_prep_run", lambda *a, **kw: True)
+    monkeypatch.setattr(cli.store, "corrections", lambda _: [])
+    monkeypatch.setattr(reader, "run", lambda *a: subprocess.CompletedProcess([], 0, "ok", ""))
+    card = _make_card("content", agent=None, primitive_check=_valid_primitive_check())
+    path = tmp_path / "draft.json"
+    path.write_text(json.dumps(card))
+    cli.main(["read", str(path), "--agent", "editor"])
+    args = types.SimpleNamespace(agent="editor")
+    cli._enforce_submit_prep_gate(card, args)
+    with pytest.raises(SystemExit):
+        cli._enforce_submit_prep_gate(card, types.SimpleNamespace(agent="writer"))
+    with pytest.raises(SystemExit):
+        cli._enforce_submit_prep_gate(dict(card, title="Different title"), args)
+    monkeypatch.setenv("APPROVALS_PREP_FILE", str(path / "impossible.json"))
+    with pytest.raises(SystemExit):
+        cli.main(["read", str(path), "--agent", "editor"])
+    assert "local submit receipt not saved" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("label", ["", "  ", None])
+def test_blank_header_refused_before_reader(tmp_path, monkeypatch, label):
+    card = _make_card("content", primitive_check=_valid_primitive_check())
+    card["table"] = {"columns": [label, "Total"], "rows": [["A", "1"]]}
+    path = tmp_path / "draft.json"
+    path.write_text(json.dumps(card))
+    monkeypatch.setattr(cli.store, "record_prep_run", lambda *a, **kw: pytest.fail("recorded invalid card"))
+    with pytest.raises(SystemExit):
+        cli.main(["read", str(path)])
+    assert any("table.columns" in err for err in cli.cards.validate(card))
+    card["table"]["columns"][0] = "Name"
+    assert not any("table" in err for err in cli.cards.validate(card))
+
+
+def test_anonymous_receipts_cannot_cross_seats_or_authorize_unknown(tmp_path, monkeypatch):
+    ledger = tmp_path / "ledger.json"
+    monkeypatch.setenv("APPROVALS_PREP_FILE", str(ledger))
+    monkeypatch.setattr(cli.reach, "capture", lambda name: {"agent": name})
+    card = _make_card("content", agent=None, primitive_check=_valid_primitive_check())
+    key, = cli._card_prep_keys(card)
+    assert not cli._record_local_prep("read", "", key)
+    ledger.write_text(json.dumps({f"read::{key}": cli.time.time()}))
+    for name in ("editor", None):
+        with pytest.raises(SystemExit):
+            cli._enforce_submit_prep_gate(card, types.SimpleNamespace(agent=name))
+    ledger.write_text("{}")
+    assert cli._record_local_prep("read", "editor", key)
+    with pytest.raises(SystemExit):
+        cli._enforce_submit_prep_gate(card, types.SimpleNamespace(agent=None))
