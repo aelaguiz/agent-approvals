@@ -632,6 +632,53 @@ def test_the_hub_carries_out_what_waits_when_it_starts_and_as_each_card_changes(
     assert store.load(RID)["status"] == "approved"
 
 
+def test_list_change_invalidates_an_inflight_read_without_blocking_the_event_reader(hub, record, monkeypatch):
+    who = record.who
+    read_started = threading.Event()
+    release_read = threading.Event()
+    wake_received = threading.Event()
+    calls = 0
+
+    def read_who():
+        nonlocal calls
+        calls += 1
+        result = who()
+        if calls == 1:
+            read_started.set()
+            assert release_read.wait(5)
+        else:
+            result["team"] = {}
+            result["team_order"] = []
+        return result
+
+    def stream(after=None):
+        yield 10, {"thing": None, "kind": "team"}
+        yield 11, {"thing": RID, "kind": "approval", "what": "answer taken"}
+        wake_received.set()
+        hub.stop.set()
+
+    config.forget_lists()
+    monkeypatch.setattr(record, "who", read_who)
+    monkeypatch.setattr(record, "changes", stream, raising=False)
+    reader = threading.Thread(target=config.lists)
+    reader.start()
+    hearer = threading.Thread(target=hub.hear)
+    try:
+        assert read_started.wait(3)
+        hearer.start()
+        assert wake_received.wait(3)
+        assert hub.answers_waiting.is_set()
+    finally:
+        release_read.set()
+        hub.stop.set()
+        reader.join(5)
+        if hearer.ident is not None:
+            hearer.join(5)
+    assert not reader.is_alive() and not hearer.is_alive()
+    assert config.lists()["team"] == {}
+    assert calls == 2
+
+
 def test_a_line_said_in_a_cards_thread_reads_the_thread_now(hub, record):
     """The record keeps a card's Slack thread on the card, so a line there is a change to the card that says "said".
     On November 22, 2026, when the hub read a thread at once only on a change to a thread, five of his lines waited

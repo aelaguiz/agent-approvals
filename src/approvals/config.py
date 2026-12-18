@@ -49,6 +49,7 @@ LISTS_SECONDS = 15
 HOURS = ("quiet", "work", "days", "zone")   # a teammate's hours, which travel with the team to every machine
 SERVING = False   # this process serves the hub (hub.serve), so it holds the lists, never asks for them
 _lists = {}
+_lists_generation = {}
 _lists_lock = threading.Lock()
 
 DEFAULTS = {
@@ -139,8 +140,9 @@ def lists():
         return None
     key = str(HOME)
     with _lists_lock:
-        at, held = _lists.get(key, (None, None))
-        if at is None or time.monotonic() - at >= LISTS_SECONDS:
+        generation = _lists_generation.get(key)
+        at, held, cached_generation = _lists.get(key, (None, None, None))
+        if at is None or cached_generation is not generation or time.monotonic() - at >= LISTS_SECONDS:
             if record:
                 held = record.who()
                 held["team"] = {k: record_hours(p) for k, p in held["team"].items()}
@@ -150,7 +152,7 @@ def lists():
                         person["remind_open"] = local["remind_open"]
             else:
                 held = hub.Client().who()
-            _lists[key] = (time.monotonic(), held)
+            _lists[key] = (time.monotonic(), held, generation)
         return held
 
 
@@ -166,8 +168,9 @@ def record_hours(person):
 
 
 def forget_lists():
-    with _lists_lock:
-        _lists.pop(str(HOME), None)
+    # Invalidate without waiting for a record read holding _lists_lock. A fetch already in flight is tagged
+    # with its earlier generation, so the next caller reads the new list.
+    _lists_generation[str(HOME)] = object()
 
 
 def target(name=None):

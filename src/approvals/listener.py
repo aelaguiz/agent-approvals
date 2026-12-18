@@ -2046,8 +2046,11 @@ class Listener:
                     continue
                 try:
                     cards = self.waiting_cards()
-                except Exception:
-                    log.exception("looking for waiting answers failed")
+                except Exception as error:
+                    if isinstance(error, store.StoreError):
+                        log.warning("looking for waiting answers: %s", error)
+                    else:
+                        log.exception("looking for waiting answers failed")
                     self.stop.wait(CARRY_RETRY_SECONDS)
                     self.answers_waiting.set()
                     continue
@@ -2072,9 +2075,11 @@ class Listener:
                 for event_id, change in store.record().changes(after):
                     after = event_id
                     if change is None:   # the stream's start: what was taken while nobody listened waits too
+                        config.forget_lists()
                         self.answers_waiting.set()
                         self.queue_record_notice(None)
                     elif change["thing"] is None:
+                        config.forget_lists()
                         self.queue_record_notice(None)
                     elif change["kind"] == "approval":
                         if change.get("what") == "answer taken":
