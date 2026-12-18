@@ -387,7 +387,7 @@ def registry_member(handle):
     """A named Pod Base seat exists independently of a running session."""
     try:
         result = subprocess.run(["pd", "registry", "find", handle, "--json"],
-                                capture_output=True, text=True, timeout=10, check=True)
+                                capture_output=True, text=True, timeout=30, check=True)
         matches = [row for row in json.loads(result.stdout)["agents"]
                    if row["handle"] == handle and not row["retired"] and not row["seat_off"]]
     except (OSError, subprocess.SubprocessError, KeyError, ValueError, TypeError) as exc:
