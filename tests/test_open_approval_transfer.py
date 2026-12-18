@@ -363,7 +363,7 @@ def test_store_and_hub_strip_continuing_owner_on_write(monkeypatch):
     assert "retired_asker" not in sent_bodies[0]["record"]
 
 
-@pytest.mark.parametrize("handle", ["area-growth", "pod-1226-job-eng"])
+@pytest.mark.parametrize("handle", ["area-growth", "area-feature", "pod-1226-job-eng"])
 def test_registered_transfer(monkeypatch, handle):
     import json
     from types import SimpleNamespace
@@ -376,6 +376,7 @@ def test_registered_transfer(monkeypatch, handle):
 
     monkeypatch.setattr(cli.subprocess, "run", show)
     monkeypatch.setattr(cli.pods, "listed", lambda *a: pytest.fail("legacy scan"))
+    monkeypatch.setattr(store, "all_records", lambda *a: pytest.fail("full record scan"))
     dest = cli._destination(handle, {}, {})
     assert cli.pods.name(dest["seat"]) == handle
     assert cli.pods.now(dest["seat"]) is None
@@ -417,3 +418,22 @@ def test_registered_owner_commands(bounced_card, monkeypatch, args):
         else:
             cli.main(args)
     assert writes == ["area-growth"]
+
+
+@pytest.mark.parametrize("display_name", ["Feature lead", "Feature", "area-Feature lead"])
+def test_transfer_rejects_display_name_before_discovery(monkeypatch, capsys, display_name):
+    monkeypatch.setattr(store, "load", lambda *a: pytest.fail("card read"))
+    monkeypatch.setattr(cli.pods, "command", lambda *a: pytest.fail("legacy discovery"))
+    monkeypatch.setattr(cli.pods, "registry_member", lambda *a: pytest.fail("ambiguous registry lookup"))
+    monkeypatch.setattr(store, "all_records", lambda *a: pytest.fail("full record scan"))
+    with pytest.raises(SystemExit) as error:
+        cli.main(["transfer", "AP-100", "--to-agent", display_name])
+    assert error.value.code == 2
+    assert "exact pod-and-copy handle" in capsys.readouterr().err
+
+
+def test_transfer_preserves_legacy_copy_with_hyphen(monkeypatch):
+    legacy = {"seat": {"pod": "research", "copy": "editor-v2"}, "updated": "2026-12-18"}
+    monkeypatch.setattr(cli.pods, "command", lambda *a: None)
+    monkeypatch.setattr(store, "all_records", lambda: [{"reach": legacy}])
+    assert cli._destination("research-editor-v2", {}, {}) == legacy
