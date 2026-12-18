@@ -77,7 +77,7 @@ def test_submit_requires_read_bound_to_exact_card_and_primitive_check_hash(tmp_p
     with pytest.raises(SystemExit) as exc:
         cli._enforce_submit_prep_gate(card, args)
     assert exc.value.code == 1
-    assert "has not run `approvals read`" in capsys.readouterr().err
+    assert "no clean `approvals read`" in capsys.readouterr().err
 
     # Recording a read on this exact (card + primitive_check) passes.
     for key in cli._card_prep_keys(card):

@@ -184,6 +184,22 @@ def _prep_seat(explicit=None):
         return ""
 
 
+def _card_seat(card, a):
+    """The seat a read or submit of this card speaks for. Read and submit must name it the same way, so a clean
+    read always lets the same seat's submit through (B-610): the card's "agent", else --agent, then whatever
+    APPROVALS_FROM / the pod seat / APPROVALS_AGENT say."""
+    return _prep_seat(card.get("agent") or getattr(a, "agent", None))
+
+
+def _prep_session():
+    """This agent session, so a read counts for the same session's submit even when the seat gave its name only to
+    one of them. Another session (another seat) never shares it."""
+    for var in ("CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "ANTIGRAVITY_CONVERSATION_ID"):
+        if os.environ.get(var):
+            return f"session={os.environ[var]}"
+    return ""
+
+
 _PREP_TTL_SECONDS = 24 * 60 * 60
 
 
@@ -232,15 +248,24 @@ def _card_prep_keys(card):
     return [hashlib.sha256(json.dumps(core_payload, sort_keys=True, default=str).encode("utf-8")).hexdigest()[:16]]
 
 
-def _has_local_prep(seat, card_keys):
+def _has_local_prep(seat, card_keys, session=""):
     now = time.time()
     data = _read_local_prep()
-    s = seat or ""
-    for key in card_keys:
-        ts = data.get(f"read:{s}:{key}")
-        if isinstance(ts, (int, float)) and now - ts <= _PREP_TTL_SECONDS:
-            return True
+    seats = [seat or ""] + ([session] if session else [])
+    for s in seats:
+        for key in card_keys:
+            ts = data.get(f"read:{s}:{key}")
+            if isinstance(ts, (int, float)) and now - ts <= _PREP_TTL_SECONDS:
+                return True
     return False
+
+
+def _record_read(card, a):
+    seat, session = _card_seat(card, a), _prep_session()
+    for key in _card_prep_keys(card):
+        _record_local_prep("read", seat, key)
+        if session:
+            _record_local_prep("read", session, key)
 
 
 def _enforce_submit_prep_gate(card, a):
@@ -280,15 +305,19 @@ def _enforce_submit_prep_gate(card, a):
         if len(outage_reason) < 10:
             _die("`--reader-unavailable` requires a concrete outage reason (>=10 chars).")
         return
-    seat = _prep_seat(card.get("agent") or getattr(a, "agent", None))
+    seat = _card_seat(card, a)
+    session = _prep_session()
     card_keys = _card_prep_keys(card)
-    if _has_local_prep(seat, card_keys):
+    if _has_local_prep(seat, card_keys, session):
         return
+    looked = " or ".join(f"read:{s}:{k}" for s in [seat] + ([session] if session else []) for k in card_keys)
     _die(
-        f"Card not posted yet: this seat has not run `approvals read` on this {card_type} card + "
-        f"`primitive_check` answers before submitting. Run `approvals read <card>` so the cold reader audits "
-        f"both the card and your written `primitive_check` answers, then re-run `approvals submit` "
-        f'(if both cold-reader backends are down during an outage, pass `--reader-unavailable "<reason>"`).'
+        f"Card not posted yet: no clean `approvals read` of this {card_type} card's type, title, approves and "
+        f"`primitive_check` by the seat {seat or '(unnamed)'!s} in the last 24 hours (looked for {looked} in "
+        f"{_prep_ledger_path()}). Run `approvals read <card>` from this seat, giving your name the same way you "
+        f"give it here (--agent works on both), then re-run `approvals submit`. A read whose reader said "
+        f"'SHOULD THIS CARD EXIST YET: no', or an edit to type, title, approves or primitive_check since the read, "
+        f"also lands here."
     )
 
 
@@ -443,7 +472,7 @@ def cmd_read(a):
             raise SystemExit(2)
     for card in loaded:
         if card.get("type"):
-            seat = _prep_seat(card.get("agent"))
+            seat = _card_seat(card, a)
             try:
                 store.record_prep_run("read", card["type"], seat,
                                       card_id=card.get("id") or card.get("continues"))
@@ -513,9 +542,7 @@ def cmd_read(a):
                             file=sys.stderr,
                         )
                     else:
-                        seat = _prep_seat(card.get("agent"))
-                        for key in _card_prep_keys(card):
-                            _record_local_prep("read", seat, key)
+                        _record_read(card, a)
             except (OSError, subprocess.SubprocessError) as e:
                 failed = True
                 if isinstance(e, subprocess.TimeoutExpired):
@@ -3016,6 +3043,7 @@ def main(argv=None):
     s.add_argument("card", nargs="+", help="card JSON files")
     s.add_argument("--with", dest="reader", choices=("claude", "codex"), help="choose the reader")
     s.add_argument("--type", dest="card_type", choices=tuple(cards.TYPES), help="override card type for pre-flight checks (e.g. --type feature)")
+    s.add_argument("--agent", help="your agent name, as you will give it to submit (e.g. Monetization)")
     s.set_defaults(fn=cmd_read)
 
     s = sub.add_parser("submit", help="post a new request, or several as a set; prints each number")
