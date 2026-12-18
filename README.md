@@ -200,7 +200,7 @@ When the dashboard record is configured, `guide` and `read` also try to record t
 
 The dashboard record supplies the card's **Owner** line for every version. A seat on a temporary team signs its replies with its role and team, for example “Technical lead, Feature lead's temporary team.” A standalone card has no owner line and uses the agent name for replies. The launcher can still supply `APPROVALS_FROM` for the agent's reply address.
 
-If a revision times out after saving, rerun the original `approvals revise` command from the same machine, with the original draft and media. It resumes publication of that saved version using the receipts of any completed Slack posts. If an upload or post itself timed out without a receipt, the command reports the uncertain step and stops; check the existing thread before completing the publication.
+If a revision times out after saving, rerun the original `approvals revise` command from the same machine, with the original draft and media. It resumes publication of that saved version using the receipts of any completed Slack posts. If a Slack upload or post itself timed out without a receipt, the command reports the uncertain step and stops. Check the existing thread. A changed draft or another authorized author can still create a subsequent version normally. To deliberately create another version with the same draft after checking the thread (including from a different machine), use `approvals revise --new-version`.
 
 When an open card already asks the same question, revise it or transfer it to the seat taking over. A different question about the same record is its own card and needs no override. Submitting the very same card again shows the card already open instead of posting a second.
 

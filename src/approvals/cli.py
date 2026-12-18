@@ -615,7 +615,7 @@ def _publish_journey(rec, n, post_once=None):
     with tempfile.TemporaryDirectory(prefix="approvals-") as folder:
         data = journey.write_page(folder, rec, n)
         share = lambda: slackapi.share_page(folder, card["title"], card["why"])
-        url = post_once("journey", share) if post_once else share()
+        url = post_once("journey", share, retryable=True) if post_once else share()
     if url:
         store.update(rec["id"], lambda r: r["versions"][n - 1].update(journey_url=url, journey_data=data))
 
@@ -1402,7 +1402,8 @@ class RevisionPublication:
                     raise store.Refused(f"{self.label}: the original media changed. Restore the saved version's files first.")
             else:
                 raise store.Refused(f"{self.label} is saved, but its local publication receipts are missing. "
-                                    "Return to the original machine and check the Slack thread before posting anything.")
+                                    "Return to the original machine to resume, or check the Slack thread and "
+                                    "use revise --new-version to deliberately replace it.")
         except BaseException:
             self.lock.close()
             raise
@@ -1438,15 +1439,18 @@ class RevisionPublication:
             finally:
                 tmp.unlink(missing_ok=True)
 
-    def once(self, step, perform):
+    def once(self, step, perform, *, retryable=False):
         if step in self.receipts:
             receipt = self.receipts[step]
             if "result" in receipt:
                 return receipt["result"]
-            raise store.Refused(f"{self.label}: the {step} publication has an unknown outcome. "
-                                "Check the existing Slack content before completing the publication.")
-        self.receipts[step] = {"started": True}
-        self.save()
+            if not retryable:
+                raise store.Refused(f"{self.label}: the {step} publication has an unknown outcome. "
+                                    "Check the existing Slack content. To deliberately replace this version, "
+                                    "run revise with --new-version.")
+        if not retryable:
+            self.receipts[step] = {"started": True}
+            self.save()
         result = perform()
         self.receipts[step] = {"result": result}
         self.save()
@@ -1492,14 +1496,10 @@ def cmd_revise(a):
     if "recipients" not in card and "recipients" in prev["card"]:
         card["recipients"] = prev["card"]["recipients"]   # a new version keeps whom it goes to
     new_round = _check_revision(rec)
-    if prior_post := prev.get("revision_post"):
+    if (prior_post := prev.get("revision_post")) and not getattr(a, "new_version", False):
         same = draft_hash == prior_post["draft_hash"] and a.answer == prior_post["answer"]
-        if not prior_post["done"]:
-            if not same:
-                raise store.Refused(f"{a.id} v{prev['n']} is saved but its Slack publication is unfinished. "
-                                    "Re-run the original revise command on its original machine first.")
-            if prev.get("actor") and prev["actor"] != (asker.get("actor") or store.ACTOR.get()):
-                raise store.Refused(f"{a.id} v{prev['n']} must be recovered by its original author.")
+        original_author = not prev.get("actor") or prev["actor"] == (asker.get("actor") or store.ACTOR.get())
+        if not prior_post["done"] and same and original_author:
             with RevisionPublication(a.id, prev["n"], prior_post["key"]) as publication:
                 current = store.load(a.id)
                 _check_revision(current, prev["n"])
@@ -1509,7 +1509,7 @@ def cmd_revise(a):
                 if not latest["done"]:
                     _finish_saved_revision(current, publication)
             return
-        if same:
+        if prior_post["done"] and same and original_author:
             # If the final receipt was saved but its acknowledgement was lost,
             # the original machine still has its journal. Ordinary subsequent
             # revisions keep their existing behavior, even with the same draft.
@@ -3040,6 +3040,8 @@ def main(argv=None):
     s.add_argument("card")
     s.add_argument("--answer", help="your answer to his question, verdict first, posted under his reply with the line saying the card changed")
     s.add_argument("--allow-future-time", action="store_true", help="allow explicit same-day future clock times in card text (for genuine schedules/deadlines)")
+    s.add_argument("--new-version", action="store_true",
+                   help="deliberately replace a saved version instead of resuming its interrupted publication")
     s.set_defaults(fn=cmd_revise)
 
     s = sub.add_parser("answer", help="answer the approver's question in the thread, verdict first; hands the card back to him without a new version")

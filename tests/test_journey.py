@@ -393,7 +393,8 @@ def test_revise_recovers_after_pictures_with_lost_record_ack(revision_with_media
     assert rec["versions"][-1]["actor"] == unfinished["versions"][-1]["actor"]
 
 
-def test_revise_never_repeats_an_upload_with_unknown_outcome(revision_with_media, monkeypatch, slack, capsys):
+@pytest.mark.parametrize("replacement", ["changed draft", "same draft", "other author", "other machine"])
+def test_revise_never_repeats_an_upload_with_unknown_outcome(revision_with_media, monkeypatch, slack, capsys, replacement):
     upload = slackapi.upload_pictures_to_thread
 
     def lose_upload_ack(*args, **kwargs):
@@ -411,8 +412,29 @@ def test_revise_never_repeats_an_upload_with_unknown_outcome(revision_with_media
     assert len([p for p in slack if "pictures" in p]) == 2
     assert len(store.load("AP-0001")["versions"]) == 2
 
+    args = list(revision_with_media)
+    if replacement == "changed draft":
+        draft = Path(args[2])
+        card = json.loads(draft.read_text())
+        draft.write_text(json.dumps(dict(card, changes="Corrected navigation labels.")))
+    elif replacement == "other author":
+        monkeypatch.setattr(cli, "_card_actor", lambda rec: "other-author")
+    else:
+        if replacement == "other machine":
+            for receipt in (config.HOME / "pending_revisions").glob("*.json"):
+                receipt.unlink()
+        args.append("--new-version")
+    cli.main(args)
+    rec = store.load("AP-0001")
+    assert len(rec["versions"]) == 3
+    assert not rec["versions"][1]["revision_post"]["done"]
+    assert rec["versions"][2]["revision_post"]["done"]
+    assert len([p for p in slack if "pictures" in p]) == 3
+    if replacement == "other author":
+        assert rec["versions"][2]["actor"] == "other-author"
 
-def test_revise_recovery_requires_original_author_and_media(revision_with_media, monkeypatch, slack, capsys, screens):
+
+def test_revise_recovery_requires_original_media(revision_with_media, monkeypatch, slack, capsys, screens):
     update = store.update
     interrupted = False
 
@@ -426,14 +448,31 @@ def test_revise_recovery_requires_original_author_and_media(revision_with_media,
     monkeypatch.setattr(store, "update", lose_ack)
     with pytest.raises(SystemExit):
         cli.main(revision_with_media)
-    monkeypatch.setattr(cli, "_card_actor", lambda rec: "other-author")
-    with pytest.raises(SystemExit):
-        cli.main(revision_with_media)
-    assert "original author" in capsys.readouterr().err
-    monkeypatch.setattr(cli, "_card_actor", lambda rec: "test-designer")
     Image.new("RGB", (1500, 1000), "black").save(screens[3]["image"])
     with pytest.raises(SystemExit):
         cli.main(revision_with_media)
     assert "original media changed" in capsys.readouterr().err
     assert len([p for p in slack if "pictures" in p]) == 2
     assert len(store.load("AP-0001")["versions"]) == 2
+
+
+def test_revise_retries_failed_journey_publication(revision_with_media, monkeypatch, slack):
+    share = slackapi.share_page
+    attempts = 0
+
+    def fail_once(*args, **kwargs):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise RuntimeError("cf-share failed")
+        return share(*args, **kwargs)
+
+    monkeypatch.setattr(slackapi, "share_page", fail_once)
+    with pytest.raises(RuntimeError, match="cf-share failed"):
+        cli.main(revision_with_media)
+    cli.main(revision_with_media)
+    rec = store.load("AP-0001")
+    assert attempts == 2
+    assert len(rec["versions"]) == 2
+    assert rec["versions"][-1]["revision_post"]["done"]
+    assert len([p for p in slack if "pictures" in p]) == 2
