@@ -222,6 +222,28 @@ def test_job_host_home_resolves_the_company_and_still_requires_the_members_tab(p
     pods.here.cache_clear()
 
 
+@pytest.mark.parametrize("fields, accepted", [
+    ({}, True),
+    ({"handle": "area-product"}, False),
+    ({"retired": True}, False),
+    ({"seat_off": True}, False),
+])
+def test_registry_member_requires_the_exact_active_handle(monkeypatch, fields, accepted):
+    member = {"member": "M-195", "handle": "area-tech-lead", "retired": False, "seat_off": False, **fields}
+
+    def show(command, **kwargs):
+        assert command == ["pd", "registry", "show", "area-tech-lead", "--json"]
+        assert kwargs["check"]
+        return SimpleNamespace(stdout=json.dumps(member))
+
+    monkeypatch.setattr(pods.subprocess, "run", show)
+    if accepted:
+        assert pods.registry_member("area-tech-lead") == member
+    else:
+        with pytest.raises(pods.Unreadable, match="one active Pod Base seat"):
+            pods.registry_member("area-tech-lead")
+
+
 def test_of_single_copy_fallback_heals_rotated_pane_and_refuses_multi_copy(pod, pod_home_layout):
     ly = pod_home_layout
     # Single-copy seat rotated from old pane w2:p1 to w2:p9 (lead-designer is a different role, not a numbered copy).
