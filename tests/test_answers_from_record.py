@@ -418,6 +418,49 @@ def test_exhausted_quick_redraw_retries_wait_for_the_sweep_interval(hub, record,
         assert blocks == core.cards.card_blocks(after, 2, core.mode_for(after))
 
 
+def test_redraw_timing_separates_queue_record_and_failed_slack_work(hub, record, monkeypatch, slack, caplog):
+    card()
+    hub.later = lambda fn: None
+    assert carried(hub, record, "approve", via="slack") is None
+    clock = [100.0]
+    monkeypatch.setattr(listener.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(core, "monotonic", lambda: clock[0])
+    queued = []
+    monkeypatch.setattr(hub, "start_redraw", queued.append)
+    read, save, update = store.read, store.update, slackapi.update
+    failed = False
+
+    def read_card(*args, **kwargs):
+        clock[0] += .1
+        return read(*args, **kwargs)
+
+    def save_card(*args, **kwargs):
+        clock[0] += .2
+        return save(*args, **kwargs)
+
+    def edit(*args, **kwargs):
+        nonlocal failed
+        clock[0] += .3
+        if not failed:
+            failed = True
+            raise slackapi.RedrawRetry(ConnectionResetError("Slack disconnected"), 1, 1)
+        return update(*args, **kwargs)
+
+    monkeypatch.setattr(store, "read", read_card)
+    monkeypatch.setattr(store, "update", save_card)
+    monkeypatch.setattr(slackapi, "redraw_update", edit)
+    caplog.set_level("INFO", logger="approvals")
+    hub.try_refresh(RID, only_dirty=True, background=True)
+    clock[0] = 102.0
+    queued.pop(0)()
+    assert "deferred after 0.400s (queue 2.000s, record 0.100s, Slack 0.300s, 1 edits, 1 failed in 0.300s)" in caplog.text
+    clock[0] = hub.refreshing_cards[RID].retry_at
+    hub.retry_redraws()
+    clock[0] += .5
+    queued.pop(0)()
+    assert "took 0.600s (queue 0.500s, record 0.300s, Slack 0.300s, 1 edits, 0 failed in 0.000s)" in caplog.text
+
+
 def test_busy_redraw_workers_give_the_next_card_a_turn_before_a_follower(hub, monkeypatch):
     rid_list = [f"AP-{j:04d}" for j in range(listener.REDRAW_WORKERS + 1)]
     blocked = {rid: threading.Event() for rid in rid_list[:-1]}
@@ -460,6 +503,130 @@ def test_busy_redraw_workers_give_the_next_card_a_turn_before_a_follower(hub, mo
         for event in blocked.values():
             event.set()
         hub.stop.set()
+        for worker in workers:
+            worker.join(5)
+    assert not any(worker.is_alive() for worker in workers)
+
+
+@pytest.mark.parametrize("background_owner", [False, True])
+def test_direct_answer_follow_up_draws_the_latest_row_despite_a_busy_pool(hub, record, monkeypatch, slack,
+                                                                         background_owner):
+    rec = card(kind="set")
+    rec["versions"].append(dict(rec["versions"][0], n=2))
+    store.save(rec)
+    other_count = listener.REDRAW_WORKERS - int(background_owner)
+    others = [f"AP-{number:04d}" for number in range(2, other_count + 2)]
+    entered = {rid: threading.Event() for rid in others}
+    release = {rid: threading.Event() for rid in others}
+    backlog = "AP-0099"
+    backlog_entered, backlog_release = threading.Event(), threading.Event()
+    edit_entered, edit_release = threading.Event(), threading.Event()
+    scheduled, requester = [], []
+    root_edits = 0
+    redraw = core.refresh_and_clear
+    update = slackapi.update
+
+    def held_redraw(rid, **kwargs):
+        if rid in entered:
+            entered[rid].set()
+            assert release[rid].wait(10)
+            return True
+        if rid == backlog:
+            backlog_entered.set()
+            assert backlog_release.wait(10)
+            return True
+        return redraw(rid, **kwargs)
+
+    def edit(ts, blocks, text, **kwargs):
+        nonlocal root_edits
+        if ts == rec["thread_ts"]:
+            root_edits += 1
+            if root_edits == 1:
+                # A version copy is posted concurrently, so the first dispatch needs its second round.
+                store.update(RID, lambda r: r["versions"][-1].update(copy_ts="1.2"))
+            elif root_edits == 2:
+                # The second answer lands during the last round of the first dispatch.
+                edit_entered.set()
+                assert edit_release.wait(10)
+            elif root_edits == 3:
+                # Further direct requests must yield to the backlog after one extra turn.
+                hub.try_refresh(RID, only_dirty=False)
+        update(ts, blocks, text, **kwargs)
+
+    def receive(reach, text, ref, **kwargs):
+        if reach.get("session_id") == "sid-a":
+            requester.append((ref, text))
+        return listener.router.Result("delivered", "fixture receipt")
+
+    monkeypatch.setattr(core, "refresh_and_clear", held_redraw)
+    monkeypatch.setattr(slackapi, "redraw_update", edit)
+    monkeypatch.setattr(hub, "start_redraw", hub.redraw_jobs.put)
+    monkeypatch.setattr(listener.router, "deliver", receive)
+    monkeypatch.setattr(slackapi, "react", lambda *a, **kw: None)
+    hub.later = scheduled.append
+    workers = [threading.Thread(target=hub.redraw_worker) for _ in range(listener.REDRAW_WORKERS)]
+    owner = None
+    for worker in workers:
+        worker.start()
+    try:
+        for rid in others:
+            hub.try_refresh(rid, only_dirty=True, background=True)
+        assert all(event.wait(3) for event in entered.values())
+        assert carried(hub, record, "p1:approve", n=2, via="slack") is None
+        if background_owner:
+            hub.try_refresh(RID, only_dirty=True, background=True)
+        else:
+            owner = threading.Thread(target=scheduled.pop(0))
+            owner.start()
+        assert edit_entered.wait(3)
+        if background_owner:
+            scheduled.pop(0)()
+        hub.try_refresh(backlog, only_dirty=True, background=True)
+        assert carried(hub, record, "p2:decline", n=2, via="slack") is None
+        follower = threading.Thread(target=scheduled.pop(0))
+        follower.start()
+        follower.join(1)
+        assert not follower.is_alive()
+        hub.deliver_due()
+        while not hub.deliveries.empty():
+            rid, ref = hub.deliveries.get_nowait()
+            hub.deliver_one(rid, ref)
+            hub.in_flight.discard((rid, ref))
+        saved_before = store.load(RID)
+        rows_before = copy.deepcopy(record.rows)
+        notices = [item for item in saved_before["outbox"] if not item.get("to")]
+        assert len(notices) == 2 and requester == [(item["ref"], item["text"]) for item in notices]
+        assert all(item.get("delivered_at") for item in notices)
+
+        edit_release.set()
+        if owner is not None:
+            owner.join(3)
+            assert not owner.is_alive()
+            assert not backlog_entered.is_set()
+        else:
+            assert backlog_entered.wait(3)
+        assert not any(event.is_set() for event in release.values())
+        latest = store.load(RID)
+        assert not latest["card_dirty"] and root_edits == 3
+        assert [answer["verdict"] for answer in latest["answers"].values()] == ["approved", "declined"]
+        assert record.rows == rows_before and latest["events"] == saved_before["events"]
+        assert latest["outbox"] == saved_before["outbox"]
+        for ts in (rec["thread_ts"], "1.2"):
+            blocks = [blocks for edit_ts, blocks, _ in slack.updates if edit_ts == ts][-1]
+            assert blocks == core.cards.card_blocks(latest, 2, core.mode_for(latest))
+        # The additional direct request made during the inline turn is queued after the backlog.
+        if owner is not None:
+            release[others[0]].set()
+            assert backlog_entered.wait(3)
+        assert root_edits == 3 and hub.redraw_jobs.qsize() == 1
+    finally:
+        edit_release.set()
+        backlog_release.set()
+        for event in release.values():
+            event.set()
+        hub.stop.set()
+        if owner is not None:
+            owner.join(5)
         for worker in workers:
             worker.join(5)
     assert not any(worker.is_alive() for worker in workers)
@@ -919,6 +1086,26 @@ def test_the_deputys_call_is_taken_by_the_record_and_carried_out_by_the_hub(hub,
     with pytest.raises(SystemExit):
         cli.main(["call", RID, "--his", "--why", "Again."])
     assert "Not recorded: it is already decided (approved)." in capsys.readouterr().err
+
+
+def test_a_carried_bounce_redraws_existing_messages_without_waiting_for_the_sweep(hub, record, slack):
+    rec = card()
+    rec["versions"].append(dict(rec["versions"][0], n=2, copy_ts="1.2"))
+    store.save(rec)
+    scheduled = []
+    hub.later = scheduled.append
+    assert carried(hub, record, "call:bounce", n=2, via="deputy", words="The proof is missing.") is None
+    before = store.load(RID)
+    rows = copy.deepcopy(record.rows)
+    assert before["status"] == "bounced" and before["card_dirty"] and len(scheduled) == 1
+    assert not slack.updates and not slack.posts
+    scheduled.pop()()
+    after = store.load(RID)
+    assert not after["card_dirty"] and not slack.posts
+    assert after["events"] == before["events"] and after["outbox"] == before["outbox"] and record.rows == rows
+    assert [ts for ts, _, _ in slack.updates] == [rec["thread_ts"], "1.2"]
+    for _, blocks, _ in slack.updates:
+        assert blocks == core.cards.card_blocks(after, 2, core.mode_for(after))
 
 
 def test_an_answer_an_agent_records_is_taken_by_the_record(hub, record, monkeypatch, capsys):

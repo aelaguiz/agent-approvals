@@ -4,7 +4,10 @@ import json
 import logging
 import re
 import secrets
+from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta, timezone
+from functools import partial
+from time import monotonic
 from zoneinfo import ZoneInfo
 
 from . import cards, config, pods, slackapi, store
@@ -1739,10 +1742,43 @@ def refresh_cards(rec, *, update=None):
                 logging.getLogger(__name__).exception("direct message refresh for %s failed", rec["id"])
 
 
-def refresh_and_clear(rid, *, only_dirty=False, update=None):
+@dataclass
+class RefreshTiming:
+    record_seconds: float = 0
+    slack_seconds: float = 0
+    failed_slack_seconds: float = 0
+    edits: int = 0
+    failed_edits: int = 0
+
+    def record_call(self, call, *args, **kwargs):
+        started = monotonic()
+        try:
+            return call(*args, **kwargs)
+        finally:
+            self.record_seconds += monotonic() - started
+
+    def slack_call(self, call, *args, **kwargs):
+        started = monotonic()
+        self.edits += 1
+        try:
+            return call(*args, **kwargs)
+        except Exception:
+            self.failed_edits += 1
+            self.failed_slack_seconds += monotonic() - started
+            raise
+        finally:
+            self.slack_seconds += monotonic() - started
+
+
+def refresh_and_clear(rid, *, only_dirty=False, update=None, timing=None):
+    read, save = store.read, store.update
+    if timing is not None:
+        read = partial(timing.record_call, read)
+        save = partial(timing.record_call, save)
+        update = partial(timing.slack_call, update or slackapi.update)
     refreshed = False
     for _ in range(2):
-        rec, revision = store.read(rid)
+        rec, revision = read(rid)
         if only_dirty and not rec.get("card_dirty"):
             break
         refresh_cards(rec, update=update)
@@ -1756,7 +1792,7 @@ def refresh_and_clear(rid, *, only_dirty=False, update=None):
             r["card_dirty"] = changed or bool(r.get("also") and r != rec)
             return r["card_dirty"]
 
-        if not store.update(rid, clear, initial=(rec, revision)):
+        if not save(rid, clear, initial=(rec, revision)):
             break
     return refreshed
 

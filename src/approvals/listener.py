@@ -146,8 +146,9 @@ def job_destination(route):
 @dataclass
 class CardRedraw:
     only_dirty: bool
-    started: float
+    ready_at: float
     pending: bool | None = None  # None means no later request; False means a forced redraw
+    direct_pending: bool = False
     retry_at: float | None = None
     failures: int = 0
 
@@ -689,6 +690,7 @@ class Listener:
                     task.only_dirty = task.only_dirty and only_dirty
                 else:
                     task.pending = only_dirty if task.pending is None else task.pending and only_dirty
+                    task.direct_pending |= not background
                 return
             task = self.refreshing_cards[rid] = CardRedraw(only_dirty, time.monotonic())
         if background:
@@ -699,42 +701,62 @@ class Listener:
     def redraw_card(self, rid, task):
         released = False
         try:
-            if self.stop.is_set():
-                return
-            succeeded = True
-            try:
-                refreshed = core.refresh_and_clear(rid, only_dirty=task.only_dirty, update=slackapi.redraw_update)
-            except slackapi.RedrawRetry as error:
-                with self.refresh_lock:
-                    task.failures += 1
-                    delay = max(error.delay, self.s["sweep_seconds"] if task.failures > error.quick_retries else 0)
-                    if task.pending is not None:
-                        task.only_dirty = task.only_dirty and task.pending
-                    task.pending = None
-                    task.retry_at = time.monotonic() + delay
-                    released = True
-                log.warning("card refresh for %s failed, will retry in %.1fs: %s", rid, delay, error)
-                return
-            except FileNotFoundError:
-                return
-            except Exception as error:
-                succeeded = False
-                log.warning("card refresh for %s failed, will retry: %s", rid, error)
-            else:
-                task.failures = 0
-                if refreshed is not False:
-                    log.info("Slack card refresh for %s took %.3fs", rid, time.monotonic() - task.started)
-                task.started = time.monotonic()
-            with self.refresh_lock:
-                if task.pending is None:
-                    del self.refreshing_cards[rid]
-                    released = True
+            for allow_inline in (True, False):
+                if self.stop.is_set():
                     return
-                task.only_dirty = task.pending and (succeeded or task.only_dirty)
-                task.pending = None
-            # Even a stream of new answers on one card must give other cards their turn.
-            self.start_redraw(lambda: self.redraw_card(rid, task))
-            released = True
+                started = time.monotonic()
+                queue_seconds = started - task.ready_at
+                timing = core.RefreshTiming()
+                outcome = "failed after"
+                succeeded = True
+                try:
+                    refreshed = core.refresh_and_clear(rid, only_dirty=task.only_dirty, update=slackapi.redraw_update,
+                                                       timing=timing)
+                except slackapi.RedrawRetry as error:
+                    outcome = "deferred after"
+                    with self.refresh_lock:
+                        task.failures += 1
+                        delay = max(error.delay, self.s["sweep_seconds"] if task.failures > error.quick_retries else 0)
+                        if task.pending is not None:
+                            task.only_dirty = task.only_dirty and task.pending
+                        task.pending = None
+                        task.direct_pending = False
+                        task.retry_at = time.monotonic() + delay
+                        released = True
+                    log.warning("card refresh for %s failed, will retry in %.1fs: %s", rid, delay, error)
+                    return
+                except FileNotFoundError:
+                    outcome = "missing after"
+                    return
+                except Exception as error:
+                    succeeded = False
+                    log.warning("card refresh for %s failed, will retry: %s", rid, error)
+                else:
+                    task.failures = 0
+                    outcome = "took" if refreshed is not False else "skipped in"
+                finally:
+                    elapsed = time.monotonic() - started
+                    log.info("Slack card refresh for %s %s %.3fs (queue %.3fs, record %.3fs, Slack %.3fs, "
+                             "%d edits, %d failed in %.3fs)", rid, outcome, elapsed, queue_seconds,
+                             timing.record_seconds, timing.slack_seconds, timing.edits, timing.failed_edits,
+                             timing.failed_slack_seconds)
+                with self.refresh_lock:
+                    if task.pending is None:
+                        del self.refreshing_cards[rid]
+                        released = True
+                        return
+                    task.only_dirty = task.pending and (succeeded or task.only_dirty)
+                    task.pending = None
+                    inline = allow_inline and task.direct_pending
+                    task.direct_pending = False
+                    task.ready_at = time.monotonic()
+                # A press that arrives during a redraw gets one immediate extra turn, even if the sweep is busy.
+                # Ordinary background work, and further requests after this turn, join the queue in order.
+                if inline:
+                    continue
+                self.start_redraw(lambda: self.redraw_card(rid, task))
+                released = True
+                return
         finally:
             if not released:
                 with self.refresh_lock:
@@ -747,6 +769,7 @@ class Listener:
             for rid, task in self.refreshing_cards.items():
                 if task.retry_at is not None and task.retry_at <= now:
                     task.retry_at = None
+                    task.ready_at = now
                     ready.append((rid, task))
         for rid, task in ready:
             self.start_redraw(lambda rid=rid, task=task: self.redraw_card(rid, task))
@@ -1786,7 +1809,8 @@ class Listener:
                         )
                     r = store.update(rid, _carry_deputy_call)
                     if what == "call:bounce":
-                        follow_up = None
+                        # Redraw only existing dirty messages, just as the sweep would after a bounced card.
+                        follow_up = lambda: self.try_refresh(rid, only_dirty=True)
                 else:
                     r = "Only the deputy's own session can make a call; nobody is the deputy now."
             elif via == "timer":
