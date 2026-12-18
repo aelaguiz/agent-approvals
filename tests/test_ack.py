@@ -3,7 +3,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from approvals import core, listener, store
+from approvals import cli, core, listener, slackapi, store
 
 
 def rec_with(*kinds):
@@ -72,6 +72,32 @@ def test_inbox_recovers_only_an_ack_posted_after_the_choice_by_the_claimant(
 
     ack = core.inbox_choice_ack(rec, item, "current")
     assert ack == ((store.iso(recorded_at), "On it.") if expected else None)
+
+
+def test_delayed_revision_reply_is_not_the_claimants_explicit_choice_ack(monkeypatch):
+    decision_at = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    monkeypatch.setattr(store, "now", lambda: decision_at)
+    rec = rec_with()
+    # A new version is saved before its Slack publication finishes.
+    rec["versions"].append({"n": 2, "card": dict(core.card(rec), options=[
+        {"name": "first", "title": "First"}, {"name": "second", "title": "Second"},
+    ])})
+    store.event(rec, "revised", version=2)
+    assert core.decide(rec, 2, "approved", "U", choice="first") == "ok"
+    # The new decision is made on the dashboard and a claimant starts reading it.
+    recorded_at = decision_at + timedelta(seconds=3)
+    monkeypatch.setattr(store, "now", lambda: recorded_at)
+    store.event(rec, "used_by_other_session", session_id="current")
+    store.save(rec)
+    ts = f"{int(decision_at.timestamp()) + 1}.500000"
+    monkeypatch.setattr(slackapi, "post", lambda *args, **kwargs: ts)
+    cli._post_revision_reply(rec, 2, None, "Updated the card", [])
+    rec = store.load("AP-0001")
+    item = rec["outbox"][0]
+    item["delivered_at"] = store.iso(recorded_at + timedelta(seconds=2))
+    ack = rec["events"][-1]
+    assert ack["kind"] == "ack" and ack["version"] == 2 and not item["acked_at"]
+    assert core.inbox_choice_ack(rec, item, "current") is None
 
 
 def test_unacknowledged_delivery_is_called_out_once(monkeypatch):

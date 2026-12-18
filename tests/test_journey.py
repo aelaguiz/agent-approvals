@@ -2,12 +2,13 @@
 import json
 import re
 import sys
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
 from PIL import Image
 
-from approvals import cards, cli, config, core, journey, reader, slackapi, store
+from approvals import cards, cli, config, core, journey, listener, reader, slackapi, store
 from samples import SAMPLES
 from test_kinds import rec_for, slack
 
@@ -476,3 +477,105 @@ def test_revise_retries_failed_journey_publication(revision_with_media, monkeypa
     assert len(rec["versions"]) == 2
     assert rec["versions"][-1]["revision_post"]["done"]
     assert len([p for p in slack if "pictures" in p]) == 2
+
+
+@pytest.mark.parametrize("interrupt,sent", [
+    ("before_reply", True), ("after_reply", True), ("uninterrupted", True), ("before_reply", False),
+])
+def test_revise_publication_keeps_newer_feedback_actionable(revision_with_media, monkeypatch, slack, interrupt, sent):
+    rid = "AP-0001"
+
+    def feedback(words, ts, *, sent=True):
+        def add(rec):
+            core.take_replies(rec, [(ts, words)])
+            item = rec["outbox"][-1]
+            if sent:
+                item["sent_at"] = item["typed_at"] = store.iso()
+            return item["ref"]
+        return store.update(rid, add)
+
+    original = feedback("Correct the screen labels.", "2.0")
+    share = slackapi.share_page
+    if interrupt == "uninterrupted":
+        refs = []
+
+        def share_with_feedback(*args, **kwargs):
+            refs.append(feedback("The search box should move as well.", "3.0"))
+            return share(*args, **kwargs)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(slackapi, "share_page", share_with_feedback)
+            cli.main(revision_with_media)
+        later, = refs
+    else:
+        with monkeypatch.context() as patch:
+            if interrupt == "before_reply":
+                def fail(*args, **kwargs):
+                    raise store.StoreError("page publication interrupted")
+                patch.setattr(slackapi, "share_page", fail)
+            else:
+                update = store.update
+
+                def fail(rid, fn, media=None):
+                    if "_post_revision_reply" in fn.__qualname__:
+                        raise store.StoreError("record response interrupted before the reply receipt")
+                    return update(rid, fn, media)
+                patch.setattr(store, "update", fail)
+            with pytest.raises(SystemExit):
+                cli.main(revision_with_media)
+        unfinished = store.load(rid)
+        assert len(unfinished["versions"]) == 2
+        assert not unfinished["versions"][-1]["revision_post"]["done"]
+        assert next(i for i in unfinished["outbox"] if i["ref"] == original)["acked_at"]
+        later = feedback("The search box should move as well.", "3.0", sent=sent)
+        cli.main(revision_with_media)
+
+    rec = store.load(rid)
+    assert len(rec["versions"]) == 2
+    assert rec["versions"][-1]["revision_post"]["done"]
+    assert rec["status"] == "revising" and rec["decision"] is None
+    assert next(i for i in rec["outbox"] if i["ref"] == original)["acked_at"]
+    notice = next(i for i in rec["outbox"] if i["ref"] == later)
+    assert notice["needs_ack"] and not notice["acked_at"]
+    acks = [e for e in rec["events"] if e["kind"] == "ack"]
+    answered = [e for e in rec["events"] if e["kind"] == "answered"]
+    assert len(acks) == len(answered) == 1 and acks[0]["version"] == 2
+    assert acks[0]["ts"] == answered[0]["ts"] and acks[0]["acknowledges"] == []
+    assert len([p for p in slack if "The screen labels are corrected." in p.get("text", "")
+                and "thread" in p]) == 1
+    assert len([p for p in slack if "pictures" in p]) == 2
+
+    # Once delivered, the newer feedback still gets the ordinary warning.
+    def deliver(r):
+        item = next(i for i in r["outbox"] if i["ref"] == later)
+        item["delivered_at"] = store.iso(store.now() - timedelta(minutes=listener.ACK_MINUTES + 1))
+    store.update(rid, deliver)
+    warnings = []
+    monkeypatch.setattr(slackapi, "note", lambda ts, text, **kwargs: warnings.append(text))
+    listener.Listener.__new__(listener.Listener).warn_unacknowledged(store.load(rid))
+    assert len(warnings) == 1 and "hasn't acknowledged" in warnings[0]
+
+    # A genuine new revision can acknowledge and answer the later notice.
+    draft = Path(revision_with_media[2])
+    card = json.loads(draft.read_text())
+    draft.write_text(json.dumps(dict(card, changes="Moved the search box.", answers="The search box should move as well.")))
+    cli.main(["revise", rid, str(draft), "--answer", "Moved the search box."])
+    rec = store.load(rid)
+    assert len(rec["versions"]) == 3 and rec["status"] == "pending"
+    assert next(i for i in rec["outbox"] if i["ref"] == later)["acked_at"]
+
+
+@pytest.mark.parametrize("command", ["ack", "answer"])
+def test_explicit_reply_still_acknowledges_sent_notices(revision_with_media, slack, command):
+    rid = "AP-0001"
+
+    def feedback(r):
+        for j in range(3):
+            core.take_replies(r, [(f"{j + 2}.0", f"Change label {j}.")])
+            if j < 2:
+                r["outbox"][-1]["sent_at"] = store.iso()
+    store.update(rid, feedback)
+    cli.main([command, rid, "I read the two label changes."])
+    rec = store.load(rid)
+    assert [bool(i["acked_at"]) for i in rec["outbox"]] == [True, True, False]
+    assert [e["acknowledges"] for e in rec["events"] if e["kind"] == "ack"] == [["feedback", "feedback"]]
