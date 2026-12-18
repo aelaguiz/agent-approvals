@@ -369,7 +369,12 @@ def test_registered_transfer(monkeypatch, handle):
     from types import SimpleNamespace
 
     member = {"handle": handle, "member": "M-4", "retired": False, "seat_off": False, "sessions": []}
-    monkeypatch.setattr(cli.subprocess, "run", lambda *a, **kw: SimpleNamespace(stdout=json.dumps({"agents": [member]})))
+
+    def show(command, **kwargs):
+        assert command[:3] == ["pd", "registry", "show"]
+        return SimpleNamespace(stdout=json.dumps(member))
+
+    monkeypatch.setattr(cli.subprocess, "run", show)
     monkeypatch.setattr(cli.pods, "listed", lambda *a: pytest.fail("legacy scan"))
     dest = cli._destination(handle, {}, {})
     assert cli.pods.name(dest["seat"]) == handle
@@ -385,6 +390,9 @@ def test_registered_transfer(monkeypatch, handle):
     with pytest.raises(store.Refused):
         cli._destination(handle + "-unknown", {}, {})
     member["retired"] = True
+    with pytest.raises(store.Refused):
+        cli._destination(handle, {}, {})
+    member.update(retired=False, seat_off=True)
     with pytest.raises(store.Refused):
         cli._destination(handle, {}, {})
 

@@ -386,15 +386,15 @@ def of(reach, listings=None):
 def registry_member(handle):
     """A named Pod Base seat exists independently of a running session."""
     try:
-        result = subprocess.run(["pd", "registry", "find", handle, "--json"],
-                                capture_output=True, text=True, timeout=10, check=True)
-        matches = [row for row in json.loads(result.stdout)["agents"]
-                   if row["handle"] == handle and not row["retired"] and not row["seat_off"]]
+        result = subprocess.run(["pd", "registry", "show", handle, "--json"],
+                                capture_output=True, text=True, timeout=30, check=True)
+        member = json.loads(result.stdout)
+        active = member["handle"] == handle and not member["retired"] and not member["seat_off"]
     except (OSError, subprocess.SubprocessError, KeyError, ValueError, TypeError) as exc:
         raise Unreadable(f"Could not verify {handle} with Pod Base.") from exc
-    if len(matches) != 1:
+    if not active:
         raise Unreadable(f"Can't find one active Pod Base seat named {handle}.")
-    return matches[0]
+    return member
 
 
 def now(seat):
