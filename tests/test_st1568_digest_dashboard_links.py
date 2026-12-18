@@ -223,8 +223,9 @@ def test_existing_states_keep_prior_hashes_zero_upgrade_edits_and_ordinary_updat
     assert updated == []
 
     # 2. Ordinary status update on Amir's existing list (one card answered): updates in original unlinked format
-    all_records[0]["status"] = "approved"
-    all_records[0]["decision"] = {"verdict": "approved", "at": post_upgrade_tick.isoformat(), "by": "U02ABHQ8K", "version": 1}
+    # A changed record produces a new immutable shared snapshot.
+    answered = dict(all_records[0], status="approved", decision={"verdict": "approved", "at": post_upgrade_tick.isoformat(), "by": "U02ABHQ8K", "version": 1})
+    all_records = [answered, *all_records[1:]]
     digest.tick(now=post_upgrade_tick, target=None)
     assert posted == []
     assert len(updated) == 1

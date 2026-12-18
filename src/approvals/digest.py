@@ -24,6 +24,8 @@ GROUPS = ["🔴 *Expires today*", "🟡 *Expires tomorrow*", "⚪ *Later*"]
 
 
 _lock = threading.Lock()        # the sweep and a button press's follow-up both edit the list
+_rendered_snapshot = None
+_rendered = {}                  # last successful render's settings and state for each target
 
 
 def _path(target=None):
@@ -299,15 +301,26 @@ def tick(now=None, asked=False, target=None):
 
 
 def _tick(now, asked, target=None):
+    global _rendered_snapshot
     now = now or store.now()
     local = cards.local(now)
     selected = config.target(target)
     kw = {"channel_id": selected["channel"]} if target is not None else {}
     st = load_state(target) if target is not None else load_state()
     all_records = store.all_records(shared=True, wait=True)
-    records = [r for r in all_records if _ours(r) and r.get("target") == target]
     eight = local.replace(hour=HOUR, minute=0, second=0, microsecond=0)
     morning = local >= eight and (not st or datetime.fromisoformat(st["posted_at"]) < eight)
+    # The list's date determines its time labels. The morning post and explicit
+    # requests still run on time, even when no card changed. Read fresh card
+    # revisions, current settings and saved list state before skipping a render.
+    if all_records is not _rendered_snapshot:
+        _rendered_snapshot = all_records
+        _rendered.clear()
+    key = (config.HOME, target, config.is_test_run())
+    settings = config.settings()
+    if not morning and not asked and st and _rendered.get(key) == (settings, st):
+        return
+    records = [r for r in all_records if _ours(r) and r.get("target") == target]
     if morning or asked:
         since = datetime.fromisoformat(st["posted_at"]) if st else now - timedelta(days=1)
         new = {
@@ -325,6 +338,7 @@ def _tick(now, asked, target=None):
         new["ts"] = slackapi.post(blocks, text, sender=sender, **kw) if sender else slackapi.post(blocks, text, **kw)
         new["content"] = content
         _save_state(new, target) if target is not None else _save_state(new)
+        _rendered[key] = (settings, new)
         log.info("%s posted: %d waiting, %d closed with no answer", "morning list" if morning else "list asked for",
                  len(new["listed"]), len(new["closed"]))
         if st:
@@ -348,12 +362,14 @@ def _tick(now, asked, target=None):
         st["closed"] = [rid for rid in st["closed"] if rid not in added]
     _, _, content = render(st, records)
     if content == st.get("content"):
+        _rendered[key] = (settings, st)
         return
     st["updated_at"] = store.iso(now)
     blocks, text, content = render(st, records)
     slackapi.update(st["ts"], blocks, text, **kw)
     st["content"] = content
     _save_state(st, target) if target is not None else _save_state(st)
+    _rendered[key] = (settings, st)
     log.info("list of %s updated", st["posted_at"])
 
 

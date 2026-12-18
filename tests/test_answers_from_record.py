@@ -790,6 +790,20 @@ def test_after_a_restart_the_most_recently_active_cards_threads_are_read_first(h
     assert read == ["AP-0002", "AP-0005", "AP-0004"]
 
 
+def test_watched_rechecks_cutoff_and_old_thread_signal_on_same_snapshot(hub, monkeypatch):
+    rec = card()
+    rec["events"] = [{"at": store.iso(NOW - timedelta(days=listener.WATCH_DAYS, seconds=-1))}]
+    snapshot = [rec]
+    monkeypatch.setattr(store, "all_records", lambda **kw: snapshot)
+    assert hub.watched() == [rec]
+    monkeypatch.setattr(store, "now", lambda: NOW + timedelta(seconds=2))
+    assert hub.watched() == []
+    key = (config.card_target(rec)["channel"], rec["thread_ts"])
+    signalled = {key: None}
+    assert hub.watched(signalled) == []
+    assert signalled[key] == (rec, None)
+
+
 def test_the_summary_shows_the_switch_when_the_record_says_auto_approval_changed(hub, record, monkeypatch, slack):
     digest._save_state({"ts": "5.0", "posted_at": store.iso(NOW), "date": "2026-01-12"})
     blocks = [{"type": "section", "block_id": "s"}, digest._switch(True)]

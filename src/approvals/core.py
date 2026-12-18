@@ -2176,6 +2176,14 @@ def decision_candidates(records):
     return candidates
 
 
+def needs_deputy_for_delivery(records):
+    """A possibly deliverable deputy notice needs the current role, even if its retry time is in the future."""
+    return any(
+        item.get("to") == "deputy" and not item.get("delivered_at") and not suppressed(rec, item)
+        for rec in records if rec.get("target") is None for item in rec.get("outbox", ())
+    )
+
+
 def to_deliver(records, machine, reviewer=None, deputy=None, decision_routes=None):
     """What one machine delivers now: [request id, ref] of each request's next message that is due, for sessions
     on that machine, and its next message for the reviewer (and

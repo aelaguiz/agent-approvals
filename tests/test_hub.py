@@ -7,6 +7,7 @@ own folder.
 import io
 import json
 import threading
+from datetime import timedelta
 from contextlib import redirect_stdout
 
 import pytest
@@ -92,6 +93,28 @@ def test_machine_polls_share_swept_routes_but_delivery_checks_the_exact_ref(hubb
     assert lookups == [[first, second]]
     assert client.decision_routes([third]) == {f"{third['card']}:{third['ref']}": job}
     assert lookups == [[first, second], [third]]
+
+
+def test_shared_delivery_index_rechecks_time_without_a_new_snapshot(hubbox, monkeypatch):
+    now = store.now()
+    current = [now]
+    monkeypatch.setattr(store, "now", lambda: current[0])
+    rec = make_rec(SAMPLES["money"], reach={"machine": "laptop", "session_id": "asker"})
+    first = core.enqueue(rec, "decision", "An answer")
+    deputy_ref = core.enqueue(rec, "posted", "Deputy notice", to="deputy")
+    for item in rec["outbox"]:
+        item["next_try"] = store.iso(now + timedelta(seconds=4))
+    historical = make_rec(SAMPLES["money"], id="AP-0002")
+    core.enqueue(historical, "decision", "Previously received")
+    historical["outbox"][0]["delivered_at"] = store.iso(now)
+    snapshot = [rec, historical]
+    monkeypatch.setattr(store, "local_all", lambda **kw: snapshot)
+    monkeypatch.setattr(store, "local_deputy", lambda: {"reach": {"machine": "laptop", "session_id": "deputy"}})
+    client = hub.Client()
+    assert client.due("laptop") == ([], [])
+    current[0] += timedelta(seconds=5)
+    assert client.due("laptop") == ([[rec["id"], first], [rec["id"], deputy_ref]], [])
+    assert store.delivery_records(snapshot) == [rec]
 
 
 def test_records_made_on_another_machine_are_kept_on_the_hub(hubbox):

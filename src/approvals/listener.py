@@ -150,6 +150,7 @@ class Listener:
         self.in_flight = set()
         self.awaiting = {}                # (request id, ref) -> (runtime, session id, monotonic time typed)
         self.next_poll = {}               # thread_ts -> monotonic time it is next due
+        self.watched_snapshot = (None, [])  # shared snapshot, sorted thread activity
         self.stop = threading.Event()
         self.me = config.machine()
         self.next_stray_look = 0.0
@@ -689,12 +690,18 @@ class Listener:
         cutoff = store.now() - timedelta(days=WATCH_DAYS)
         out = []
         roots = {ts for _, ts in signalled or ()}
-        for rec in store.all_records(shared=True):
-            if not rec.get("thread_ts"):
-                continue
-            last = max(datetime.fromisoformat(e["at"]) for e in rec.get("events") or [{"at": rec["created"]}])
+        records = store.all_records(shared=True)
+        snapshot, rotation = self.watched_snapshot
+        if records is not snapshot:
+            rotation = sorted(
+                ((max(datetime.fromisoformat(e["at"]) for e in rec.get("events") or [{"at": rec["created"]}]), rec)
+                 for rec in records if rec.get("thread_ts")),
+                key=lambda pair: pair[0], reverse=True,
+            )
+            self.watched_snapshot = (records, rotation)
+        for last, rec in rotation:
             if last >= cutoff:
-                out.append((last, rec))
+                out.append(rec)
             elif signalled:
                 # A real new line still belongs to this card after routine polling ends.
                 if rec["thread_ts"] in roots:
@@ -705,7 +712,7 @@ class Listener:
                     key = (send["channel"], send["ts"])
                     if key in signalled:
                         signalled[key] = (rec, send)
-        return [rec for last, rec in sorted(out, key=lambda pair: pair[0], reverse=True)]
+        return out
 
     def poll_once(self):
         with self.poke_lock:
@@ -1026,7 +1033,8 @@ class Listener:
     def deliver_due(self):
         """On the hub, every few seconds: what's due for this machine's sessions."""
         records = store.all_records(shared=True)
-        candidates = core.decision_candidates(records)
+        deliverable = store.delivery_records(records)
+        candidates = core.decision_candidates(deliverable)
         routes = store.decision_routes(candidates)
         keys = (f"{item['card']}:{item['ref']}" for item in candidates)
         self.swept_routes = {key: routes.get(key) for key in keys}
@@ -1039,11 +1047,12 @@ class Listener:
             route = routes.get(key) or {}
             routes[key] = {**route, "process_notice": receipt} if "process_notice" in route else receipt
         waiting = {f"{rec['id']}:{item['ref']}": item["process_route"].get("receipt")
-                   for rec in records for item in rec.get("outbox", []) if core.awaiting_reply(rec, item)}
+                   for rec in deliverable for item in rec.get("outbox", []) if core.awaiting_reply(rec, item)}
         self.keep_process_receipts(candidates, routes, waiting)
         # A dashboard answer is deliverable even when its card has no Slack post.
         # to_deliver itself skips unposted cards without an outbox.
-        due, strays = core.to_deliver(records, self.me, store.reviewer(), store.deputy(), routes)
+        deputy = store.deputy() if core.needs_deputy_for_delivery(deliverable) else None
+        due, strays = core.to_deliver(deliverable, self.me, store.reviewer(), deputy, routes)
         self.queue(due)
         self.take_strays(strays)
         self.clear_waiting([r for r in records if r.get("waiting_shown")])
@@ -2201,7 +2210,7 @@ class Listener:
         records = store.all_records(shared=True)
         now = store.now()
         record_failure = self.alarm_unposted(alarm, records, now)
-        routes = self.due_routes(records)
+        routes = self.due_routes(store.delivery_records(records))
         overdue = core.overdue(records, now, routes)
         decisions = store.decision_routes([
             {"card": rec["id"], "ref": item["ref"]} for rec, item, _ in overdue if item["kind"] == "decision"

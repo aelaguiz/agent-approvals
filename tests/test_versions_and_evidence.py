@@ -104,7 +104,7 @@ def test_a_reply_on_a_declined_card_still_reaches_the_agent():
     rec = saved()
     core.decide(rec, 1, "declined", "UAPPROVER")
     store.save(rec)
-    L = listener.Listener.__new__(listener.Listener)
+    L = listener.Listener()
     assert [r["id"] for r in L.watched()] == ["AP-0001"]
     kind = core.take_replies(rec, [("9.0", "you still need to make something for that slot")])
     assert kind == "comment" and "after the decision" in rec["outbox"][-1]["text"]
