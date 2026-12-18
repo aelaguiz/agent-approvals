@@ -200,6 +200,31 @@ def test_each_row_is_answered_on_its_own_and_its_message_names_it():
     assert "✅ *Approved*" in txt(blocks) and "❌ *Declined*" in txt(blocks)
 
 
+def test_older_slack_update_cannot_leave_an_answered_row_open(monkeypatch):
+    rec = rec_for(KINDS["set"])
+    rid = rec["id"]
+    assert core.press(rec, 1, "p1:approve", "U") == "ok"
+    store.save(rec)
+    displayed = []
+
+    def update(ts, blocks, text):
+        if "AP-0001|1|p2:decline" in values(blocks) and not displayed:
+            # The second answer redraws the card while the older Slack request is in flight.
+            assert store.update(rid, lambda r: core.press(r, 1, "p2:decline", "U")) == "ok"
+            core.refresh_and_clear(rid)
+        displayed.append(values(blocks))
+
+    monkeypatch.setattr(slackapi, "update", update)
+    core.refresh_and_clear(rid)
+
+    saved = store.load(rid)
+    assert saved["status"] == "pending"
+    assert [answer["by"] for answer in saved["answers"].values()] == ["U", "U"]
+    assert "AP-0001|1|p2:decline" not in displayed[-1]
+    assert "AP-0001|1|p3:approve" in displayed[-1]
+    assert not saved["card_dirty"]
+
+
 def test_approve_all_covers_the_open_plain_rows_in_one_message():
     rec = rec_for(KINDS["set"])
     core.press(rec, 1, "p2:decline", "U")
