@@ -329,6 +329,89 @@ def test_sweep_redraw_coalesces_latest_answer_and_respects_retry(hub, record, mo
     assert all(item.get("delivered_at") for item in notices)
 
 
+def test_deferred_redraw_is_recovered_by_a_new_listeners_first_sweep(hub, record, monkeypatch, slack):
+    rec = card(kind="set")
+    rec["versions"].append(dict(rec["versions"][0], n=2, copy_ts="1.2"))
+    store.save(rec)
+    hub.later = lambda fn: None
+    assert carried(hub, record, "p1:approve", n=2, via="slack") is None
+    assert carried(hub, record, "p2:decline", n=2, via="slack") is None
+    taken_before = copy.deepcopy(record.rows)
+    saved_before = store.load(RID)
+    update = slackapi.update
+
+    def rate_limit_copy(ts, blocks, text, **kwargs):
+        if ts == "1.2":
+            raise slackapi.RedrawRetry(RuntimeError("Rate limited"), 60, 5)
+        update(ts, blocks, text, **kwargs)
+
+    monkeypatch.setattr(slackapi, "redraw_update", rate_limit_copy)
+    hub.sweep()
+    assert hub.refreshing_cards[RID].retry_at is not None
+    assert store.load(RID)["card_dirty"]
+    hub.stop.set()
+    # Restart loses the in-memory retry but the existing persisted dirty card is swept immediately.
+    monkeypatch.setattr(slackapi, "redraw_update", update)
+    restarted = listener.Listener()
+    restarted.sweep()
+    after = store.load(RID)
+    assert not after["card_dirty"] and not restarted.refreshing_cards
+    assert record.rows == taken_before
+    assert after["answers"] == saved_before["answers"]
+    assert after["events"] == saved_before["events"]
+    assert after["outbox"] == saved_before["outbox"]
+    for ts in (rec["thread_ts"], "1.2"):
+        blocks = [blocks for edit_ts, blocks, _ in slack.updates if edit_ts == ts][-1]
+        assert blocks == core.cards.card_blocks(after, 2, core.mode_for(after))
+
+
+def test_busy_redraw_workers_give_the_next_card_a_turn_before_a_follower(hub, monkeypatch):
+    rid_list = [f"AP-{j:04d}" for j in range(listener.REDRAW_WORKERS + 1)]
+    blocked = {rid: threading.Event() for rid in rid_list[:-1]}
+    entered = {rid: threading.Event() for rid in rid_list[:-1]}
+    fifth_done = threading.Event()
+    repeated = threading.Event()
+    order = []
+    lock = threading.Lock()
+
+    def redraw(rid, **kwargs):
+        with lock:
+            order.append(rid)
+            first = order.count(rid) == 1
+        if rid in blocked and first:
+            entered[rid].set()
+            assert blocked[rid].wait(5)
+        elif rid == rid_list[-1]:
+            fifth_done.set()
+        else:
+            repeated.set()
+        return True
+
+    monkeypatch.setattr(core, "refresh_and_clear", redraw)
+    monkeypatch.setattr(hub, "start_redraw", hub.redraw_jobs.put)
+    workers = [threading.Thread(target=hub.redraw_worker) for _ in range(listener.REDRAW_WORKERS)]
+    for worker in workers:
+        worker.start()
+    try:
+        for rid in rid_list[:-1]:
+            hub.try_refresh(rid, only_dirty=True, background=True)
+        assert all(event.wait(3) for event in entered.values())
+        hub.try_refresh(rid_list[-1], only_dirty=True, background=True)
+        assert not fifth_done.is_set()
+        hub.try_refresh(rid_list[0], only_dirty=True, background=True)
+        assert hub.redraw_jobs.qsize() == 1
+        blocked[rid_list[0]].set()
+        assert fifth_done.wait(3) and repeated.wait(3)
+        assert order[-2:] == [rid_list[-1], rid_list[0]]
+    finally:
+        for event in blocked.values():
+            event.set()
+        hub.stop.set()
+        for worker in workers:
+            worker.join(5)
+    assert not any(worker.is_alive() for worker in workers)
+
+
 def test_record_press_conflict_rechecks_the_saved_version(hub, record, monkeypatch, slack):
     card()
     put = record.put

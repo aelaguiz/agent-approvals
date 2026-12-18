@@ -699,39 +699,42 @@ class Listener:
     def redraw_card(self, rid, task):
         released = False
         try:
-            while not self.stop.is_set():
-                try:
-                    refreshed = core.refresh_and_clear(rid, only_dirty=task.only_dirty, update=slackapi.redraw_update)
-                except slackapi.RedrawRetry as error:
-                    with self.refresh_lock:
-                        task.failures += 1
-                        delay = max(error.delay, self.s["sweep_seconds"] if task.failures > error.quick_retries else 0)
-                        if task.pending is not None:
-                            task.only_dirty = task.only_dirty and task.pending
-                        task.pending = None
-                        task.retry_at = time.monotonic() + delay
-                        released = True
-                    log.warning("card refresh for %s failed, will retry in %.1fs: %s", rid, delay, error)
-                    return
-                except FileNotFoundError:
-                    break
-                except Exception as error:
-                    log.warning("card refresh for %s failed, will retry: %s", rid, error)
-                    with self.refresh_lock:
-                        if task.pending is not None:
-                            task.pending = task.only_dirty and task.pending
-                else:
-                    task.failures = 0
-                    if refreshed is not False:
-                        log.info("Slack card refresh for %s took %.3fs", rid, time.monotonic() - task.started)
-                    task.started = time.monotonic()
+            if self.stop.is_set():
+                return
+            succeeded = True
+            try:
+                refreshed = core.refresh_and_clear(rid, only_dirty=task.only_dirty, update=slackapi.redraw_update)
+            except slackapi.RedrawRetry as error:
                 with self.refresh_lock:
-                    if task.pending is None:
-                        del self.refreshing_cards[rid]
-                        released = True
-                        return
-                    task.only_dirty = task.pending
+                    task.failures += 1
+                    delay = max(error.delay, self.s["sweep_seconds"] if task.failures > error.quick_retries else 0)
+                    if task.pending is not None:
+                        task.only_dirty = task.only_dirty and task.pending
                     task.pending = None
+                    task.retry_at = time.monotonic() + delay
+                    released = True
+                log.warning("card refresh for %s failed, will retry in %.1fs: %s", rid, delay, error)
+                return
+            except FileNotFoundError:
+                return
+            except Exception as error:
+                succeeded = False
+                log.warning("card refresh for %s failed, will retry: %s", rid, error)
+            else:
+                task.failures = 0
+                if refreshed is not False:
+                    log.info("Slack card refresh for %s took %.3fs", rid, time.monotonic() - task.started)
+                task.started = time.monotonic()
+            with self.refresh_lock:
+                if task.pending is None:
+                    del self.refreshing_cards[rid]
+                    released = True
+                    return
+                task.only_dirty = task.pending and (succeeded or task.only_dirty)
+                task.pending = None
+            # Even a stream of new answers on one card must give other cards their turn.
+            self.start_redraw(lambda: self.redraw_card(rid, task))
+            released = True
         finally:
             if not released:
                 with self.refresh_lock:
