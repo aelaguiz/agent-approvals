@@ -319,7 +319,7 @@ def _tick(now, asked, target=None):
     key = (config.HOME, target, config.is_test_run())
     settings = config.settings()
     # The hand menu preserves the configured team order, which dict equality ignores.
-    settings_key = (settings, tuple(settings["team"]))
+    settings_key = (settings, tuple(settings.get("team") or ()))
     if not morning and not asked and st and _rendered.get(key) == (settings_key, st):
         return
     records = [r for r in all_records if _ours(r) and r.get("target") == target]
