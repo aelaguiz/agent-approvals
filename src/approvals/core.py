@@ -1701,8 +1701,9 @@ def mode_for(rec):
             and not cards.answers_late(rec) else "open")
 
 
-def refresh_cards(rec):
+def refresh_cards(rec, *, update=None):
     """Make every card message match the record. Raises if Slack fails; callers retry."""
+    update = update or slackapi.update
     latest = len(rec["versions"])
     mode = mode_for(rec)
     if rec.get("thread_ts"):   # a card made without a Slack post has no message to redraw (AP-1942, November 21, 2026)
@@ -1712,40 +1713,46 @@ def refresh_cards(rec):
             root = next((v["n"] for v in reversed(rec["versions"][:-1])
                          if v.get("settled_status") and not v.get("copy_ts")), 1)
             root_mode = "replaced"
-        slackapi.update(rec["thread_ts"], cards.card_blocks(rec, root, root_mode), cards.card_text(rec, root),
-                        **config.channel_args(rec))
-    source = rec.get("thread") or {}
-    if source.get("small_ts"):
-        try:
-            slackapi.update(source["small_ts"], cards.small_blocks(rec), cards.card_text(rec, latest), channel_id=source["channel"])
-        except Exception:
-            logging.getLogger(__name__).exception("source card refresh for %s failed", rec["id"])
+        update(rec["thread_ts"], cards.card_blocks(rec, root, root_mode), cards.card_text(rec, root),
+               **config.channel_args(rec))
     for v in rec["versions"]:
         if not v.get("copy_ts"):
             continue
         m = mode if v["n"] == latest else "replaced"
-        slackapi.update(v["copy_ts"], cards.card_blocks(rec, v["n"], m), cards.card_text(rec, v["n"]), **config.channel_args(rec))
+        update(v["copy_ts"], cards.card_blocks(rec, v["n"], m), cards.card_text(rec, v["n"]), **config.channel_args(rec))
+    source = rec.get("thread") or {}
+    if source.get("small_ts"):
+        try:
+            update(source["small_ts"], cards.small_blocks(rec), cards.card_text(rec, latest), channel_id=source["channel"])
+        except slackapi.RedrawRetry:
+            raise
+        except Exception:
+            logging.getLogger(__name__).exception("source card refresh for %s failed", rec["id"])
     for send in rec.get("also", []):
         if send.get("sent_at"):
             try:
-                slackapi.update(send["ts"], cards.also_blocks(rec, send), cards.card_text(rec, send["version"]),
-                                channel_id=send["channel"])
+                update(send["ts"], cards.also_blocks(rec, send), cards.card_text(rec, send["version"]),
+                       channel_id=send["channel"])
+            except slackapi.RedrawRetry:
+                raise
             except Exception:
                 logging.getLogger(__name__).exception("direct message refresh for %s failed", rec["id"])
 
 
-def refresh_and_clear(rid, *, only_dirty=False):
+def refresh_and_clear(rid, *, only_dirty=False, update=None):
     refreshed = False
     for _ in range(2):
         rec, revision = store.read(rid)
         if only_dirty and not rec.get("card_dirty"):
             break
-        refresh_cards(rec)
+        refresh_cards(rec, update=update)
         refreshed = True
 
         def clear(r):
             # A stale Slack write can land last. A row answer changes the buttons even while the card stays pending.
-            changed = any(r.get(key) != rec.get(key) for key in ("group", "status", "versions", "decision", "answers"))
+            changed = any(r.get(key) != rec.get(key) for key in (
+                "group", "status", "versions", "decision", "answers", "calls", "offer_answer",
+            ))
             r["card_dirty"] = changed or bool(r.get("also") and r != rec)
             return r["card_dirty"]
 

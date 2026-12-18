@@ -68,7 +68,7 @@ def tmp_home(tmp_path, monkeypatch):
     importlib.reload(config)
     for mod in ("store", "cards", "pods", "core", "reach", "router", "listener", "hub"):
         importlib.reload(importlib.import_module(f"approvals.{mod}"))
-    from approvals import goal_guard, router, slackapi
+    from approvals import goal_guard, listener, router, slackapi
     from slack_sdk import WebClient
     # A synthetic card ID can also exist in live Pod Base. Tests of the
     # lookup stub the pd command and its output.
@@ -77,6 +77,10 @@ def tmp_home(tmp_path, monkeypatch):
         raise AssertionError("a test tried to connect to Slack")
     monkeypatch.setattr(WebClient, "api_call", no_real_slack)
     monkeypatch.setattr(slackapi, "POST_AS", None)
+    # Most tests exercise card behavior synchronously with mocked Slack edits.
+    # Concurrent redraw tests install real background scheduling explicitly.
+    monkeypatch.setattr(listener.Listener, "start_redraw", lambda self, run: run())
+    monkeypatch.setattr(slackapi, "redraw_update", lambda *a, **kw: slackapi.update(*a, **kw))
 
     def no_real_herdr(cmd, **kw):
         raise AssertionError(f"a test tried to start a real Herdr server: {cmd}")
