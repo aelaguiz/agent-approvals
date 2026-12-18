@@ -143,7 +143,7 @@ def enqueue(rec, kind, text, react_ts=None, to=None, member=None, by=None, decis
         else:
             first = f"{member} is on {who(rec)}'s team"
         text += (f" {first}, and {member}'s answer counts as {who(rec)}'s, "
-                 "for exactly what the card describes.")
+                 "for this card.")
     if kind not in REPLIES:
         for existing in rec.get("outbox", []):
             if (not existing.get("delivered_at") and not existing.get("seen_by_agent")
@@ -328,6 +328,12 @@ def done_step(rec):
             f'before that on the card with `approvals status {rec["id"]} "<what happened>"`.')
 
 
+def take_step(what, it="it"):
+    """The step an approval lets the agent take. What a yes covers is the base instructions' to say; this line points there."""
+    return (f'Then take {what} and the steps needed to finish {it}, as your base instructions say a yes covers '
+            f'(what comes after {it} stays yours).')
+
+
 def _from_note(c):
     if c.get("type") == "email":
         for fact in c.get("facts") or []:
@@ -344,7 +350,7 @@ def msg_decision(rec, verdict, where, choice=None, items=None, edited=None, memb
     if verdict == "approved" and choice is not None:
         o = next(o for o in c["options"] if o["name"] == choice)
         return (f'{head(rec)} {name} picked {choice}' + (f' ("{o["title"]}")' if o.get("title") else "") + f' ({where}, {t}). '
-                f'{ack_step(rec, "what you are about to do")} Then take the step the card describes for {choice}, nothing else (what comes after it stays yours), and {done_step(rec)}{_from_note(c)}')
+                f'{ack_step(rec, "what you are about to do")} {take_step(f"the step the card describes for {choice}")} Then {done_step(rec)}{_from_note(c)}')
     if verdict == "approved" and items is not None:
         names = [cards.item_name(it) for it in c["items"]]
         keep = "; ".join(f"{i} {names[i - 1]}" for i in items)
@@ -360,7 +366,7 @@ def msg_decision(rec, verdict, where, choice=None, items=None, edited=None, memb
                 f'Then take the step the card describes, with those words (what comes after it stays yours), and {done_step(rec)}{_from_note(c)}')
     if verdict == "approved":
         return (f'{head(rec)} {name} approved it ({where}, {t}). {ack_step(rec, "what you are about to do")} '
-                f'Then take the step as the card describes it, nothing more (what comes after it stays yours), and {done_step(rec)}{_from_note(c)}')
+                f'{take_step("the step as the card describes it")} Then {done_step(rec)}{_from_note(c)}')
     if verdict == "declined":
         return (f'{head(rec)} {name} declined it ({where}, {t}). {ack_step(rec, "that you are dropping it")} '
                 "Then drop this proposal and don't send it again. If what it was for still matters, the next proposal is a "
@@ -420,11 +426,11 @@ def msg_part(rec, j, a):
     name = answerer(rec, a)
     if a["verdict"] == "approved":
         return (f'{top} {name} approved this part ({where}, {t}). {scope} {ack_step(rec, "what you are about to do")} '
-                f'Then take the step part {j} describes, nothing more (what comes after it stays yours); post its progress with `approvals status {rid} "<what happened>" --part {j}`, '
+                f'{take_step(f"the step part {j} describes")} Then post its progress with `approvals status {rid} "<what happened>" --part {j}`, '
                 f'and run `approvals done {rid} "<what you did and how you checked it>"` once every approved part is real.')
     if a["verdict"] == "chose":
         return (f'{top} {name} chose "{a["choice"]}" for this part ({where}, {t}). {scope} {ack_step(rec, "what you are about to do")} '
-                f'Then take that step, nothing more (what comes after it stays yours); post its progress with `approvals status {rid} "<what happened>" --part {j}`.')
+                f'{take_step("that step")} Then post its progress with `approvals status {rid} "<what happened>" --part {j}`.')
     if a["verdict"] == "declined":
         return (f'{top} {name} declined this part ({where}, {t}). {scope} {ack_step(rec, "that you are dropping it")} '
                 f'Then drop part {j} only, and don\'t send it again.')
@@ -439,7 +445,7 @@ def msg_all(rec, js, member=None):
     listed = "; ".join(f'part {j} "{c["parts"][j - 1]["title"]}"' for j in js)
     rest = _others(rec, set(js))
     return (f'{head(rec)} {member or who(rec)} approved {len(js)} parts at once (Approve all in Slack, {t}): {listed}. Any other parts: {rest}. '
-            f'{ack_step(rec, "what you are about to do")} Then take the steps those parts describe, nothing more (what comes after them stays yours); post progress with '
+            f'{ack_step(rec, "what you are about to do")} {take_step("the steps those parts describe", "them")} Then post progress with '
             f'`approvals status {rec["id"]} "<what happened>" --part <n>`, and run `approvals done {rec["id"]} "<what you did>"` once every approved part is real.')
 
 
@@ -1116,7 +1122,7 @@ def hand(rec, n, by, name, *, hours=None, directive=None):
     due = cards.when(store.parse(send["return_at"]))
     deadline = cards.when(store.parse(rec["deadline"]))
     enqueue(rec, "handed", f"{head(rec)} {approver} handed this card to {name} to answer ({when}). "
-            f"{name}'s answer counts as {approver}'s, for exactly what the card describes. "
+            f"{name}'s answer counts as {approver}'s, for this card. "
             f"If {name} hasn't answered by {due}, it goes back to {approver}. "
             f"With no answer by {deadline}, it closes as before. Nothing to do or acknowledge.")
     attribution = directive_suffix(send["handed"]) if directive else ""
@@ -1484,23 +1490,22 @@ def msg_auto(rec, by, why):
     c = card(rec)
     n = len(rec["versions"])
     choice = (rec.get("decision") or {}).get("choice")
-    took, do = "", "take the step as the card describes it, nothing more (what comes after it stays yours)"
+    took, do = "", take_step("the step as the card describes it")
     if choice is not None:
         o = next(o for o in c["options"] if o["name"] == choice)
         took = f' It took the pick the card names, {choice}' + (f' ("{o["title"]}")' if o.get("title") else "") + "."
-        do = f"take the step the card describes for {choice}, nothing else (what comes after it stays yours)"
+        do = take_step(f"the step the card describes for {choice}")
     answers = rec.get("answers") or {}
     rows = [(j, a["choice"]) for j, p in enumerate(c.get("parts") or [], 1)
             for a in [answers.get(cards.part_id(p, j)) or {}]
             if a.get("where") == "deputy" and a.get("version") == n and a.get("verdict") == "chose"]
     if rows:
         took = " " + " ".join(f'On part {j} it took the pick the card names, "{ch}".' for j, ch in rows)
-        do = ("take the step the card describes, with " + ("that pick" if len(rows) == 1 else "those picks")
-              + " (what comes after it stays yours)")
+        do = take_step("the step the card describes, with " + ("that pick" if len(rows) == 1 else "those picks"))
     return (f'{head(rec)} approved for {who(rec)} by his deputy, {by} (auto-approval, {cards.when(store.now())}). '
-            f'Why: "{one_line(why)}". Act on it as on his yes, for exactly what the card describes; he has not seen it, '
+            f'Why: "{one_line(why)}". Act on it as on his yes, for this card; he has not seen it, '
             f"so to him it is 'your deputy approved it', never 'you approved'.{took} "
-            f'{ack_step(rec, "what you are about to do")} Then {do}, and {done_step(rec)}{_from_note(c)}')
+            f'{ack_step(rec, "what you are about to do")} {do} Then {done_step(rec)}{_from_note(c)}')
 
 
 def take_back(rec, n, by):

@@ -16,7 +16,7 @@ from test_kinds import press_payload, rec_for, run, submit_payload, txt, values
 RID = "AP-0001"
 USER, DM = "UTEAM1", "DTEAM1"
 WHY = "Riley runs the search ads."
-CREDIT = "The card also went to Riley, and Riley's answer counts as Sam's, for exactly what the card describes."
+CREDIT = "The card also went to Riley, and Riley's answer counts as Sam's, for this card."
 NOW = datetime(2026, 1, 12, 12, tzinfo=timezone.utc)
 
 
@@ -879,7 +879,7 @@ def test_a_teammate_can_approve_without_a_send_and_is_named_to_every_reader(team
     [answer] = to(RID)
     assert "Riley approved it" in answer["text"]
     assert answer["text"].rsplit(" (ref ", 1)[0].endswith(
-        "Riley is on Sam's team, and Riley's answer counts as Sam's, for exactly what the card describes.")
+        "Riley is on Sam's team, and Riley's answer counts as Sam's, for this card.")
     assert "Riley approved it" in to(RID, "deputy")[-1]["text"]
     assert "Riley approved it" in to(RID, "reviewer")[-1]["text"]
     assert "Approved by Riley" in txt(cards.card_blocks(rec, 1, "final"))
