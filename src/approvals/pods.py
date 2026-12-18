@@ -217,8 +217,8 @@ def _resolve_outside_seat(cmd, name):
 def command(folder):
     """(the ./pod that runs it, pod, resolved member folder) for a folder inside a pod member's folder
     (<root>/pods/<pod>/<member>, including symlinked member dirs, allowlisted 3-level
-    ~/pod-homes/<company>/<pod>/<member>, or legacy 2-level ~/pod-homes/<pod>/<member> /
-    $POD_HOMES_DIR/...), else None."""
+    ~/pod-homes/<company>/<pod>/<member>, a configured company's job-host homes,
+    or legacy 2-level ~/pod-homes/<pod>/<member> / $POD_HOMES_DIR/...), else None."""
     if not folder:
         return None
     try:
@@ -244,6 +244,7 @@ def command(folder):
         except OSError:
             homes_root = None
     companies = _known_companies()
+    job_hosts = Path.home().resolve() / ".config" / "pod-dashboard" / "jobs"
     for d in (resolved, *resolved.parents):
         if d == d.parent or d.parent == d.parent.parent:
             continue
@@ -256,6 +257,10 @@ def command(folder):
         if d == d.parent or d.parent == d.parent.parent:
             continue
         root = d.parent.parent
+        company = root.parent.name
+        if company in companies and root == job_hosts / company / "homes":
+            cmd = _pod_command_for_home(root.parent, d.parent.name, d.name, d, resolved, company=company)
+            return (cmd, d.parent.name, str(d)) if cmd else None
         if (homes_root is not None and root == homes_root) or root.name == "pod-homes":
             if d.parent.name in companies:
                 continue
