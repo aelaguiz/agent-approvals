@@ -298,3 +298,142 @@ def test_a_card_without_a_journey_keeps_its_blocks(monkeypatch):
             patch.setattr(cards, "_journey", lambda r, n: [])
             expected = cards.card_blocks(rec, 1, mode)
         assert cards.card_blocks(rec, 1, mode) == expected
+
+
+@pytest.fixture
+def revision_with_media(entry, screens, tmp_path, monkeypatch, slack):
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "sid-revision-recovery")
+    monkeypatch.setattr(cli, "_card_actor", lambda rec: "test-designer")
+    card = dict(SAMPLES["content"], journey=entry, gallery=[screens[3]], about="G-1",
+                agent="Product · designer")
+    draft = tmp_path / "card.json"
+    draft.write_text(json.dumps(card))
+    cli.main(["submit", str(draft)])
+    draft.write_text(json.dumps(dict(card, changes="Clearer screen labels.",
+                                     answers="correction: The Library screen was labeled Home.")))
+    return ["revise", "AP-0001", str(draft), "--answer", "The screen labels are corrected."]
+
+
+def test_revise_recovers_save_with_lost_ack(revision_with_media, monkeypatch, slack):
+    update = store.update
+    interrupted = False
+
+    def lose_save_ack(rid, fn, media=None):
+        nonlocal interrupted
+        before = len(store.load(rid)["versions"])
+        result = update(rid, fn, media)
+        if not interrupted and before == 1 and len(store.load(rid)["versions"]) == 2:
+            interrupted = True
+            raise store.StoreError("record response timed out")
+        return result
+
+    monkeypatch.setattr(store, "update", lose_save_ack)
+    cli.main(revision_with_media)
+    assert interrupted
+    rec = store.load("AP-0001")
+    assert len(rec["versions"]) == 2
+    assert rec["versions"][-1]["revision_post"]["done"]
+    assert len(rec["versions"][-1]["files"]) == 5
+    assert len([p for p in slack if "pictures" in p]) == 2
+    assert len([e for e in rec["events"] if e["kind"] == "ack"]) == 1
+
+
+def test_revise_recovers_lost_publication_completion_ack(revision_with_media, monkeypatch, slack):
+    update = store.update
+    interrupted = False
+
+    def lose_completion_ack(rid, fn, media=None):
+        nonlocal interrupted
+        result = update(rid, fn, media)
+        if not interrupted and store.load(rid)["versions"][-1].get("revision_post", {}).get("done"):
+            interrupted = True
+            raise store.StoreError("completion response timed out")
+        return result
+
+    monkeypatch.setattr(store, "update", lose_completion_ack)
+    with pytest.raises(SystemExit):
+        cli.main(revision_with_media)
+    assert interrupted
+    before = len(slack)
+    cli.main(revision_with_media)
+    assert len(slack) == before
+    assert len(store.load("AP-0001")["versions"]) == 2
+
+
+@pytest.mark.parametrize("persist", [False, True])
+def test_revise_recovers_after_pictures_with_lost_record_ack(revision_with_media, monkeypatch, slack, persist):
+    update = store.update
+    interrupted = False
+
+    def lose_picture_ack(rid, fn, media=None):
+        nonlocal interrupted
+        if not interrupted and len([p for p in slack if "pictures" in p]) == 2:
+            interrupted = True
+            if persist:
+                update(rid, fn, media)
+            raise store.StoreError("record response timed out")
+        return update(rid, fn, media)
+
+    monkeypatch.setattr(store, "update", lose_picture_ack)
+    with pytest.raises(SystemExit):
+        cli.main(revision_with_media)
+    assert interrupted
+    unfinished = store.load("AP-0001")
+    assert len(unfinished["versions"]) == 2
+    assert not unfinished["versions"][-1]["revision_post"]["done"]
+    cli.main(revision_with_media)
+    rec = store.load("AP-0001")
+    assert len(rec["versions"]) == 2
+    assert rec["versions"][-1]["revision_post"]["done"]
+    assert len(rec["versions"][-1]["files"]) == 5
+    assert len([p for p in slack if "pictures" in p]) == 2
+    assert len([e for e in rec["events"] if e["kind"] == "ack"]) == 1
+    assert len([p for p in slack if "The screen labels are corrected." in p.get("text", "")
+                and "thread" in p]) == 1
+    assert rec["versions"][-1]["actor"] == unfinished["versions"][-1]["actor"]
+
+
+def test_revise_never_repeats_an_upload_with_unknown_outcome(revision_with_media, monkeypatch, slack, capsys):
+    upload = slackapi.upload_pictures_to_thread
+
+    def lose_upload_ack(*args, **kwargs):
+        upload(*args, **kwargs)
+        raise store.StoreError("Slack response timed out")
+
+    monkeypatch.setattr(slackapi, "upload_pictures_to_thread", lose_upload_ack)
+    with pytest.raises(SystemExit):
+        cli.main(revision_with_media)
+    assert len([p for p in slack if "pictures" in p]) == 2
+    monkeypatch.setattr(slackapi, "upload_pictures_to_thread", upload)
+    with pytest.raises(SystemExit):
+        cli.main(revision_with_media)
+    assert "unknown outcome" in capsys.readouterr().err
+    assert len([p for p in slack if "pictures" in p]) == 2
+    assert len(store.load("AP-0001")["versions"]) == 2
+
+
+def test_revise_recovery_requires_original_author_and_media(revision_with_media, monkeypatch, slack, capsys, screens):
+    update = store.update
+    interrupted = False
+
+    def lose_ack(rid, fn, media=None):
+        nonlocal interrupted
+        if not interrupted and len([p for p in slack if "pictures" in p]) == 2:
+            interrupted = True
+            raise store.StoreError("record response timed out")
+        return update(rid, fn, media)
+
+    monkeypatch.setattr(store, "update", lose_ack)
+    with pytest.raises(SystemExit):
+        cli.main(revision_with_media)
+    monkeypatch.setattr(cli, "_card_actor", lambda rec: "other-author")
+    with pytest.raises(SystemExit):
+        cli.main(revision_with_media)
+    assert "original author" in capsys.readouterr().err
+    monkeypatch.setattr(cli, "_card_actor", lambda rec: "test-designer")
+    Image.new("RGB", (1500, 1000), "black").save(screens[3]["image"])
+    with pytest.raises(SystemExit):
+        cli.main(revision_with_media)
+    assert "original media changed" in capsys.readouterr().err
+    assert len([p for p in slack if "pictures" in p]) == 2
+    assert len(store.load("AP-0001")["versions"]) == 2

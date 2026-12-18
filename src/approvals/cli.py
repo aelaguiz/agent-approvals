@@ -1,5 +1,6 @@
 """The `approvals` command: what agents use, plus `listen` for the service."""
 import argparse
+import fcntl
 import hashlib
 import json
 import logging
@@ -606,19 +607,20 @@ def _media(card, n, image):
         return store.send_media(n, files)
 
 
-def _publish_journey(rec, n):
+def _publish_journey(rec, n, post_once=None):
     """Publish the version's page once it can link back to the Slack card."""
     card = rec["versions"][n - 1]["card"]
     if not card.get("journey"):
         return
     with tempfile.TemporaryDirectory(prefix="approvals-") as folder:
         data = journey.write_page(folder, rec, n)
-        url = slackapi.share_page(folder, card["title"], card["why"])
+        share = lambda: slackapi.share_page(folder, card["title"], card["why"])
+        url = post_once("journey", share) if post_once else share()
     if url:
         store.update(rec["id"], lambda r: r["versions"][n - 1].update(journey_url=url, journey_data=data))
 
 
-def _share_pictures(rid, n):
+def _share_pictures(rid, n, post_once=None):
     """The card's pictures go in its thread, full size; Slack then shows them in the card too, which is
     redrawn with them. A carousel picture is fitted to the card's landscape frame (zoomed onto what changed when
     it's marked) and also posted whole, at its own resolution, for its Full size button."""
@@ -633,13 +635,15 @@ def _share_pictures(rid, n):
         files = {}
         for start in range(0, len(todo), batch_size):
             batch = todo[start:start + batch_size]
-            refs = slackapi.upload_pictures_to_thread([(path, card["title"]) for _, path in batch], rec["thread_ts"],
-                                                      f"🖼 {what}, full size.", **config.channel_args(rec))
+            def share():
+                return slackapi.upload_pictures_to_thread([(path, card["title"]) for _, path in batch], rec["thread_ts"],
+                                                          f"🖼 {what}, full size.", **config.channel_args(rec))
+            refs = post_once(f"pictures:{start}", share) if post_once else share()
             files.update((key, ref) for (key, _), ref in zip(batch, refs))
     store.update(rid, lambda r: r["versions"][n - 1].__setitem__("files", files))
 
 
-def _video_in_thread(rid, n):
+def _video_in_thread(rid, n, post_once=None):
     """No share command configured: put the videos in the thread, where Slack plays them, and link the card to them."""
     rec = store.load(rid)
     v = rec["versions"][n - 1]
@@ -648,7 +652,11 @@ def _video_in_thread(rid, n):
     todo += [(k, path) for k, path in cards.embedded_videos(card) if not (v.get("videos") or {}).get(k)]
     if not todo:
         return
-    links = {k: slackapi.upload_to_thread(path, rec["thread_ts"], card["title"], "The video, to play here.", **config.channel_args(rec)) for k, path in todo}
+    links = {}
+    for key, path in todo:
+        def share():
+            return slackapi.upload_to_thread(path, rec["thread_ts"], card["title"], "The video, to play here.", **config.channel_args(rec))
+        links[key] = post_once(f"video:{key}", share) if post_once else share()
 
     def put(r):
         ver = r["versions"][n - 1]
@@ -1313,7 +1321,7 @@ def _answers_a_reply(rec):
     return any(e.get("kind") in ("feedback", "answer", "comment") and e.get("at", "") >= since for e in rec.get("events") or [])
 
 
-def _revise_as_reply(rid, n, prev, answer):
+def _revise_as_reply(rid, n, prev, answer, post_once=None):
     """A version that answers a reply goes under it as the agent's answer and one line saying the card changed; the
     card at the top shows the new version. A whole card there buries the answer he came back for (Amir, November 22,
     2026: "I can't get a giant blob as a response because I can't actually find the answer to my ... question in it")."""
@@ -1322,10 +1330,10 @@ def _revise_as_reply(rid, n, prev, answer):
     changes = rec["versions"][n - 1]["card"]["changes"]
     author = cards.signed(rec)
     text = f"{author}: {answer}" if answer else f"{author} updated the card ({cards.version_label(n)}): {changes}"
-    _post_revision_reply(rec, answer, text, blocks)
-    _share_pictures(rid, n)
+    _post_revision_reply(rec, answer, text, blocks, post_once)
+    _share_pictures(rid, n, post_once)
     core.refresh_and_clear(rid)
-    _video_in_thread(rid, n)
+    _video_in_thread(rid, n, post_once)
     if prev.get("line_ts"):   # the channel line announcing the version before is out of date
         try:
             slackapi.delete(prev["line_ts"], **config.channel_args(rec))
@@ -1335,17 +1343,23 @@ def _revise_as_reply(rid, n, prev, answer):
     print(f"{rid} v{n}: {said} in the thread under the reply; the first post now shows v{n}.")
 
 
-def _post_revision_reply(rec, answer, text, blocks):
-    ts = slackapi.post(blocks, text, thread_ts=rec["thread_ts"], **config.channel_args(rec))
+def _post_revision_reply(rec, answer, text, blocks, post_once=None):
+    post = lambda: slackapi.post(blocks, text, thread_ts=rec["thread_ts"], **config.channel_args(rec))
+    ts = post_once("reply", post) if post_once else post()
 
     def fn(r):
         send = core.conversation_send(r)
-        core.acknowledge(r, answer or text, ts)
-        if answer:
-            store.event(r, "answered", text=answer, ts=ts, back=False)
+        if not any(e.get("kind") == "ack" and e.get("ts") == ts for e in r.get("events", [])):
+            core.acknowledge(r, answer or text, ts)
+            if answer:
+                store.event(r, "answered", text=answer, ts=ts, back=False)
         return send
     send = store.update(rec["id"], fn)
-    core.post_to_teammate(rec["id"], send, text, blocks)
+    copy = lambda: core.post_to_teammate(rec["id"], send, text, blocks)
+    if post_once:
+        post_once("teammate_reply", copy)
+    else:
+        copy()
 
 
 _REVISE_ANSWERS_REQUIRED = """Not posted yet. A new version of a card he is reading says what it answers, in an `answers` field: either his reply that asked for this change, quoted, or "correction:" and the fact on the card that was wrong. Add it, then run this again.
@@ -1354,10 +1368,113 @@ _REVISE_ANSWERS_REQUIRED = """Not posted yet. A new version of a card he is read
   If his reply reopened the design or the plan (other options, another journey, "hold on", "work it out with someone"), he isn't deciding yet: post no version, do the work, and bring it back once, whole, where he is working it through."""
 
 
+class RevisionPublication:
+    """Receipts for the non-idempotent Slack operations of one saved version.
+
+    A timed-out record write can be read back; a timed-out Slack post cannot
+    safely be sent again. Keep its returned receipt on the original machine
+    before asking the hub to save it, and leave an unresolved attempt alone.
+    """
+
+    def __init__(self, rid, n, key, *, card=None):
+        if not re.fullmatch(r"[A-Z]+-\d+", rid) or not re.fullmatch(r"[0-9a-f]{32}", key):
+            raise store.Refused("Invalid saved revision publication receipt.")
+        self.label = f"{rid} v{n}"
+        self.path = config.HOME / "pending_revisions" / f"{rid}-v{n}-{key}.json"
+        self.card = card
+
+    def __enter__(self):
+        self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        self.lock = self.path.with_suffix(".lock").open("a")
+        try:
+            try:
+                fcntl.flock(self.lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError as error:
+                raise store.Refused(f"{self.label} is already being published.") from error
+            if self.card is not None:
+                self.receipts = {}
+                self.assets = self.asset_hashes(self.card)
+                self.save()
+            elif self.path.is_file():
+                saved = json.loads(self.path.read_text())
+                self.receipts, self.assets = saved["receipts"], saved["assets"]
+                if any(self.file_hash(path) != digest for path, digest in self.assets.items()):
+                    raise store.Refused(f"{self.label}: the original media changed. Restore the saved version's files first.")
+            else:
+                raise store.Refused(f"{self.label} is saved, but its local publication receipts are missing. "
+                                    "Return to the original machine and check the Slack thread before posting anything.")
+        except BaseException:
+            self.lock.close()
+            raise
+        return self
+
+    def __exit__(self, *exc):
+        self.lock.close()
+
+    @staticmethod
+    def file_hash(path):
+        try:
+            with Path(path).expanduser().open("rb") as file:
+                return hashlib.file_digest(file, "sha256").hexdigest()
+        except OSError:
+            return None
+
+    @classmethod
+    def asset_hashes(cls, card):
+        paths = [p for _, p, _ in cards.pictures(card)]
+        paths.extend(journey.screen_files(journey.entries(card)))
+        paths.extend(p for _, p in cards.embedded_videos(card))
+        paths.extend(card[k] for k in ("image", "video") if card.get(k))
+        return {str(path): cls.file_hash(path) for path in paths}
+
+    def save(self):
+        with tempfile.NamedTemporaryFile(mode="w", dir=self.path.parent, delete=False) as file:
+            tmp = Path(file.name)
+            try:
+                json.dump({"receipts": self.receipts, "assets": self.assets}, file)
+                file.flush()
+                os.fsync(file.fileno())
+                os.replace(tmp, self.path)
+            finally:
+                tmp.unlink(missing_ok=True)
+
+    def once(self, step, perform):
+        if step in self.receipts:
+            receipt = self.receipts[step]
+            if "result" in receipt:
+                return receipt["result"]
+            raise store.Refused(f"{self.label}: the {step} publication has an unknown outcome. "
+                                "Check the existing Slack content before completing the publication.")
+        self.receipts[step] = {"started": True}
+        self.save()
+        result = perform()
+        self.receipts[step] = {"result": result}
+        self.save()
+        return result
+
+
+def _finish_saved_revision(rec, publication):
+    rid, n = rec["id"], len(rec["versions"])
+    saved = rec["versions"][-1]["revision_post"]
+    _post_saved_revision(rec, n, saved, publication.once)
+
+    def complete(r):
+        _check_revision(r, n)
+        current = r["versions"][-1]["revision_post"]
+        if current["key"] != saved["key"]:
+            raise store.Refused(f"{rid} v{n} changed while it was being published.")
+        current["done"] = True
+
+    store.update(rid, complete)
+    publication.path.unlink(missing_ok=True)
+
+
 def cmd_revise(a):
     rec = store.load(a.id)
     about = (rec.get("decides") or {}).get("id") or store._decision_target(rec)
     card = _load_card(a.card, about=about)
+    draft_hash = hashlib.sha256(json.dumps({k: v for k, v in card.items() if k != "about"},
+                                          ensure_ascii=False, sort_keys=True).encode()).hexdigest()
     me = reach.capture()
     record_only = bool((rec.get("reach") or {}).get("record_only"))
     same_session = _owns_card(rec, me) if record_only else False
@@ -1369,15 +1486,42 @@ def cmd_revise(a):
         me.update(agent=asker["agent"], session_id=asker["session"], runtime=asker["tool"], seat=None)
     if not record_only:
         _check_owner(rec, me)
-    new_round = _check_revision(rec)
-    answers = card.get("answers")
-    if (not new_round or "answers" in card) and not cards._text(answers, 400):
-        _die(_REVISE_ANSWERS_REQUIRED)
     prev = rec["versions"][-1]
     if "continues" not in card and (prior := cards.continues(prev)):
         card["continues"] = prior
     if "recipients" not in card and "recipients" in prev["card"]:
         card["recipients"] = prev["card"]["recipients"]   # a new version keeps whom it goes to
+    new_round = _check_revision(rec)
+    if prior_post := prev.get("revision_post"):
+        same = draft_hash == prior_post["draft_hash"] and a.answer == prior_post["answer"]
+        if not prior_post["done"]:
+            if not same:
+                raise store.Refused(f"{a.id} v{prev['n']} is saved but its Slack publication is unfinished. "
+                                    "Re-run the original revise command on its original machine first.")
+            if prev.get("actor") and prev["actor"] != (asker.get("actor") or store.ACTOR.get()):
+                raise store.Refused(f"{a.id} v{prev['n']} must be recovered by its original author.")
+            with RevisionPublication(a.id, prev["n"], prior_post["key"]) as publication:
+                current = store.load(a.id)
+                _check_revision(current, prev["n"])
+                latest = current["versions"][-1]["revision_post"]
+                if latest["key"] != prior_post["key"]:
+                    raise store.Refused(f"{a.id} v{prev['n']} changed while recovering its publication.")
+                if not latest["done"]:
+                    _finish_saved_revision(current, publication)
+            return
+        if same:
+            # If the final receipt was saved but its acknowledgement was lost,
+            # the original machine still has its journal. Ordinary subsequent
+            # revisions keep their existing behavior, even with the same draft.
+            publication = RevisionPublication(a.id, prev["n"], prior_post["key"])
+            if publication.path.is_file():
+                with publication:
+                    publication.path.unlink(missing_ok=True)
+                print(f"{a.id} v{prev['n']} is already posted.")
+                return
+    answers = card.get("answers")
+    if (not new_round or "answers" in card) and not cards._text(answers, 400):
+        _die(_REVISE_ANSWERS_REQUIRED)
     errs = cards.validate(dict(card, stands=cards.stands_for(rec, card)), revision=True, previous=prev["card"],
                           card_id=a.id, new_round=new_round)
     if not getattr(a, "allow_future_time", False):
@@ -1390,6 +1534,9 @@ def cmd_revise(a):
                             author=asker.get("agent"))
     media = _media(card, n, _prepare_media(card, version))
     reply = bool(a.answer) or _answers_a_reply(rec)
+    publication_key = uuid4().hex
+    version["revision_post"] = {"key": publication_key, "draft_hash": draft_hash, "answer": a.answer, "reply": reply,
+                                "new_round": new_round, "had_thread": bool(rec.get("thread_ts")), "done": False}
 
     def add(r):
         if _check_revision(r, prev["n"]) != new_round:
@@ -1444,58 +1591,85 @@ def cmd_revise(a):
                             + f". Your call on v{n - 1}, if you made one, doesn't carry to this version. {core.make_your_call(r)}",
                          kind="posted")
         return r
-    with store.approval_asker(asker.get("proof")):
-        rec = store.update(a.id, add, media)
-    _publish_journey(rec, n)
+    with RevisionPublication(a.id, n, publication_key, card=card) as publication:
+        with store.approval_asker(asker.get("proof")):
+            try:
+                rec = store.update(a.id, add, media)
+            except store.Refused:
+                raise
+            except store.StoreError as error:
+                # A transport timeout is not a refusal. The hub may have
+                # committed the exact version before the caller lost its reply.
+                try:
+                    rec = store.load(a.id)
+                except store.StoreError:
+                    raise error
+                if (len(rec["versions"]) != n
+                        or rec["versions"][-1].get("revision_post", {}).get("key") != publication_key):
+                    raise error
+        _finish_saved_revision(rec, publication)
+
+
+def _post_saved_revision(rec, n, saved, post_once):
+    rid = rec["id"]
+    prev = rec["versions"][n - 2]
+    card = rec["versions"][n - 1]["card"]
+    answer = saved["answer"]
+    _publish_journey(rec, n, post_once)
     if rec.get("thread_ts"):
-        if reply and not any(v.get("settled_status") for v in rec["versions"][:-1]):
-            _revise_as_reply(a.id, n, prev, a.answer)
+        if saved["had_thread"] and saved["reply"] and not any(v.get("settled_status") for v in rec["versions"][:-1]):
+            _revise_as_reply(rid, n, prev, answer, post_once)
             return
-        if a.answer:
+        if saved["had_thread"] and answer:
             author = cards.signed(rec)
-            _post_revision_reply(rec, a.answer, f"{author}: {a.answer}",
-                                 cards.answer_blocks(rec, a.answer, store.now()))
+            _post_revision_reply(rec, answer, f"{author}: {answer}",
+                                 cards.answer_blocks(rec, answer, store.now()), post_once)
     # A version posted on its own goes at the bottom of the thread, where he reads; an earlier copy there shrinks to a line.
-    rec = store.load(a.id)
-    if not rec.get("thread_ts"):
-        if rec.get("post_uncertain") or rec.get("submit_key") or _load_pending_receipt(a.id):
-            print(f"{a.id} v{n} is saved in the record only. It was not posted: {a.id} has never reached Slack, "
-                  f"and posting here could duplicate a submit still in flight. Run `approvals recover {a.id}` to get "
+    rec = store.load(rid)
+    if not saved["had_thread"]:
+        if not rec.get("thread_ts") and (rec.get("post_uncertain") or rec.get("submit_key") or _load_pending_receipt(rid)):
+            print(f"{rid} v{n} is saved in the record only. It was not posted: {rid} has never reached Slack, "
+                  f"and posting here could duplicate a submit still in flight. Run `approvals recover {rid}` to get "
                   f"it there; its Slack card shows v{n} once it has one.", file=sys.stderr)
             return
         # Card was orphaned before its initial Slack post: post v{n} as the root message and heal thread_ts + events.
-        ts_root = slackapi.post(cards.card_blocks(rec, n, "open"), cards.card_text(rec, n), **config.channel_args(rec))
+        ts_root = rec.get("thread_ts") or post_once("root", lambda: slackapi.post(
+            cards.card_blocks(rec, n, "open"), cards.card_text(rec, n), **config.channel_args(rec)))
         link = slackapi.permalink(ts_root, **config.channel_args(rec))
 
         def _heal(r):
+            if r.get("thread_ts") and r["thread_ts"] != ts_root:
+                raise store.Refused(f"{rid} has another Slack root receipt. Check the original thread.")
             r["thread_ts"] = ts_root
-            r["last_seen"] = ts_root
+            if not r.get("last_seen"):
+                r["last_seen"] = ts_root
             r["link"] = link
             r["versions"][n - 1]["ts"] = ts_root
             core.ensure_submitted(r)
 
-        store.update(a.id, _heal)
-        _share_pictures(a.id, n)
-        core.refresh_and_clear(a.id)
-        _video_in_thread(a.id, n)
-        print(f"{a.id} v{n} posted to Slack (card had no prior Slack thread): {link}")
+        store.update(rid, _heal)
+        _share_pictures(rid, n, post_once)
+        core.refresh_and_clear(rid)
+        _video_in_thread(rid, n, post_once)
+        print(f"{rid} v{n} posted to Slack (card had no prior Slack thread): {link}")
         return
-    _share_pictures(a.id, n)
-    rec = store.load(a.id)
-    ts_new = slackapi.post(cards.card_blocks(rec, n, core.mode_for(rec)), cards.card_text(rec, n), thread_ts=rec["thread_ts"], **config.channel_args(rec))
-    store.update(a.id, lambda r: r["versions"][n - 1].__setitem__("copy_ts", ts_new))
-    core.refresh_and_clear(a.id)
-    _video_in_thread(a.id, n)
+    _share_pictures(rid, n, post_once)
+    rec = store.load(rid)
+    ts_new = post_once("copy", lambda: slackapi.post(cards.card_blocks(rec, n, core.mode_for(rec)), cards.card_text(rec, n),
+                                                   thread_ts=rec["thread_ts"], **config.channel_args(rec)))
+    store.update(rid, lambda r: r["versions"][n - 1].__setitem__("copy_ts", ts_new))
+    core.refresh_and_clear(rid)
+    _video_in_thread(rid, n, post_once)
     text = f"{cards.signed(rec)} posted {cards.version_label(n)}: {card['title']}"
-    ts_line = slackapi.post(cards.new_version_blocks(rec, n), text,
-                           thread_ts=rec["thread_ts"], broadcast=True, **config.channel_args(rec))
-    store.update(a.id, lambda r: r["versions"][n - 1].__setitem__("line_ts", ts_line))
-    if prev.get("line_ts") and not new_round:
+    ts_line = post_once("line", lambda: slackapi.post(cards.new_version_blocks(rec, n), text,
+                                                   thread_ts=rec["thread_ts"], broadcast=True, **config.channel_args(rec)))
+    store.update(rid, lambda r: r["versions"][n - 1].__setitem__("line_ts", ts_line))
+    if prev.get("line_ts") and not saved["new_round"]:
         try:
             slackapi.delete(prev["line_ts"], **config.channel_args(rec))
         except Exception as e:
             print(f"(couldn't take down v{prev['n']}'s line in the channel: {e})", file=sys.stderr)
-    print(f"{a.id} v{n} posted in the original thread, with a line in the channel.")
+    print(f"{rid} v{n} posted in the original thread, with a line in the channel.")
 
 
 def cmd_ack(a):
