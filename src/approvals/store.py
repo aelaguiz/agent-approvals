@@ -81,6 +81,7 @@ CHUNK_SIZE = 256 * 1024
 _records_cache = {}
 _records_cache_lock = threading.Lock()
 _shared = (None, [])   # (requests folder's mtime, the cards as of then): one copy every reader that only reads shares
+_delivery_shared = (None, [])  # shared card snapshot and its cards with possibly relevant notices
 _fork_cache = {}
 _fork_cache_lock = threading.RLock()
 # Who is acting in this thread: the Slack user whose press or pop-up is being handled, or the Herdr name of the agent
@@ -764,6 +765,24 @@ def local_all(shared=False, *, fresh=False, wait=False):
         if shared:
             _shared = (stamp, out)
         return out
+
+
+def delivery_records(records):
+    """Cards in a shared, read-only snapshot that could have a delivery or process route.
+
+    Keep delivered process notices as well as undelivered notices. Time, destination
+    and other eligibility are still checked on every poll, including on a quiet snapshot.
+    """
+    global _delivery_shared
+    snapshot, subset = _delivery_shared
+    if snapshot is records:
+        return subset
+    subset = [rec for rec in records if any(
+        not item.get("delivered_at") or item.get("process_route") or item.get("process_notice_pending")
+        or item.get("job_decision_target") for item in rec.get("outbox", ())
+    )]
+    _delivery_shared = (records, subset)
+    return subset
 
 
 def local_history(agent=None, type=None, since=None, limit=20, calls=False):

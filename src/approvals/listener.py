@@ -23,6 +23,7 @@ import threading
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
 from slack_sdk.socket_mode import SocketModeClient
@@ -79,6 +80,7 @@ STRAY_SECONDS = 60       # how often a machine looks for answers whose session t
 QUIET = 60               # reconnect when Slack hasn't answered a ping for this long
 HELLO = 30               # reconnect when a new connection hasn't heard Slack's hello, which comes within a second or two
 CARRY_WORKERS = 4        # cards can make progress independently without flooding the record
+REDRAW_WORKERS = 4       # the sweep can redraw other cards while one Slack edit is stalled
 CARRY_RETRY_SECONDS = 3  # leave a failed answer in the record and give that card time to recover
 CARRY_RECORD_TIMEOUT = 8
 
@@ -141,6 +143,16 @@ def job_destination(route):
     return {key: value for key, value in (route or {}).items() if key != "process_notice"}
 
 
+@dataclass
+class CardRedraw:
+    only_dirty: bool
+    ready_at: float
+    pending: bool | None = None  # None means no later request; False means a forced redraw
+    direct_pending: bool = False
+    retry_at: float | None = None
+    failures: int = 0
+
+
 class Listener:
     def __init__(self):
         self.s = config.require()
@@ -150,6 +162,7 @@ class Listener:
         self.in_flight = set()
         self.awaiting = {}                # (request id, ref) -> (runtime, session id, monotonic time typed)
         self.next_poll = {}               # thread_ts -> monotonic time it is next due
+        self.watched_snapshot = (None, [])  # shared snapshot, sorted thread activity
         self.stop = threading.Event()
         self.me = config.machine()
         self.next_stray_look = 0.0
@@ -158,6 +171,9 @@ class Listener:
         self.answers_waiting = threading.Event()
         self.answer_lock = threading.Condition()
         self.carrying_cards = set()
+        self.refresh_lock = threading.Lock()
+        self.refreshing_cards = {}       # one queued, active or deferred redraw per card
+        self.redraw_jobs = queue.Queue()
         self.record_notice_lock = threading.Condition()
         self.record_notices = set()
         self.outcomes = collections.OrderedDict()   # answer id -> None (carried out) or the refusal's words
@@ -415,7 +431,7 @@ class Listener:
             name = core.answerer(rec, {"by": user, "version": n})
             return r, lambda: (self.after_submission(rid, "note", words, "dashboard:" + store.iso(), name, send),
                                self.refresh_list())
-        return r, lambda: (self.try_refresh(rid), self.refresh_list())
+        return r, lambda: (self.try_refresh(rid, only_dirty=True), self.refresh_list())
 
     def switch_deputy(self, live, payload, user):
         """Turn auto-approval on or pause it, from the morning summary's button: saved before the ack, then the
@@ -663,16 +679,113 @@ class Listener:
         except Exception as e:
             log.warning("copying reply to source for %s failed: %s", rec["id"], e)
 
-    def try_refresh(self, rid, *, only_dirty=False):
-        started = time.monotonic()
-        try:
-            refreshed = core.refresh_and_clear(rid, only_dirty=True) if only_dirty else core.refresh_and_clear(rid)
-            if refreshed is False:
+    def start_redraw(self, run):
+        self.redraw_jobs.put(run)
+
+    def try_refresh(self, rid, *, only_dirty=False, background=False):
+        """One owner per card; followers just request another look at its saved state."""
+        with self.refresh_lock:
+            if task := self.refreshing_cards.get(rid):
+                if task.retry_at is not None:
+                    task.only_dirty = task.only_dirty and only_dirty
+                else:
+                    task.pending = only_dirty if task.pending is None else task.pending and only_dirty
+                    task.direct_pending |= not background
                 return
-        except Exception as e:
-            log.warning("card refresh for %s failed, will retry: %s", rid, e)
+            task = self.refreshing_cards[rid] = CardRedraw(only_dirty, time.monotonic())
+        if background:
+            self.start_redraw(lambda: self.redraw_card(rid, task))
         else:
-            log.info("Slack card refresh for %s took %.3fs", rid, time.monotonic() - started)
+            self.redraw_card(rid, task)
+
+    def redraw_card(self, rid, task):
+        released = False
+        try:
+            for allow_inline in (True, False):
+                if self.stop.is_set():
+                    return
+                started = time.monotonic()
+                queue_seconds = started - task.ready_at
+                timing = core.RefreshTiming()
+                outcome = "failed after"
+                succeeded = True
+                try:
+                    refreshed = core.refresh_and_clear(rid, only_dirty=task.only_dirty, update=slackapi.redraw_update,
+                                                       timing=timing)
+                except slackapi.RedrawRetry as error:
+                    outcome = "deferred after"
+                    with self.refresh_lock:
+                        task.failures += 1
+                        delay = max(error.delay, self.s["sweep_seconds"] if task.failures > error.quick_retries else 0)
+                        if task.pending is not None:
+                            task.only_dirty = task.only_dirty and task.pending
+                        task.pending = None
+                        task.direct_pending = False
+                        task.retry_at = time.monotonic() + delay
+                        released = True
+                    log.warning("card refresh for %s failed, will retry in %.1fs: %s", rid, delay, error)
+                    return
+                except FileNotFoundError:
+                    outcome = "missing after"
+                    return
+                except Exception as error:
+                    succeeded = False
+                    log.warning("card refresh for %s failed, will retry: %s", rid, error)
+                else:
+                    task.failures = 0
+                    outcome = "took" if refreshed is not False else "skipped in"
+                finally:
+                    elapsed = time.monotonic() - started
+                    log.info("Slack card refresh for %s %s %.3fs (queue %.3fs, record %.3fs, Slack %.3fs, "
+                             "%d edits, %d failed in %.3fs)", rid, outcome, elapsed, queue_seconds,
+                             timing.record_seconds, timing.slack_seconds, timing.edits, timing.failed_edits,
+                             timing.failed_slack_seconds)
+                with self.refresh_lock:
+                    if task.pending is None:
+                        del self.refreshing_cards[rid]
+                        released = True
+                        return
+                    task.only_dirty = task.pending and (succeeded or task.only_dirty)
+                    task.pending = None
+                    inline = allow_inline and task.direct_pending
+                    task.direct_pending = False
+                    task.ready_at = time.monotonic()
+                # A press that arrives during a redraw gets one immediate extra turn, even if the sweep is busy.
+                # Ordinary background work, and further requests after this turn, join the queue in order.
+                if inline:
+                    continue
+                self.start_redraw(lambda: self.redraw_card(rid, task))
+                released = True
+                return
+        finally:
+            if not released:
+                with self.refresh_lock:
+                    self.refreshing_cards.pop(rid, None)
+
+    def retry_redraws(self):
+        now = time.monotonic()
+        ready = []
+        with self.refresh_lock:
+            for rid, task in self.refreshing_cards.items():
+                if task.retry_at is not None and task.retry_at <= now:
+                    task.retry_at = None
+                    task.ready_at = now
+                    ready.append((rid, task))
+        for rid, task in ready:
+            self.start_redraw(lambda rid=rid, task=task: self.redraw_card(rid, task))
+
+    def redraw_worker(self):
+        while not self.stop.is_set():
+            try:
+                run = self.redraw_jobs.get(timeout=1)
+            except queue.Empty:
+                continue
+            try:
+                run()
+            except Exception:
+                log.exception("card redraw worker failed")
+            finally:
+                self.redraw_jobs.task_done()
 
     # ----- thread replies -----
 
@@ -689,12 +802,18 @@ class Listener:
         cutoff = store.now() - timedelta(days=WATCH_DAYS)
         out = []
         roots = {ts for _, ts in signalled or ()}
-        for rec in store.all_records(shared=True):
-            if not rec.get("thread_ts"):
-                continue
-            last = max(datetime.fromisoformat(e["at"]) for e in rec.get("events") or [{"at": rec["created"]}])
+        records = store.all_records(shared=True)
+        snapshot, rotation = self.watched_snapshot
+        if records is not snapshot:
+            rotation = sorted(
+                ((max(datetime.fromisoformat(e["at"]) for e in rec.get("events") or [{"at": rec["created"]}]), rec)
+                 for rec in records if rec.get("thread_ts")),
+                key=lambda pair: pair[0], reverse=True,
+            )
+            self.watched_snapshot = (records, rotation)
+        for last, rec in rotation:
             if last >= cutoff:
-                out.append((last, rec))
+                out.append(rec)
             elif signalled:
                 # A real new line still belongs to this card after routine polling ends.
                 if rec["thread_ts"] in roots:
@@ -705,7 +824,7 @@ class Listener:
                     key = (send["channel"], send["ts"])
                     if key in signalled:
                         signalled[key] = (rec, send)
-        return [rec for last, rec in sorted(out, key=lambda pair: pair[0], reverse=True)]
+        return out
 
     def poll_once(self):
         with self.poke_lock:
@@ -812,7 +931,7 @@ class Listener:
                                         datetime.fromtimestamp(float(ts), tz=timezone.utc), name)
                     core.post_to_teammate(rec["id"], dm, f"💬 {cards.esc(name)} replied on the card:\n{cards.quoted(words)}")
             if store.load(rec["id"]).get("card_dirty"):
-                self.try_refresh(rec["id"])
+                self.try_refresh(rec["id"], background=True)
 
     # ----- the list of what waits on the approver -----
 
@@ -872,7 +991,7 @@ class Listener:
                         self.return_hand(rec)
                     rec = store.load(rec["id"])
             if rec.get("card_dirty"):
-                self.try_refresh(rec["id"], only_dirty=True)
+                self.try_refresh(rec["id"], only_dirty=True, background=True)
             self.warn_unacknowledged(rec)
             records[i] = rec
 
@@ -882,7 +1001,7 @@ class Listener:
 
         if config.is_hub():
             for rid in groups.refresh(records):
-                self.try_refresh(rid)
+                self.try_refresh(rid, background=True)
 
     def send_also(self, rec, send):
         rid, n = rec["id"], send["version"]
@@ -1026,7 +1145,8 @@ class Listener:
     def deliver_due(self):
         """On the hub, every few seconds: what's due for this machine's sessions."""
         records = store.all_records(shared=True)
-        candidates = core.decision_candidates(records)
+        deliverable = store.delivery_records(records)
+        candidates = core.decision_candidates(deliverable)
         routes = store.decision_routes(candidates)
         keys = (f"{item['card']}:{item['ref']}" for item in candidates)
         self.swept_routes = {key: routes.get(key) for key in keys}
@@ -1039,11 +1159,12 @@ class Listener:
             route = routes.get(key) or {}
             routes[key] = {**route, "process_notice": receipt} if "process_notice" in route else receipt
         waiting = {f"{rec['id']}:{item['ref']}": item["process_route"].get("receipt")
-                   for rec in records for item in rec.get("outbox", []) if core.awaiting_reply(rec, item)}
+                   for rec in deliverable for item in rec.get("outbox", []) if core.awaiting_reply(rec, item)}
         self.keep_process_receipts(candidates, routes, waiting)
         # A dashboard answer is deliverable even when its card has no Slack post.
         # to_deliver itself skips unposted cards without an outbox.
-        due, strays = core.to_deliver(records, self.me, store.reviewer(), store.deputy(), routes)
+        deputy = store.deputy() if core.needs_deputy_for_delivery(deliverable) else None
+        due, strays = core.to_deliver(deliverable, self.me, store.reviewer(), deputy, routes)
         self.queue(due)
         self.take_strays(strays)
         self.clear_waiting([r for r in records if r.get("waiting_shown")])
@@ -1639,7 +1760,10 @@ class Listener:
         answer = store.ANSWER.set(a["id"])
         try:
             def refresh():
-                self.try_refresh(rid)
+                if via == "deputy":
+                    self.try_refresh(rid, only_dirty=True)
+                else:
+                    self.try_refresh(rid)
                 self.refresh_list()
 
             follow_up = refresh
@@ -1685,7 +1809,8 @@ class Listener:
                         )
                     r = store.update(rid, _carry_deputy_call)
                     if what == "call:bounce":
-                        follow_up = None
+                        # Redraw only existing dirty messages, just as the sweep would after a bounced card.
+                        follow_up = lambda: self.try_refresh(rid, only_dirty=True)
                 else:
                     r = "Only the deputy's own session can make a call; nobody is the deputy now."
             elif via == "timer":
@@ -2201,7 +2326,7 @@ class Listener:
         records = store.all_records(shared=True)
         now = store.now()
         record_failure = self.alarm_unposted(alarm, records, now)
-        routes = self.due_routes(records)
+        routes = self.due_routes(store.delivery_records(records))
         overdue = core.overdue(records, now, routes)
         decisions = store.decision_routes([
             {"card": rec["id"], "ref": item["ref"]} for rec, item, _ in overdue if item["kind"] == "decision"
@@ -2352,6 +2477,8 @@ class Listener:
     def hub_threads(self):
         return [
             threading.Thread(target=self.loop, args=(5, self.poll_once), daemon=True),
+            threading.Thread(target=self.loop, args=(1, self.retry_redraws), daemon=True),
+            *(threading.Thread(target=self.redraw_worker, daemon=True) for _ in range(REDRAW_WORKERS)),
             threading.Thread(target=self.loop, args=(self.s["sweep_seconds"], self.sweep), daemon=True),
             threading.Thread(target=self.loop, args=(5, self.deliver_due), daemon=True),
             threading.Thread(target=self.loop, args=(30, self.alarm), daemon=True),

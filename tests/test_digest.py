@@ -53,6 +53,47 @@ def test_posts_once_a_day_from_8am(slack):
     assert len(posted) == 2
 
 
+def test_quiet_digest_skips_render_but_config_and_a_fresh_list_still_update(slack, monkeypatch):
+    from approvals import config
+    card(1)
+    render = digest.render
+    renders = []
+    def tracked(st, records):
+        renders.append(st["date"])
+        return render(st, records)
+    monkeypatch.setattr(digest, "render", tracked)
+    digest.tick(MON_8AM)
+    digest.tick(MON_8AM + timedelta(seconds=5))
+    assert len(renders) == 1
+    config_doc = json.loads(config.CONFIG.read_text())
+    config_doc["team"] = {"riley": {"user": "UTEST", "name": "Riley"}}
+    config.CONFIG.write_text(json.dumps(config_doc))
+    digest.tick(MON_8AM + timedelta(seconds=10))
+    assert len(renders) > 1
+    prior = len(renders)
+    digest.tick(MON_8AM + timedelta(seconds=15))
+    assert len(renders) == prior
+    digest.tick(MON_8AM + timedelta(seconds=20), asked=True)
+    assert len(slack[0]) == 2
+
+
+def test_unchanged_cards_redraw_when_the_team_menu_order_changes(slack):
+    from approvals import config
+    card(1)
+    settings = json.loads(config.CONFIG.read_text())
+    settings["team"] = {"riley": {"user": "URILEY", "name": "Riley"},
+                        "sam": {"user": "USAM", "name": "Sam"}}
+    config.CONFIG.write_text(json.dumps(settings))
+    digest.tick(MON_8AM)
+    settings["team"] = dict(reversed(list(settings["team"].items())))
+    config.CONFIG.write_text(json.dumps(settings))
+    digest.tick(MON_8AM + timedelta(seconds=5))
+    updates = slack[1]
+    assert len(updates) == 1
+    menu = next(e for block in updates[0][1] for e in block.get("elements", []) if e.get("type") == "overflow")
+    assert [o["text"]["text"] for o in menu["options"]] == ["Hand to Sam", "Hand to Riley"]
+
+
 def test_lists_only_cards_waiting_on_the_approver_soonest_first(slack):
     posted, _ = slack
     card(1, deadline=MON_8AM + timedelta(days=3))

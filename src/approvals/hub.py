@@ -476,12 +476,14 @@ class Handler(BaseHTTPRequestHandler):
             if method == "GET" and len(parts) == 2 and parts[0] == "corrections":
                 return self._send(200, {"corrections": store.local_corrections(unquote(parts[1]))})
             if method == "GET" and parts == ["due"]:
-                recs, machine = store.local_all(shared=True), q.get("machine", [""])[0]
+                recs = store.delivery_records(store.local_all(shared=True))
+                machine = q.get("machine", [""])[0]
                 if self.server.due_routes is None:
                     routes = store.decision_routes(core.decision_candidates(recs), from_record=True)
                 else:
                     routes = self.server.due_routes(recs)
-                due, strays = core.to_deliver(recs, machine, store.local_reviewer(), store.local_deputy(), routes)
+                deputy = store.local_deputy() if core.needs_deputy_for_delivery(recs) else None
+                due, strays = core.to_deliver(recs, machine, store.local_reviewer(), deputy, routes)
                 return self._send(200, {"due": due, "strays": strays})
             if method == "POST" and parts == ["due"]:
                 items = self._body().get("items")

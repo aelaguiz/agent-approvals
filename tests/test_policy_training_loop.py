@@ -147,7 +147,7 @@ def test_policy_action_posts_the_saved_version_in_the_original_thread(monkeypatc
         "approver": "UAPPROVER", "approver_name": "Approver", "channel": channel,
     })
     refreshed, demotions, sent, notices = [], [], [], []
-    monkeypatch.setattr(core, "refresh_and_clear", refreshed.append)
+    monkeypatch.setattr(core, "refresh_and_clear", lambda rid, **kw: refreshed.append(rid))
     monkeypatch.setattr(store, "demote_policy", lambda *_, **kwargs: demotions.append(kwargs) or {"demoted": True})
     monkeypatch.setattr(policy_training, "run_golden_replay", lambda _: {"ran": False})
 
@@ -160,7 +160,7 @@ def test_policy_action_posts_the_saved_version_in_the_original_thread(monkeypatc
     monkeypatch.setattr(slackapi, "client", lambda: SimpleNamespace(
         chat_postMessage=post, chat_postEphemeral=lambda **request: notices.append(request),
     ))
-    worker = listener.Listener.__new__(listener.Listener)
+    worker = listener.Listener()
     view = cards.policy_undo_view(rec, version) if undo else cards.policy_train_view(rec, version)
     view["state"] = {"values": {"words": {"words": {"value": "Keep sponsored requests with the approver"}}}}
     answer, follow_up = worker.handle_submission({"user": {"id": "UAPPROVER"}, "view": view})
