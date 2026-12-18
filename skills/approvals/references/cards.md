@@ -83,7 +83,7 @@ Here is a whole-card repair from `AP-5603` (shallow heads-up flop grading):
 - **Not like that (645 words — 8 narrative essay paragraphs under *Today*, *With this plan*, *When the player sees it*, *Ask Max*, *Getting more onto the live line*, *What it costs*, *Left out*, *Checked*):** buries 18 numbers inside dense prose walls where the approver cannot scan cost, timing, or scope on a phone.
 - **Like this (roughly half the words — a concrete title, a `why` that carries the finding and the reason to hesitate, structured `facts` bullets + native card `table`, every number & caveat intact):**
   - `title`: `"Switch shallow heads-up flops (SPR < 10) to exact seated-bot grading ($2,127/wk)"`
-  - `why` (the finding, what it costs to leave, the pick and its strongest drawback; the title already says what changes): `"Today Max marks 35 of 205 sampled shallow heads-up flops a mistake (about 7,300 marks a week), and 33 of those 35 are good plays against the bot actually in the seat, so players are told they erred when they didn't. Grading against that bot fixes it for $2,127 a week. The reason to hesitate: until the AI speed-up lands, 54% of grades arrive live."` (Keep any record ID strictly as a clickable link in `links`/`evidence`, never bare in prose.)
+  - `why` (the title already says what changes): `"Today Max marks 35 of 205 sampled shallow heads-up flops a mistake (about 7,300 marks a week), and 33 of those 35 are good plays against the bot actually in the seat, so players are told they erred when they didn't. I'd grade against that bot for $2,127 a week. Until the AI speed-up lands, 46% of those grades would arrive after the hand."` (Keep any record ID strictly as a clickable link in `links`/`evidence`, never bare in prose.)
   - `facts`: short labeled entries (`Single grade everywhere`, `Cost & serving`, `Out of scope`, `Checked`) using `- ` bullets, plus a native card `table` for timing (`54%` live → `~67%` after 1.5–2.5x speed-up; `66%` by next deal; `34%` later hand/finish; Ask Max `37%` instant · `~50%` ≤10s · `86%` ≤60s at the busiest hour) — never raw Markdown pipe tables inside `facts`.
 
 ## Kinds: how he judges it and answers it
@@ -533,7 +533,7 @@ A push, email, in-app message or survey that reaches users or customers. The app
 Prices, offers, discounts, or the words on a paywall. The approver judges each change next to what's there today.
 
 - **Must include:** a `table` with today beside proposed, one row per thing changing.
-- **Good facts:** what it's expected to bring, with its range, and which stores.
+- **Good facts:** which stores. What it's expected to bring, with its range, belongs in `why`.
 
 ```json
 {"type": "price", "title": "Lower the yearly price in Brazil and Mexico",
@@ -549,12 +549,12 @@ Prices, offers, discounts, or the words on a paywall. The approver judges each c
 
 Turning a test or feature flag on or off, or changing who's in it, when everything it switches is already built. An experiment that needs app or server work before it can run — or a new message to a new user group with half held out — is a decision to build, which goes on a card only when your repository's rules send it there with its deck, plan, and requirements list ([A test to build and read](#a-test-to-build-and-read)); engineering build steps (event wiring, migrations, build settings) go in a GitHub issue, never an approval card. The approver judges what users will see, how many, and for how long.
 
-Where your repository has its own layout or experiment-worthiness gate for experiment cards (such as `PROC-191` / `$running-experiments`), run that gate first and open `why` with its 2-line "Should this be an experiment?" answer (what specifically reverts if flat or behind, and 2–3 week reach beside smallest readable move — a No in either stops the split unless leadership explicitly asked for one), then write the card in that layout: the kind of experiment first, what each result does as one marked line a result, how it is read on one line each, and, on a card that ends an experiment or sends it to everyone, the numbers as a table.
+Where your repository has its own layout or experiment-worthiness gate for experiment cards (such as `PROC-191` / `$running-experiments`), run that gate first and put its 2-line "Should this be an experiment?" answer in the first section under `why` (what specifically reverts if flat or behind, and 2–3 week reach beside smallest readable move — a No in either stops the split unless leadership explicitly asked for one), then write the card in that layout: the kind of experiment first, what each result does as one marked line a result, how it is read on one line each, and, on a card that ends an experiment or sends it to everyone, the numbers as a table.
 
 For new experiment-start or build-and-test proposals, attach the live 2-tab formula-driven Google Sheet URL (`https://docs.google.com/spreadsheets/d/...`) with canonical inputs and formula-driven target + top-line metrics + break-even sensitivity, plus a non-proposing independent math auditor PASS stamp. Experiment stops/endings/rollouts of a finished read pass automatically without a funnel model sheet, and pure backend/infra/crash-guard splits making no funnel-lift claim pass via `--no-funnel-model "<reason>"` (direct-ship bug fixes and copy/layout polish require no funnel spreadsheet).
 
 - **Must include:** facts for what's being tested, who is in it and how many, and what users see.
-- **Good facts:** what goes wrong if nothing is done.
+- **Good facts:** what was checked. What goes wrong if nothing is done belongs in `why`.
 
 ```json
 {"type": "experiment", "title": "Keep version 2.5 users in the home screen test, 50/50",
@@ -576,7 +576,7 @@ Run `approvals read <card.json>` (or `approvals read --type feature <card.json>`
 
 ```json
 {"type": "feature", "title": "Add quick rematch button on post-game summary",
- "why": "38% of players who finish a Sit & Go start another within 60 seconds, and today that takes three taps through the lobby. A rematch button on the summary makes it one, with the summary layout unchanged. The reason to hesitate: a player who meant to stop may tap it by reflex.",
+ "why": "38% of players who finish a Sit & Go start another within 60 seconds, and today that takes three taps through the lobby. I'd put a rematch button on the summary, keeping its layout. Some players who meant to stop will tap it by reflex.",
  "part_of": "Faster session loop after finished games",
  "stands": {"whole": "Post-game quick rematch", "his_latest": "No prior cards or threads on this surface; checked today with Product.", "state": "new-to-him"},
  "facts": [["Plan & requirements", "PL-900 and RQ-900"], ["Design", "https://share.fun.country/quick-rematch/index.html"]],
