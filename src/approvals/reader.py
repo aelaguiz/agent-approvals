@@ -7,7 +7,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from . import cards, journey
+from . import cards, config, journey
 from .launch_evidence import run_direct
 
 def lines(v, pad="  "):
@@ -475,7 +475,12 @@ def brief(card, settings, cited=None):
     return out + suffix
 
 
-def run(brief_text, reader, company=None):
+_NO_DISPATCH = object()
+
+
+def run(brief_text, reader, company=_NO_DISPATCH):
+    if company is _NO_DISPATCH:
+        company = config.reader_company()
     env = os.environ.copy()
     env["PD_LAUNCH_KIND"] = "approvals_cold_read"
     parent_company = env.pop("PD_OWNER_COMPANY", None)
