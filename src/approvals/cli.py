@@ -1352,7 +1352,9 @@ def _post_revision_reply(rec, n, answer, text, blocks, post_once=None):
         if not any(e.get("kind") == "ack" and e.get("ts") == ts for e in r.get("events", [])):
             # Saving this version already acknowledged the notices sent at that point.
             # Its delayed publication must not acknowledge feedback on the saved version.
-            store.event(r, "ack", text=answer or text, ts=ts, acknowledges=[], version=n)
+            # JSON null denotes no notice acknowledgement; [] (and a missing field in
+            # older records) can be read as an explicit answer to a waiting notice.
+            store.event(r, "ack", text=answer or text, ts=ts, acknowledges=None, version=n)
             if answer:
                 store.event(r, "answered", text=answer, ts=ts, back=False)
         return send

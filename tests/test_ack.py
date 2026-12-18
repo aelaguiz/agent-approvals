@@ -97,6 +97,7 @@ def test_delayed_revision_reply_is_not_the_claimants_explicit_choice_ack(monkeyp
     item["delivered_at"] = store.iso(recorded_at + timedelta(seconds=2))
     ack = rec["events"][-1]
     assert ack["kind"] == "ack" and ack["version"] == 2 and not item["acked_at"]
+    assert ack["acknowledges"] is None
     assert core.inbox_choice_ack(rec, item, "current") is None
 
 

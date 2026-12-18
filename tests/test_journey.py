@@ -540,7 +540,7 @@ def test_revise_publication_keeps_newer_feedback_actionable(revision_with_media,
     acks = [e for e in rec["events"] if e["kind"] == "ack"]
     answered = [e for e in rec["events"] if e["kind"] == "answered"]
     assert len(acks) == len(answered) == 1 and acks[0]["version"] == 2
-    assert acks[0]["ts"] == answered[0]["ts"] and acks[0]["acknowledges"] == []
+    assert acks[0]["ts"] == answered[0]["ts"] and acks[0]["acknowledges"] is None
     assert len([p for p in slack if "The screen labels are corrected." in p.get("text", "")
                 and "thread" in p]) == 1
     assert len([p for p in slack if "pictures" in p]) == 2
