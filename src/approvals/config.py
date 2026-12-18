@@ -293,11 +293,12 @@ def _tokens():
     return s
 
 
-def require():
+def require(*, local=False):
+    """Validate settings, optionally reading only the local file for startup configuration."""
     gaps = missing()
     if gaps:
         raise ConfigError(f"{CONFIG} needs: {', '.join(gaps)} (see config.example.json)")
-    return settings()
+    return file_settings() if local else settings()
 
 
 def test_approver():

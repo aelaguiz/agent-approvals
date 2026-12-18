@@ -3,6 +3,7 @@
 ## Unit tests
 
 `make test` runs the unit tests without external network access; hub tests use a temporary localhost server. They cover:
+- hub record outages with a controlled clock and a fake Slack channel, including healthy idle periods, short failures, sustained failures and recovery, without interrupting a running service;
 - guide and read preparation recording, including missing records, a hub that cannot be reached and unchanged command output when recording fails;
 - every card type rendering, required fields, escaping;
 - the proposal before Why on standard, choice, row, batch and revised cards, in the cold reader, and on the standalone journey page; older card JSON renders without new fields;

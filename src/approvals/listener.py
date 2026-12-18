@@ -31,6 +31,7 @@ from slack_sdk.socket_mode.response import SocketModeResponse
 
 from . import cards, config, core, digest, groups, pods, policy_training, router, slackapi, store, transcripts
 from . import reach as reach_of
+from .record_outage import RecordOutage
 
 log = logging.getLogger("approvals")
 
@@ -155,7 +156,10 @@ class CardRedraw:
 
 class Listener:
     def __init__(self):
-        self.s = config.require()
+        # The record-backed hub only takes its alarm and sweep settings from here. Its card operations
+        # still look up the record's approvers, while the hub can start even if the record is down.
+        self.s = config.require(local=store.record() is not None)
+        self.record_outage = None
         self.poke = set()                 # threads to poll right away (from message events)
         self.poke_lock = threading.Lock()
         self.deliveries = queue.Queue()
@@ -2181,6 +2185,8 @@ class Listener:
                 try:
                     cards = self.waiting_cards()
                 except Exception as error:
+                    if self.record_outage is not None:
+                        self.record_outage.observe(error)
                     if isinstance(error, store.StoreError):
                         log.warning("looking for waiting answers: %s", error)
                     else:
@@ -2188,6 +2194,8 @@ class Listener:
                     self.stop.wait(CARRY_RETRY_SECONDS)
                     self.answers_waiting.set()
                     continue
+                if self.record_outage is not None:
+                    self.record_outage.observe()
                 now = time.monotonic()
                 retry_at = {rid: at for rid, at in retry_at.items() if rid in cards and at > now}
                 for rid, answers in cards.items():
@@ -2493,7 +2501,9 @@ class Listener:
             from . import hub
             hub.serve(carrier=self.give, due_routes=self.due_routes)
         log.info("hearing answers from the record; not connected to Slack")
+        self.record_outage = RecordOutage((self.s.get("alarm") or {}).get("channel"))
         threads = [threading.Thread(target=self.hear, daemon=True), threading.Thread(target=self.carrier, daemon=True),
+                   threading.Thread(target=self.loop, args=(0, self.record_outage.process_observation), daemon=True),
                    threading.Thread(target=self.loop, args=(0, self.read_record_notice), daemon=True),
                    threading.Thread(target=self.keep_views, daemon=True), *self.hub_threads()]
         for t in threads:
