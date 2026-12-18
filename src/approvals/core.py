@@ -2097,7 +2097,7 @@ def inbox_choice_ack(rec, item, session):
     for j in range(index + 2, len(events)):
         ack, used = events[j], events[j - 1]
         at = ack.get("at")
-        if (ack.get("kind") != "ack" or ack.get("acknowledges") != [] or not at
+        if (ack.get("kind") != "ack" or ack.get("version") is not None or ack.get("acknowledges") != [] or not at
                 or used.get("kind") != "used_by_other_session" or used.get("session_id") != session
                 or used.get("at") != at):
             continue

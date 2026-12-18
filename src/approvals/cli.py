@@ -1330,7 +1330,7 @@ def _revise_as_reply(rid, n, prev, answer, post_once=None):
     changes = rec["versions"][n - 1]["card"]["changes"]
     author = cards.signed(rec)
     text = f"{author}: {answer}" if answer else f"{author} updated the card ({cards.version_label(n)}): {changes}"
-    _post_revision_reply(rec, answer, text, blocks, post_once)
+    _post_revision_reply(rec, n, answer, text, blocks, post_once)
     _share_pictures(rid, n, post_once)
     core.refresh_and_clear(rid)
     _video_in_thread(rid, n, post_once)
@@ -1343,14 +1343,18 @@ def _revise_as_reply(rid, n, prev, answer, post_once=None):
     print(f"{rid} v{n}: {said} in the thread under the reply; the first post now shows v{n}.")
 
 
-def _post_revision_reply(rec, answer, text, blocks, post_once=None):
+def _post_revision_reply(rec, n, answer, text, blocks, post_once=None):
     post = lambda: slackapi.post(blocks, text, thread_ts=rec["thread_ts"], **config.channel_args(rec))
     ts = post_once("reply", post) if post_once else post()
 
     def fn(r):
         send = core.conversation_send(r)
         if not any(e.get("kind") == "ack" and e.get("ts") == ts for e in r.get("events", [])):
-            core.acknowledge(r, answer or text, ts)
+            # Saving this version already acknowledged the notices sent at that point.
+            # Its delayed publication must not acknowledge feedback on the saved version.
+            # JSON null denotes no notice acknowledgement; [] (and a missing field in
+            # older records) can be read as an explicit answer to a waiting notice.
+            store.event(r, "ack", text=answer or text, ts=ts, acknowledges=None, version=n)
             if answer:
                 store.event(r, "answered", text=answer, ts=ts, back=False)
         return send
@@ -1622,7 +1626,7 @@ def _post_saved_revision(rec, n, saved, post_once):
             return
         if saved["had_thread"] and answer:
             author = cards.signed(rec)
-            _post_revision_reply(rec, answer, f"{author}: {answer}",
+            _post_revision_reply(rec, n, answer, f"{author}: {answer}",
                                  cards.answer_blocks(rec, answer, store.now()), post_once)
     # A version posted on its own goes at the bottom of the thread, where he reads; an earlier copy there shrinks to a line.
     rec = store.load(rid)
