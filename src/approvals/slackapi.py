@@ -92,6 +92,15 @@ def post(blocks, text, thread_ts=None, broadcast=False, channel_id=None, sender=
     return posted["ts"]
 
 
+def post_outage_notice(channel_id, text):
+    # Do not retry a lost response. Slack may already have posted the notice.
+    posted = WebClient(token=config.bot_token(), retry_handlers=[]).chat_postMessage(
+        channel=channel_id, text=text, unfurl_links=False, unfurl_media=False)
+    if not posted.get("ts"):
+        raise RuntimeError("Slack did not return a timestamp for the notice")
+    return posted["ts"]
+
+
 def update(ts, blocks, text, channel_id=None):
     _media_retry(
         lambda: client().chat_update(channel=channel_id or channel(), ts=ts, blocks=blocks, text=text),

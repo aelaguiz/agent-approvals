@@ -927,6 +927,14 @@ def forget_comment_post(answer_id, only=None):
             _write_role(config.COMMENT_POSTS, posts or None)
 
 
+def record_outage_state():
+    return _read_role(config.HOME / "record_outage.json")
+
+
+def keep_record_outage(state):
+    _write_role(config.HOME / "record_outage.json", state)
+
+
 def local_inbox_count(session_id):
     """Count undelivered answers for a recorded session id without handing any out."""
     from . import core
@@ -1204,7 +1212,10 @@ class Record:
         path = "/api/cards/answers"
         if card is not None:
             path += "?" + urllib.parse.urlencode({"card": card})
-        return self.call("GET", path)[1]["answers"]
+        status, body = self.call("GET", path)
+        if status != 200 or not isinstance(body, dict) or not isinstance(body.get("answers"), list):
+            raise StoreError(f"the record did not provide the waiting approval answers ({status})")
+        return body["answers"]
 
     def take(self, answer):
         """An answer this hub gives. Returns {"answer", "card", "version", "taken"} or raises Refused."""
