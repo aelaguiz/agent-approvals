@@ -37,13 +37,19 @@ class RecordOutage:
             store.keep_record_outage(None)
             state = None
         if error is not None:
-            if state is not None and state.get("outage_attempted"):
-                return
-            # A long gap with no reads cannot establish continuing failure.
-            if state is None or at - last > OUTAGE_AFTER:
+            # A long gap with no reads proves neither continuous failure nor a recovery.
+            if state is not None and at - last > OUTAGE_AFTER:
+                log.warning("approvals record unobserved after %s until %s; recovery time unknown",
+                            store.iso(last), store.iso(at))
+                state = None
+            if state is None:
                 started = at
+                state = {"failed_at": started.isoformat()}
                 log.warning("approvals record read first failed at %s (%s)", store.iso(at), error)
-            state = {"failed_at": started.isoformat(), "last_failed_at": at.isoformat()}
+            state["last_failed_at"] = at.isoformat()
+            if state.get("outage_attempted"):
+                store.keep_record_outage(state)
+                return
             if self.channel and at - started >= OUTAGE_AFTER:
                 # Keep the attempt before posting so a restart cannot repeat an uncertain send.
                 state["outage_attempted"] = True

@@ -154,8 +154,11 @@ def test_unobserved_gap_is_not_continuous_failure(monkeypatch):
     observe(monkeypatch, restarted, 22180, FAILED)
     again = record_outage.RecordOutage("CALARM")
     observe(monkeypatch, again, 44000, FAILED)
-    observe(monkeypatch, again, 44003)
-    assert len(posts) == 2
+    observe(monkeypatch, again, 44180, FAILED)
+    observe(monkeypatch, again, 44183)
+    assert len(posts) == 3
+    assert "cannot read" in posts[1][1]
+    assert "12:13:20" in posts[1][1] and "12:13:20" in posts[2][1]
     assert "unconfirmed" not in posts[-1][1]
 
 
@@ -169,3 +172,13 @@ def test_invalid_state_resumes_observation(monkeypatch, caplog):
     observe(monkeypatch, monitor, 180, FAILED)
     assert "invalid approvals outage state" in caplog.text
     assert len(posts) == 1
+
+def test_regular_failures_keep_one_alarm_through_a_long_outage(monkeypatch):
+    posts = []
+    monkeypatch.setattr(slackapi, "post_outage_notice", lambda *args: posts.append(args) or "ts")
+    for at in range(0, 721, 60):
+        observe(monkeypatch, record_outage.RecordOutage("CALARM"), at, FAILED)
+    observe(monkeypatch, record_outage.RecordOutage("CALARM"), 722)
+    assert len(posts) == 2
+    assert "00:00:00" in posts[-1][1]
+    assert "00:12:02" in posts[-1][1]
