@@ -2312,8 +2312,16 @@ class Listener:
         """Every card whose versions aren't yet kept with their pop-ups gets them, once: the write draws them. Newest
         first, since those are the cards still open: on the hub's first start every card lacks them, drawing all
         takes about 20 seconds, and a pop-up button the record keeps nothing for is refused until then."""
-        store.all_records(shared=True)
-        lacking = store.record().without_views()
+        while not self.stop.is_set():
+            try:
+                store.all_records(shared=True)
+                lacking = store.record().without_views()
+                break
+            except store.StoreError as e:
+                log.warning("waiting for the record to check missing pop-ups: %s", e)
+                self.stop.wait(30)
+        else:
+            return
         for rid in sorted(lacking, reverse=True):
             try:
                 store.update(rid, lambda r: None)

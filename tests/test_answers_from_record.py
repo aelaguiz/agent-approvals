@@ -1329,6 +1329,24 @@ def test_a_hand_off_waits_by_the_teammates_hours_in_the_record(hub, record, team
     assert send["return_at"] == "2026-01-13T13:00:00-05:00"
 
 
+def test_startup_rechecks_missing_views_after_record_recovers(hub, record, monkeypatch):
+    card()
+    record.cards[RID][1]["versions"][0].pop("views")
+    waits = []
+    original = store.all_records
+
+    def read(**kwargs):
+        if not waits:
+            raise store.StoreError("record temporarily unavailable")
+        return original(**kwargs)
+
+    monkeypatch.setattr(store, "all_records", read)
+    monkeypatch.setattr(hub.stop, "wait", waits.append)
+    hub.keep_views()
+    assert waits == [30]
+    assert "views" in record.read(RID)[0]["versions"][0]
+
+
 def test_each_version_is_kept_with_every_pop_up_its_buttons_open(hub, record):
     card(kind="batch")
     v = record.read(RID)[0]["versions"][0]
