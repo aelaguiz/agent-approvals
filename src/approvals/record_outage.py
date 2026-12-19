@@ -36,11 +36,22 @@ class RecordOutage:
             log.warning("invalid approvals outage state, restarting observation")
             store.keep_record_outage(None)
             state = None
+        alerted = self.channel and state and state.get("outage_attempted")
+        note = " Delivery of the outage notice was unconfirmed." if alerted and not state.get("confirmed") else ""
         if error is not None:
             # A long gap with no reads proves neither continuous failure nor a recovery.
             if state is not None and at - last > OUTAGE_AFTER:
                 log.warning("approvals record unobserved after %s until %s; recovery time unknown",
                             store.iso(last), store.iso(at))
+                if alerted:
+                    log.warning("approvals record read first failed at %s (%s)", store.iso(at), error)
+                    # Retire the old alert before sending, even if Slack's reply is lost.
+                    store.keep_record_outage({"failed_at": at.isoformat(), "last_failed_at": at.isoformat()})
+                    self.post("gap", f"Closing the alert for reads that first failed at {store.iso(started)}. "
+                                     f"The approvals hub observed no Pod Base reads between {store.iso(last)} "
+                                     f"and {store.iso(at)}. It cannot tell whether reads recovered in that gap. "
+                                     f"The latest read failed.{note}")
+                    return
                 state = None
             if state is None:
                 started = at
@@ -62,12 +73,12 @@ class RecordOutage:
         elif state is not None:
             started = store.iso(started)
             resumed = store.iso(at)
-            log.info("approvals record reads resumed at %s after first failing at %s", resumed, started)
+            timing = "succeeded again by" if at - last > OUTAGE_AFTER else "resumed at"
+            log.info("approvals record reads %s %s after first failing at %s", timing, resumed, started)
             store.keep_record_outage(None)
-            if self.channel and state.get("outage_attempted"):
-                note = "" if state.get("confirmed") else " Delivery of the outage notice was unconfirmed."
+            if alerted:
                 self.post("recovery", f"The approvals hub can read Pod Base again. Reads first failed at {started} "
-                                      f"and resumed at {resumed}.{note}")
+                                      f"and {timing} {resumed}.{note}")
 
     def post(self, kind, text):
         log.info("posting approvals record %s notice at %s", kind, store.iso())

@@ -156,9 +156,10 @@ def test_unobserved_gap_is_not_continuous_failure(monkeypatch):
     observe(monkeypatch, again, 44000, FAILED)
     observe(monkeypatch, again, 44180, FAILED)
     observe(monkeypatch, again, 44183)
-    assert len(posts) == 3
-    assert "cannot read" in posts[1][1]
-    assert "12:13:20" in posts[1][1] and "12:13:20" in posts[2][1]
+    assert len(posts) == 4
+    assert "Closing the alert" in posts[1][1]
+    assert "cannot read" in posts[2][1]
+    assert "12:13:20" in posts[2][1] and "12:13:20" in posts[3][1]
     assert "unconfirmed" not in posts[-1][1]
 
 
@@ -182,3 +183,33 @@ def test_regular_failures_keep_one_alarm_through_a_long_outage(monkeypatch):
     assert len(posts) == 2
     assert "00:00:00" in posts[-1][1]
     assert "00:12:02" in posts[-1][1]
+
+
+def test_gap_closes_alert_even_if_next_failure_is_brief(monkeypatch):
+    posts = []
+
+    def post(channel, text):
+        posts.append(text)
+        raise TimeoutError("lost response")
+
+    monkeypatch.setattr(slackapi, "post_outage_notice", post)
+    for at in (0, 90, 180, 1000):
+        observe(monkeypatch, record_outage.RecordOutage("CALARM"), at, FAILED)
+    observe(monkeypatch, record_outage.RecordOutage("CALARM"), 1003)
+    assert len(posts) == 2
+    assert "Closing the alert" in posts[1]
+    assert "00:00:00" in posts[1] and "00:03:00" in posts[1] and "00:16:40" in posts[1]
+    assert "cannot tell whether" in posts[1] and "unconfirmed" in posts[1]
+    assert store.record_outage_state() is None
+
+
+def test_success_after_gap_bounds_recovery_time(monkeypatch):
+    posts = []
+    monkeypatch.setattr(slackapi, "post_outage_notice", lambda channel, text: posts.append(text) or "ts")
+    monitor = record_outage.RecordOutage("CALARM")
+    observe(monkeypatch, monitor, 0, FAILED)
+    observe(monkeypatch, monitor, 180, FAILED)
+    observe(monkeypatch, monitor, 1000)
+    assert len(posts) == 2
+    assert "succeeded again by 2026-01-01T00:16:40" in posts[-1]
+    assert "unconfirmed" not in posts[-1]
