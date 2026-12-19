@@ -83,6 +83,7 @@ def test_uncertain_slack_post_is_logged_and_never_retried(monkeypatch, caplog):
     observe(monkeypatch, monitor, 183)
     assert len(posts) == 2
     assert "can read Pod Base again" in posts[-1]
+    assert "unconfirmed" in posts[-1]
 
 
 def test_record_hub_starts_without_record_lists_and_observes_only_fresh_answer_reads(monkeypatch):
@@ -137,3 +138,34 @@ def test_outage_post_uses_only_the_configured_channel_and_no_slack_retries(monke
     monkeypatch.setattr(config, "settings", unexpected_settings)
     monkeypatch.setattr(slackapi, "WebClient", Slack)
     assert slackapi.post_outage_notice("CALARM", "test notice") == "0000000000.000001"
+
+
+def test_unobserved_gap_is_not_continuous_failure(monkeypatch):
+    posts = []
+    monkeypatch.setattr(slackapi, "post_outage_notice", lambda *args: posts.append(args) or "ts")
+    monitor = record_outage.RecordOutage("CALARM")
+    observe(monkeypatch, monitor, 0, FAILED)
+    observe(monkeypatch, monitor, 10, FAILED)
+    restarted = record_outage.RecordOutage("CALARM")
+    observe(monkeypatch, restarted, 21600, FAILED)
+    observe(monkeypatch, restarted, 21603)
+    assert not posts
+    observe(monkeypatch, restarted, 22000, FAILED)
+    observe(monkeypatch, restarted, 22180, FAILED)
+    again = record_outage.RecordOutage("CALARM")
+    observe(monkeypatch, again, 44000, FAILED)
+    observe(monkeypatch, again, 44003)
+    assert len(posts) == 2
+    assert "unconfirmed" not in posts[-1][1]
+
+
+def test_invalid_state_resumes_observation(monkeypatch, caplog):
+    posts = []
+    monkeypatch.setattr(slackapi, "post_outage_notice", lambda *args: posts.append(args) or "ts")
+    config.ensure_dirs()
+    (config.HOME / "record_outage.json").write_text("{")
+    monitor = record_outage.RecordOutage("CALARM")
+    observe(monkeypatch, monitor, 0, FAILED)
+    observe(monkeypatch, monitor, 180, FAILED)
+    assert "invalid approvals outage state" in caplog.text
+    assert len(posts) == 1
