@@ -2356,13 +2356,16 @@ class Listener:
             if (route or {}).get("obsolete"):
                 continue
 
-            def mark(r):
+            def mark(r, ref=ref, route=route):
                 i = next(i for i in r["outbox"] if i["ref"] == ref)
+                if i.get("alarmed_at"):
+                    return None
                 if (route or {}).get("registered_asker"):
                     target = core.registered_asker_destination(r, i, route)
-                    if i.get("alarmed_at") or not target or i.get("registered_asker_wake") == target:
+                    if not core.approval_vacancy_reason(r, i, route) and (
+                            not target or i.get("registered_asker_wake") == target):
                         return None
-                elif (i.get("alarmed_at") or i.get("delivered_at") or i.get("seen_by_agent")
+                elif (i.get("delivered_at") or i.get("seen_by_agent")
                         or i.get("acked_at") or i.get("waiting_for_agent")
                         or (not i.get("last_error") and not i.get("inbox_only")
                             and (i.get("sent_at") or i.get("typed_at")))):
@@ -2374,20 +2377,31 @@ class Listener:
             if not marked:
                 continue
             r, i = marked
-            age = int((now - store.parse(i["created"])).total_seconds())
-            machine = core.machine_of(r)
-            name = i.get("answerer") or core.who(r)
-            line = lambda: (f"🚨 {name}'s answer on {rid} ({core.one_line(r['title'])}) hasn't reached "
-                            f"{core.one_line(r['agent'])} after {age} seconds: {core.one_line(reason)}."
-                            # A card made without a Slack post has no thread to link (AP-1942, November 21, 2026).
-                            + (f" {slackapi.message_url(r['thread_ts'], **config.channel_args(r))}" if r.get("thread_ts") else ""))
-            paragraph = (f"This is an alarm from the approvals service on the hub, not a person. "
-                         f"{name}'s answer on {rid} ({core.one_line(r['title'])}) has not reached "
-                         f"{core.one_line(r['agent'])} on {machine}: {core.one_line(reason)}. "
-                         f"The answer is safe on the hub and will be typed in as soon as delivery works, "
-                         f"or handed over when the agent runs `approvals inbox`. "
-                         f"Look at {machine}'s ~/.approvals/logs/listener.log.")
-            failure = self.say_alarm(alarm, rid, ref, line, paragraph, machine, core.alarm_decision_scope(r, i, route))
+            if vacancy := core.approval_vacancy_reason(r, i, route):
+                machine = None
+                scope = {}
+                headline = f"An approval reply is waiting on {rid} ({core.one_line(r['title'])}). {core.one_line(vacancy)}"
+                paragraph = headline
+            else:
+                age = int((now - store.parse(i["created"])).total_seconds())
+                machine = core.machine_of(r)
+                scope = core.alarm_decision_scope(r, i, route)
+                name = i.get("answerer") or core.who(r)
+                headline = (f"{name}'s answer on {rid} ({core.one_line(r['title'])}) hasn't reached "
+                            f"{core.one_line(r['agent'])} after {age} seconds: {core.one_line(reason)}.")
+                paragraph = (f"This is an alarm from the approvals service on the hub, not a person. "
+                             f"{name}'s answer on {rid} ({core.one_line(r['title'])}) has not reached "
+                             f"{core.one_line(r['agent'])} on {machine}: {core.one_line(reason)}. "
+                             f"The answer is safe on the hub and will be typed in as soon as delivery works, "
+                             f"or handed over when the agent runs `approvals inbox`. "
+                             f"Look at {machine}'s ~/.approvals/logs/listener.log.")
+
+            def line(r=r, headline=headline):
+                # A card made without a Slack post has no thread to link (AP-1942).
+                url = f" {slackapi.message_url(r['thread_ts'], **config.channel_args(r))}" if r.get("thread_ts") else ""
+                return f"🚨 {headline}{url}"
+
+            failure = self.say_alarm(alarm, rid, ref, line, paragraph, machine, scope)
             if record_failure is None:
                 record_failure = failure
         if record_failure is not None:

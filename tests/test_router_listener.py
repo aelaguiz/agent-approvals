@@ -728,6 +728,41 @@ def test_alarm_failures_do_not_repeat_or_stop_other_alarms(monkeypatch, caplog):
     assert "alarm post" in caplog.text and "alarm wake" in caplog.text
 
 
+def test_alarm_reports_a_vacant_reply_owner_once_without_naming_a_recipient(monkeypatch):
+    from datetime import timedelta
+
+    now = store.now()
+    monkeypatch.setattr(store, "now", lambda: now)
+    monkeypatch.setattr(listener.slackapi, "message_url", lambda ts: f"https://slack.test/thread/{ts}")
+    rec = make_rec(SAMPLES["money"], status="approved", asker="M-1", reach={"machine": "old-mac"})
+    store.event(rec, "decision", version=1, verdict="approved")
+    ref = core.enqueue(rec, "decision", "Approved", decision_event=0)
+    rec["outbox"][0]["created"] = store.iso(now - timedelta(seconds=core.ALARM_SECONDS))
+    store.save(rec)
+
+    reason = "The approval reply assignment has no current owner."
+    route = {"registered_asker": True, "asker": rec["asker"], "state": "pending-owner", "reason": reason}
+    svc = listener.Listener()
+    svc.s["alarm"] = {"channel": "COPS"}
+    svc.swept_routes = {f"{rec['id']}:{ref}": route}
+    assert core.to_deliver([rec], "old-mac", decision_routes=svc.swept_routes) == ([], [])
+    alarms = []
+
+    def capture(alarm, rid, item_ref, line, paragraph, machine, scope):
+        assert (rid, item_ref) == (rec["id"], ref)
+        assert machine is None and scope == {}
+        assert store.load(rid)["outbox"][0]["alarmed_at"] == store.iso(now)
+        alarms.append((line(), paragraph))
+
+    monkeypatch.setattr(svc, "say_alarm", capture)
+    svc.alarm()
+    svc.alarm()
+
+    (line, paragraph), = alarms
+    assert all(rec["id"] in message and reason in message for message in (line, paragraph))
+    assert f"https://slack.test/thread/{rec['thread_ts']}" in line
+
+
 def test_delivery_worker_records_exception(monkeypatch):
     rec = make_rec(SAMPLES["money"])
     core.enqueue(rec, "feedback", "answer")

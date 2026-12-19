@@ -1989,10 +1989,11 @@ def overdue(records, now, decision_routes=None):
             if (route or {}).get("obsolete"):
                 continue
             if (route or {}).get("registered_asker"):
+                vacancy = approval_vacancy_reason(rec, item, route)
                 target = registered_asker_destination(rec, item, route)
-                if (target and item.get("registered_asker_wake") != target and not item.get("alarmed_at")
+                if ((vacancy or target and item.get("registered_asker_wake") != target) and not item.get("alarmed_at")
                         and now - store.parse(item["created"]) >= timedelta(seconds=ALARM_SECONDS)):
-                    out.append((rec, item, "the answer is waiting and the current registered session has not been prompted"))
+                    out.append((rec, item, vacancy or "the answer is waiting and the current registered session has not been prompted"))
                 continue
             if (item.get("to") or replies_in_record(rec, item) and not item.get("job_decision_target")
                     or needs_job_route(rec, item) and process_owns_route(route)
@@ -2100,6 +2101,12 @@ def registered_asker_unread(rec, item):
             and not sent(item) and not item.get("acked_at")
             and not item.get("typed_at") and not item.get("job_decision_obsolete_at")
             and not item.get("job_decision_target") and "return_owner_revision" not in item)
+
+
+def approval_vacancy_reason(rec, item, route):
+    if ((route or {}).get("registered_asker") and route.get("state") == "pending-owner"
+            and route.get("asker") == rec.get("asker") and registered_asker_unread(rec, item)):
+        return route.get("reason")
 
 
 def registered_asker_destination(rec, item, route):
