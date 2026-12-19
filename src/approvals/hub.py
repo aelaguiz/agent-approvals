@@ -33,6 +33,8 @@ log = logging.getLogger("approvals")
 RID = re.compile(r"^[A-Z]+-\d+$")
 FILE_NAME = re.compile(r"^[0-9a-f]{64}\.[a-z0-9]+$")
 TIMEOUT = 30
+# Leave time for the hub to answer a single-card read before its caller times out.
+RECORD_READ_TIMEOUT = 25
 # local_create can span a fresh Record._look() (GET /api/cards plus batched POST /api/cards/read),
 # lock waits, and POST /api/cards; 65s mitigates slow creates while staying under reverse-proxy
 # read timeouts (100s) without guaranteeing completion.
@@ -144,7 +146,8 @@ class Client:
             if not self.call("GET", "/health")[1].get("approval_asker"):
                 raise store.Refused("The approvals hub has not enabled Pod Base chat attribution.")
             _ASKER_HUBS.add(self.url)
-        for attempt in range(len(RETRY_DELAYS) + 1):
+        delays = () if method == "GET" and path.startswith("/records/AP-") else RETRY_DELAYS
+        for attempt in range(len(delays) + 1):
             req = urllib.request.Request(self.url + path, data=data, method=method, headers=headers)
             if proof:
                 req.add_unredirected_header(store.ASKER_HEADER, proof)
@@ -166,13 +169,13 @@ class Client:
                     if existing := refusal.get("existing_submission"):
                         raise store.ExistingSubmission(existing)
                     raise store.Refused(refusal["refused"])
-                if attempt < len(RETRY_DELAYS) and _retryable_hub_http(method, e.code, text):
-                    time.sleep(RETRY_DELAYS[attempt])
+                if attempt < len(delays) and _retryable_hub_http(method, e.code, text):
+                    time.sleep(delays[attempt])
                     continue
                 raise store.StoreError(f"the approvals hub on {config.hub()} refused {method} {path}: {e.code} {text[:200]}")
             except (urllib.error.URLError, http.client.HTTPException, EOFError, zlib.error, OSError) as e:
-                if attempt < len(RETRY_DELAYS) and _retryable_hub_url_error(method, e):
-                    time.sleep(RETRY_DELAYS[attempt])
+                if attempt < len(delays) and _retryable_hub_url_error(method, e):
+                    time.sleep(delays[attempt])
                     continue
                 raise store.StoreError(f"the approvals hub on {config.hub()} ({self.url}) isn't answering: {e}")
 
@@ -541,7 +544,8 @@ class Handler(BaseHTTPRequestHandler):
                 rid = parts[1]
                 if method == "GET":
                     try:
-                        rec, rev = store.local_read(rid)
+                        timeout = RECORD_READ_TIMEOUT if rid.startswith("AP-") else None
+                        rec, rev = store.local_read(rid, proxy_timeout=timeout)
                     except FileNotFoundError:
                         return self._send(404, {"error": f"no request {rid}"})
                     return self._send(200, {"record": rec, "rev": rev})

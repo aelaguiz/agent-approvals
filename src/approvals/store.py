@@ -707,10 +707,12 @@ def local_create(rec_without_id, media=None):
         return rec
 
 
-def local_read(rid):
+def local_read(rid, *, proxy_timeout=None):
     """(record, revision). Raises FileNotFoundError for a request that doesn't exist."""
-    if record():
-        return record().read(rid)
+    if held := record():
+        if proxy_timeout is not None:
+            return held.read(rid, proxy_timeout=proxy_timeout)
+        return held.read(rid)
     data = _path(rid).read_bytes()
     return json.loads(data), rev_of(data)
 
@@ -997,7 +999,7 @@ class Record:
         self.shared = (None, [])   # (the look's revisions, its cards): the copy readers that only read share
         self.shared_writes = -1
 
-    def call(self, method, path, body=None, *, timeout=30):
+    def call(self, method, path, body=None, *, timeout=30, retry=True):
         """(HTTP status, JSON body). A missing card (404) and a changed one (409) are answers; a write the record's
         rules refuse (422) raises Refused with its words; anything else that isn't 200 is an error."""
         answer_timeout = ANSWER_RECORD_TIMEOUT.get()
@@ -1018,7 +1020,7 @@ class Record:
         if proof := ASKER_PROOF.get():
             if (method == "POST" and path == "/api/cards") or (method == "PUT" and path.startswith("/api/cards/")):
                 req.add_unredirected_header(ASKER_HEADER, proof)
-        delays = RECORD_CONNECT_DELAYS if answer_timeout is None and timeout > 2 else ()
+        delays = RECORD_CONNECT_DELAYS if retry and answer_timeout is None and timeout > 2 else ()
         # The record retries the transaction. A pending revision already has a
         # publication key for readback if the caller loses the response.
         if method == "PUT" and path.startswith("/api/cards/") and body:
@@ -1093,8 +1095,13 @@ class Record:
         the number they carry."""
         return self.came_from(self.call("POST", "/api/cards", {"record": card_document(rec), "media": media or []})[1])
 
-    def read(self, rid):
-        code, body = self.call("GET", f"/api/cards/{rid}")
+    def read(self, rid, *, proxy_timeout=None):
+        path = f"/api/cards/{rid}"
+        if proxy_timeout is None:
+            code, body = self.call("GET", path)
+        else:
+            # This hub request has one upstream attempt within the caller's timeout.
+            code, body = self.call("GET", path, timeout=proxy_timeout, retry=False)
         if code == 404:
             raise FileNotFoundError(f"no request {rid}")
         return self.came_from(body), body["rev"]
