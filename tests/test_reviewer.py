@@ -173,6 +173,54 @@ def test_replaced_reviewer_reads_a_parked_post_before_touching_other_cards(monke
     assert "No approval answers waiting" in capsys.readouterr().out
 
 
+def test_any_session_of_the_reviewers_signed_seat_claims_a_notice_once(monkeypatch, capsys, tmp_path):
+    me, signed = {}, {}
+    monkeypatch.setattr(reach, "capture", lambda agent=None: dict(me))
+    monkeypatch.setattr(cli, "_approval_asker", lambda **kw: dict(signed))
+    seat = {"member": "M-30", "actor": "area-cfo", "proof": "p"}
+    me.update(CFO, cwd="/x")
+    signed.update(seat)
+    cli.cmd_review(SimpleNamespace(types="budget,purchase,money", agent="Someone else", off=False))
+    assert (store.reviewer()["member"], store.reviewer()["actor"]) == ("M-30", "area-cfo")
+    # The role's registration has since moved to a session on another machine.
+    rv = store.reviewer()
+    store.set_reviewer(dict(rv, reach=dict(rv["reach"], machine="replacement", session_id="sid-cfo-new")))
+    registered = store.reviewer()
+    card("AP-0001")
+    yes("AP-0001")
+    review = next(i for i in store.load("AP-0001")["outbox"] if i.get("to") == "reviewer")
+
+    # Another signed seat, or no signed seat under the reviewer's name, gets nothing even from the registered session.
+    me.update(session_id="sid-cfo-new", machine="replacement")
+    for other in ({"member": "M-99", "actor": "area-other", "proof": "p"}, {}):
+        signed.clear()
+        signed.update(other)
+        cli.cmd_inbox(SimpleNamespace(agent="CFO", all=False))
+        assert "No approval answers waiting" in capsys.readouterr().out
+    assert not store.load("AP-0001")["outbox"][1].get("delivered_at")
+
+    # Both sessions hold the genuine seat and read from the same snapshot; the first claim is the only one.
+    signed.update(seat)
+    stale = store.waiting_records()
+    me.update(session_id="sid-cfo", machine="testbox")
+    cli.cmd_inbox(SimpleNamespace(agent="CFO", all=False))
+    assert "Sam approved it" in capsys.readouterr().out
+    monkeypatch.setattr(store, "waiting_records", lambda: stale)
+    me.update(session_id="sid-cfo-new", machine="replacement")
+    cli.cmd_inbox(SimpleNamespace(agent="CFO", all=False))
+    assert "No approval answers waiting" in capsys.readouterr().out
+    claimed = next(i for i in store.load("AP-0001")["outbox"] if i["ref"] == review["ref"])
+    assert claimed["claimed_by"] == "sid-cfo" and claimed["delivered_via"] == "inbox"
+
+    # The old session posts its read under the seat; neither reads nor notes move the registration.
+    monkeypatch.setattr(slackapi, "post", lambda *a, **kw: "7.0")
+    note = tmp_path / "read.md"
+    note.write_text("Worth it.")
+    me.update(session_id="sid-cfo", machine="testbox")
+    cli.cmd_note(SimpleNamespace(id="AP-0001", file=str(note)))
+    assert store.reviewer() == registered
+
+
 @pytest.mark.parametrize("kind", ["posted", "decision"])
 def test_replaced_reviewer_cannot_claim_or_retype_an_old_offer(kind, monkeypatch, capsys):
     be_reviewer()

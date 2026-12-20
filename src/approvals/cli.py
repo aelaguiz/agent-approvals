@@ -2240,9 +2240,13 @@ def cmd_review(a):
     who = reach.capture(a.agent)
     if not who["session_id"]:
         _die("This shell isn't a Claude, Codex or Antigravity session, so nothing could reach you. Run `approvals review` in your own session.")
-    store.set_reviewer({"types": types, "reach": who, "test": config.is_test_run(), "since": store.iso()})
-    print(f"This session now reviews every {', '.join(types)} card, as {who['agent']}: each new one, each new version and "
-          f"each approver's answers reach you here as an [Approvals] message. "
+    role = {"types": types, "reach": who, "test": config.is_test_run(), "since": store.iso()}
+    signed = _approval_asker(terminal=True)
+    if all(signed.get(key) for key in ("proof", "member", "actor")):
+        role.update(member=signed["member"], actor=signed["actor"])
+    store.set_reviewer(role)
+    print(f"You now review every {', '.join(types)} card as {who['agent']}. "
+          f"Run `approvals inbox` to read new cards, versions and answers. "
           f"Post your read with `approvals note <id> --file <note.md>`.")
 
 
@@ -2251,8 +2255,8 @@ def cmd_note(a):
     the approver may answer before it lands."""
     rv = store.reviewer()
     me = reach.capture()
-    if not rv or not me["session_id"] or not _holds(rv, me, store.set_reviewer):
-        _die("Only the reviewer's own session can post a note" + (f", and that is {rv['reach']['agent']}'s session. If this "
+    if not rv or not _reviewer_here(rv, me, _approval_asker(terminal=True) if _reviewer_signed(rv) else {}):
+        _die("Only the reviewer can post a note" + (f", and the reviewer is {rv['reach']['agent']}. If this "
              f"session has taken over its work, run `approvals review --types {','.join(rv['types'])}` here first." if rv else
              "; no session reviews cards now."))
     text = Path(a.file).read_text().strip()
@@ -2675,32 +2679,31 @@ def cmd_inbox(a):
     if getattr(a, "reconcile", None):
         return _reconcile_inbox_return(a.reconcile)
     me = reach.capture(a.agent)
-    asker = _approval_asker(terminal=True) if me.get("session_id") and me.get("herdr_pane") else {}
-    identity = (asker.get("member"), asker.get("actor"), asker.get("terminal"),
-                me.get("machine"), me.get("herdr_pane"), me.get("session_id"))
+    # The signed seat decides which registered notices are this caller's. Any session of that seat, on any machine
+    # or tab, may claim one; the session captured here only attributes the claim and serves unregistered cards.
+    asker = _approval_asker(terminal=True)
+    seat_signed = ((asker["member"], asker["actor"])
+                   if all(asker.get(key) for key in ("proof", "member", "actor")) else None)
     shown = 0
     deputy = store.deputy()
     appointed = core.appointed_deputy(deputy)
-    roles = {to: bool(role and me.get("session_id")) and _holds(role, me, put, deputy=to == "deputy", asker=asker)
-             for to, role, put in (("reviewer", store.reviewer(), store.set_reviewer), ("deputy", deputy, store.set_deputy))}
+    roles = {"reviewer": _reviewer_here(store.reviewer(), me, asker),
+             "deputy": bool(deputy) and _deputy_here(deputy, me, asker)}
+
+    def signed_as(target):
+        return bool(target and seat_signed and (target.get("member"), target.get("seat")) == seat_signed)
 
     def registered_here(rec, item, route):
-        target = core.registered_asker_destination(rec, item, route)
-        return target and (target["member"], target["seat"], target["terminal"],
-                           target["machine"], target["pane"], target["provider_session"]) == identity
+        return signed_as(core.registered_asker_recipient(rec, item, route))
 
     def owns_transferred(rec):
         seat = (rec.get("reach") or {}).get("seat") or {}
         if seat.get("registry_member"):
-            return bool(asker.get("member") and asker["member"] == seat["registry_member"]
-                        and asker.get("actor") == pods.name(seat)
-                        and asker.get("session") == me.get("session_id"))
+            return seat_signed == (seat["registry_member"], pods.name(seat))
         return _owns_card(rec, me)
 
     def registered_transfer_here(rec, item, route):
-        target = core.registered_transfer_destination(rec, item, route)
-        fields = ("member", "seat", "terminal", "machine", "pane", "provider_session")
-        return target and tuple(target[key] for key in fields) == identity
+        return signed_as(core.registered_transfer_recipient(rec, item, route))
 
     def route_refs(rec, theirs):
         # A retired maker's notices route to another seat, so a signed session asks about every card's unread ones.
@@ -2731,10 +2734,11 @@ def cmd_inbox(a):
         return theirs and (own or item.get("inbox_only") or item.get("noted_failure"))
 
     def take(rec, own, theirs, ordinary, routes, role_here):
-        """Claim only notices for this session, and return them after the record saves."""
+        """Claim notices for this caller and return them after the record saves."""
         taken = []
         if rec.get("transferred_from") and not a.all:
             own = theirs = owns_transferred(rec)
+            # Standalone transfers still use their saved session for future delivery.
             if own and not ((rec.get("reach") or {}).get("seat") or {}).get("registry_member"):
                 reach.refresh(rec, me)
         for item in rec.get("outbox", []):
@@ -2786,8 +2790,8 @@ def cmd_inbox(a):
         def apply(doc):
             nonlocal first
             card_refs, card_routes = refs, routes
-            # Registry sessions can move without changing this card's revision.
-            # Recheck before a registered claim and whenever the card write conflicts.
+            # Assignments can change outside the card. Resolve the recipient again before a
+            # registered claim and whenever the card write conflicts.
             if not first or any(registered_here(doc, item, routes.get(f"{rid}:{item['ref']}"))
                                 or registered_transfer_here(doc, item, routes.get(f"{rid}:{item['ref']}"))
                                 for item in doc.get("outbox", [])):
@@ -2799,8 +2803,7 @@ def cmd_inbox(a):
             if roles["reviewer"] and any(
                     item.get("to") == "reviewer" and can_take(doc, item, own, theirs, ordinary, card_routes, roles)
                     for item in doc.get("outbox", [])):
-                role = store.reviewer()
-                role_here["reviewer"] = bool(role and role["reach"]["session_id"] == me["session_id"])
+                role_here["reviewer"] = _reviewer_here(store.reviewer(), me, asker)
             if roles["deputy"] and appointed and any(
                     i.get("to") == "deputy" and not core.sent(i) and not i.get("acked_at")
                     and not core.suppressed(doc, i)
@@ -2985,6 +2988,38 @@ def _appointed_deputy_proof(role, me, asker=None):
     if hashlib.sha256(terminal.encode()).hexdigest() != target["terminal_sha256"]:
         return None
     return asker.get("proof")
+
+
+def _reviewer_signed(role):
+    """Whether a signed seat can hold this reviewer role: it was registered by one, or it records a seat."""
+    return bool(role and (role.get("member") or (role["reach"].get("seat") or {})))
+
+
+def _reviewer_here(role, me, asker):
+    """Whether this caller holds the reviewer role as it is registered. Reads only; the role never moves here.
+    Any session of the registered signed seat holds it. A role from before signed seats also has its exact session."""
+    if not role:
+        return False
+    signed = all(asker.get(key) for key in ("proof", "member", "actor"))
+    if role.get("member"):
+        return bool(signed and (asker["member"], asker["actor"]) == (role["member"], role.get("actor")))
+    seat = role["reach"].get("seat") or {}
+    if member := seat.get("registry_member"):
+        return bool(signed and (asker["member"], asker["actor"]) == (member, pods.name(seat)))
+    if signed and seat:
+        return asker["actor"] == pods.name(seat)
+    return bool(me.get("session_id") and me["session_id"] == role["reach"].get("session_id"))
+
+
+def _deputy_here(role, me, asker):
+    """Whether this caller is the deputy, as _holds decides, without moving an independent deputy's session."""
+    if core.appointed_deputy(role):
+        return bool(_appointed_deputy_proof(role, me, asker))
+    if not me.get("session_id"):
+        return False
+    if me["session_id"] == role["reach"].get("session_id"):
+        return True
+    return role.get("actor") != "area-approver" and reach.is_agent(role["reach"], me)
 
 
 def _holds(role, me, put, *, deputy=False, asker=None):

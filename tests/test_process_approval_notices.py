@@ -57,10 +57,11 @@ def test_process_notices_keep_original_refs_and_batch_around_missing_recipients(
         return saved
 
     def call(method, path, body, **_):
-        assert method == "POST" and set(body) == {"items"}
+        assert method == "POST"
         if path == "/api/cards/decision-routes":
+            assert body["seat_inbox"] is True
             return 200, {"routes": project(body["items"])}
-        assert path == "/api/cards/process-notices"
+        assert path == "/api/cards/process-notices" and set(body) == {"items"}
         return 200, {"routes": keep(body["items"])}
 
     monkeypatch.setattr(store, "all_records", lambda **_: list(docs.values()))
@@ -190,7 +191,9 @@ def test_job_and_process_receive_the_same_original_reply_independently(monkeypat
     monkeypatch.setattr(store, "reviewer", lambda: None)
     monkeypatch.setattr(store, "deputy", lambda: None)
     monkeypatch.setattr(slackapi, "react", lambda *args, **kwargs: None)
-    monkeypatch.setattr(store, "decision_routes", lambda items: {key: {**native, "process_notice": process}} if items else {})
+    monkeypatch.setattr(store, "decision_routes", lambda items, **kw: {
+        key: {**native, "process_notice": process}
+    } if items else {})
     process_copies = []
 
     def keep(items):
@@ -451,7 +454,7 @@ def test_pd_say_reply_keeps_one_card_event_with_its_receipt(monkeypatch, work, v
     store.save(rec)
 
     notice = dict(item["process_route"])
-    monkeypatch.setattr(store, "decision_routes", lambda items: {key: notice} if items else {})
+    monkeypatch.setattr(store, "decision_routes", lambda items, **kw: {key: notice} if items else {})
     monkeypatch.setattr(store, "submit_process_notices", lambda items: {})
     monkeypatch.setattr(slackapi, "post", lambda *a, **kw: pytest.fail("The reply was posted to Slack again"))
     worker = listener.Listener()

@@ -2117,15 +2117,21 @@ def registered_unread(rec, item):
             and not item.get("job_decision_target") and "return_owner_revision" not in item)
 
 
-def registered_asker_destination(rec, item, route):
+def registered_asker_recipient(rec, item, route):
     # A retired maker's route names the card's current owner as member and the maker it was asked for as asker.
     if not ((route or {}).get("registered_asker") and registered_asker_unread(rec, item)
+            and route.get("member") and route.get("seat")
             and route.get("asker", route.get("member")) == rec.get("asker")):
         return None
     if "choice_event" in route and (route["choice_event"] != item.get("decision_event")
                                     or route["version"] != len(rec["versions"]) or rec["status"] != "approved"):
         return None
-    return registered_tab(route)
+    return route
+
+
+def registered_asker_destination(rec, item, route):
+    if recipient := registered_asker_recipient(rec, item, route):
+        return registered_tab(recipient)
 
 
 def registered_tab(route):
@@ -2139,14 +2145,19 @@ def registered_transfer_notice(rec, item):
     return bool(not item.get("to") and rec.get("transferred_from") and seat.get("registry_member"))
 
 
-def registered_transfer_destination(rec, item, route):
+def registered_transfer_recipient(rec, item, route):
     if not (registered_transfer_notice(rec, item) and registered_unread(rec, item)
             and (route or {}).get("registered_transfer")
             and route.get("owner_revision") == rec.get("owner_revision")):
         return None
     seat = rec["reach"]["seat"]
     if (route.get("member"), route.get("seat")) == (seat["registry_member"], pods.name(seat)):
-        return registered_tab(route)
+        return route
+
+
+def registered_transfer_destination(rec, item, route):
+    if recipient := registered_transfer_recipient(rec, item, route):
+        return registered_tab(recipient)
 
 
 def registered_destination(rec, item, route):

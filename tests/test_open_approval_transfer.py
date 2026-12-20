@@ -332,18 +332,21 @@ def test_transferred_registered_seat_claims_answer_via_inbox_and_blocks_non_owne
     assert "No approval answers waiting" in capsys.readouterr().out
     assert not card["outbox"][0].get("delivered_at")
 
-    # New owner (area-finance) claims the answer via inbox and keeps its registered seat.
+    # The new owner's signed seat claims it from a session the route doesn't name, on another machine, outside a tab.
     monkeypatch.setattr(reach, "capture", lambda agent=None: {
-        "agent": "Finance", "machine": "box-1", "herdr_pane": "w1:p1", "session_id": "sid-fin", "seat": None,
+        "agent": "Finance", "machine": "box-2", "session_id": "sid-fin-2", "seat": None,
     })
-    monkeypatch.setattr(cli, "_approval_asker", lambda **kw: {
-        "member": "M-20", "actor": "area-finance", "terminal": "term-fin", "session": "sid-fin", "proof": "p",
-    })
+    monkeypatch.setattr(cli, "_approval_asker", lambda **kw: {"member": "M-20", "actor": "area-finance", "proof": "p"})
+    before = deepcopy(card["reach"])
     cli.main(["inbox"])
     assert "[Approvals] AP-200 approved." in capsys.readouterr().out
     assert card["outbox"][0]["delivered_via"] == "inbox"
-    assert card["outbox"][0]["claimed_by"] == "sid-fin"
-    assert card["reach"]["seat"] == {"pod": "area", "copy": "finance", "registry_member": "M-20"}
+    assert card["outbox"][0]["claimed_by"] == "sid-fin-2"
+    assert card["reach"] == before
+    # The seat's other session reads after it and gets nothing a second time.
+    monkeypatch.setattr(store, "waiting_records", lambda: [deepcopy(card)])
+    cli.main(["inbox"])
+    assert "No approval answers waiting" in capsys.readouterr().out
 
 
 def test_store_and_hub_strip_continuing_owner_on_write(monkeypatch):

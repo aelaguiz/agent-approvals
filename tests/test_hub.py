@@ -74,7 +74,7 @@ def test_machine_polls_share_swept_routes_but_delivery_checks_the_exact_ref(hubb
         records.append(rec)
         return {"card": card, "ref": rec["outbox"][0]["ref"]}
 
-    def project(items, *, from_record=False):
+    def project(items, *, from_record=False, wake_seats=False):
         lookups.append(items)
         return {f"{item['card']}:{item['ref']}": process if item == first else job for item in items}
 
@@ -258,6 +258,38 @@ def test_confirm_decision_route_through_the_same_delivery_endpoint(hubbox, monke
     client.token = "not-the-hub-token"
     with pytest.raises(store.StoreError, match="401"):
         client.decision_routes(candidates)
+
+
+def test_dispatch_leaves_a_registered_seat_notice_for_the_records_delivery_queue(monkeypatch):
+    record = store.Record("http://127.0.0.1", "test")
+    rec = make_rec(SAMPLES["reply"], reach={"session_id": "old", "machine": "old-host"}, asker="M-3")
+    ref = core.enqueue(rec, "decision", "An answer that stays in the approvals inbox.")
+    candidates = [{"card": rec["id"], "ref": ref}]
+    routes = {f"{rec['id']}:{ref}": {"registered_asker": True, "member": "M-3", "seat": "area-finance"}}
+    payloads = []
+
+    def request(method, path, body, **kwargs):
+        assert (method, path) == ("POST", "/api/cards/decision-routes")
+        payloads.append(body)
+        return 200, {"routes": routes}
+
+    monkeypatch.setattr(record, "call", request)
+    monkeypatch.setattr(config, "settings", lambda: {"hub": "hubbox"})
+    monkeypatch.setattr(store, "record", lambda: record)
+    monkeypatch.setattr(store, "hub_client", lambda: None)
+    monkeypatch.setattr(store, "all_records", lambda **kw: [rec])
+    monkeypatch.setattr(store, "submit_process_notices", lambda items: {})
+    worker = listener.Listener()
+
+    assert store.decision_routes(candidates) == routes
+    worker.deliver_due()
+    assert payloads == [
+        {"items": candidates, "seat_inbox": True},
+        {"items": candidates, "seat_inbox": True, "wake_seats": True},
+    ]
+    assert worker.due_routes([rec]) == routes
+    assert worker.deliveries.empty()
+    assert not rec["outbox"][0].get("sent_at")
 
 
 def test_only_listeners_that_support_inbox_wakes_get_the_transferred_route(hubbox, monkeypatch):
