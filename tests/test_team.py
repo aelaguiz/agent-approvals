@@ -494,7 +494,7 @@ def test_team_yes_is_named_to_every_reader(team, slack, channel):
     assert "Approved by Riley" in txt(cards.card_blocks(rec, 1, "final"))
     assert "Approved by Riley" in txt(cards.small_blocks(rec))
     assert "Riley approved it" in txt(digest._line(rec, NOW.date()))
-    assert "Riley approved v1" in "\n".join(cli._happened(rec))
+    assert "v1 · Riley recorded as approved" in "\n".join(cli._happened(rec))
     assert not core.plain_yes(rec, 1)
     assert "you approved 0 of those without a word" in txt(digest.summary(store.deputy(), NOW, [rec]))
 
@@ -888,7 +888,7 @@ def test_a_teammate_can_approve_without_a_send_and_is_named_to_every_reader(team
     assert "you approved 0 of those without a word" in txt(digest.summary(store.deputy(), NOW, [rec]))
     capsys.readouterr()
     cli.main(["history", "--calls"])
-    assert "Riley approved v1" in capsys.readouterr().out
+    assert "v1 · Riley recorded as approved" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("sent", [False, True])

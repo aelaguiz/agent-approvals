@@ -198,6 +198,8 @@ When the dashboard record is configured, `guide` and `read` also try to record t
 
 `approvals show AP-0001` puts `approved_by` near the top of the card's JSON. `read` gives the cold reader the recorded decisions on any cards the draft cites and prints them after its read. `submit` and `revise` check that a draft credits a deputy or teammate who gave a cited approval and does not call the approver's own yes a deputy approval. An unreadable citation prints a warning.
 
+`approvals history` shows the version and row that received each answer. It prints the selected answer from that version when the record establishes it, alongside the stored decision. History reports when the exact control label is unavailable and quotes written answers separately.
+
 The dashboard record supplies the card's **Owner** line for every version. A seat on a temporary team signs its replies with its role and team, for example “Technical lead, Feature lead's temporary team.” A standalone card has no owner line and uses the agent name for replies. The launcher can still supply `APPROVALS_FROM` for the agent's reply address.
 
 If a revision times out after saving, rerun the original `approvals revise` command from the same machine, with the original draft and media. It resumes publication of that saved version using the receipts of any completed Slack posts. If a Slack upload or post itself timed out without a receipt, the command reports the uncertain step and stops. Check the existing thread. A changed draft or another authorized author can still create a subsequent version normally. To deliberately create another version with the same draft after checking the thread (including from a different machine), use `approvals revise --new-version`.

@@ -698,7 +698,8 @@ def test_history_prints_what_happened_on_each_card_in_order(monkeypatch, slack, 
     assert out.startswith("AP-0001  ") and "budget  Tester: Add $250" in out and "AP-0002" not in out
     lines = out.splitlines()
     assert ('Exec · approver on v1: approve (dry run). Why: "Inside the cap."' in lines[1]
-            and 'Sam replied: "make it $200"' in lines[2] and "Sam approved v1 (button in Slack), 0m after posting" in lines[3])
+            and 'Sam replied: "make it $200"' in lines[2]
+            and "v1 · Sam recorded as approved (exact button label unavailable), 0m after posting" in lines[3])
     cli.main(["history", "--agent", "ads", "--type", "creative"])
     out = capsys.readouterr().out
     assert out.startswith("AP-0002  ") and "AP-0001" not in out
