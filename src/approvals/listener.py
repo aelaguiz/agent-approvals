@@ -1344,6 +1344,10 @@ class Listener:
                 else:
                     self.wake_registered_asker(rec, item, route)
                 return
+            if (core.registered_transfer_notice(rec, item) and not item.get("job_decision_target")
+                    and (not route or route.get("registered_transfer"))):
+                self.wake_registered_asker(rec, item, route)
+                return
             if route is not None or item.get("job_decision_target") or item.get("job_decision_obsolete_at"):
                 self.deliver_job_decision(rec, item, route or {})
                 return
@@ -1359,7 +1363,7 @@ class Listener:
             self.record(rid, ref, router.Result("delivered", "the agent acknowledged it"))
             return
         if (item.get("delivered_at") or item.get("acked_at") or item.get("seen_by_agent")
-                or core.just_typed(item)
+                or core.just_typed(item) or item.get("inbox_only")
                 or core.suppressed(rec, item)):
             return
         to = item.get("to")
@@ -1455,7 +1459,7 @@ class Listener:
 
     def wake_registered_asker(self, rec, item, route):
         rid, ref = rec["id"], item["ref"]
-        target = core.registered_asker_destination(rec, item, route)
+        target = core.registered_destination(rec, item, route)
         if not target or target["machine"] != self.me or item.get("registered_asker_wake") == target:
             return
         sender = router.job_decision_sender(target)
@@ -1470,14 +1474,14 @@ class Listener:
             doc = store.load(rid)
             row = current(doc)
             return (row is not None and row.get("registered_asker_wake") != target
-                    and core.registered_asker_destination(doc, row, fresh) == target)
+                    and core.registered_destination(doc, row, fresh) == target)
 
         def mark_prompted(doc):
             row = current(doc)
-            if row is not None and core.registered_asker_destination(doc, row, route) == target:
+            if row is not None and core.registered_destination(doc, row, route) == target:
                 row["registered_asker_wake"] = target
 
-        prompt = f"[Approvals] {rid} has an answer waiting. Run `approvals inbox` to read it."
+        prompt = "[Approvals] An answer is waiting. Run `approvals inbox` to read it."
         if sender(prompt, authorized):
             # The same listener already serializes this ref. If a prompt was sent
             # just before a crash, a second prompt is safer than a missed wake.
@@ -1726,7 +1730,7 @@ class Listener:
             # typed into when it's back either: it finds the answer itself, with `approvals inbox`.
             already = any(i.get("waiting_for_agent") and not i.get("delivered_at") and i.get("to") == item.get("to")
                           for i in r["outbox"])
-            item.update(inbox_only=True, waiting_for_agent=True, next_try=store.iso(store.now() + timedelta(days=3650)))
+            item.update(inbox_only=True, waiting_for_agent=True, next_try=None)
             store.event(r, "waiting_for_agent", ref=ref)
             if already:
                 return None
@@ -1734,7 +1738,7 @@ class Listener:
                     f"it will see the answer when it's back.")
         if res.status == "inbox":
             item["delivered_at"] = None
-            item["next_try"] = store.iso(store.now() + timedelta(days=3650))
+            item["next_try"] = None
             item["inbox_only"] = True
             store.event(r, "inbox_only", ref=ref, reason=res.reason)
             if res.elsewhere:
@@ -2375,7 +2379,8 @@ class Listener:
                 continue
             r, i = marked
             age = int((now - store.parse(i["created"])).total_seconds())
-            machine = core.machine_of(r)
+            target = core.registered_asker_destination(r, i, route)
+            machine = target["machine"] if target else core.machine_of(r)
             name = i.get("answerer") or core.who(r)
             line = lambda: (f"🚨 {name}'s answer on {rid} ({core.one_line(r['title'])}) hasn't reached "
                             f"{core.one_line(r['agent'])} after {age} seconds: {core.one_line(reason)}."

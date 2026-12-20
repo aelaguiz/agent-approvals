@@ -2698,64 +2698,55 @@ def cmd_inbox(a):
         return _owns_card(rec, me)
 
     def registered_transfer_here(rec, item, route):
-        if not (route or {}).get("registered_transfer") or item.get("job_decision_target"):
-            return False
-        if route.get("owner_revision") != rec.get("owner_revision"):
-            return False
+        target = core.registered_transfer_destination(rec, item, route)
         fields = ("member", "seat", "terminal", "machine", "pane", "provider_session")
-        return (all(route.get(key) for key in fields)
-                and tuple(route[key] for key in fields) == identity)
+        return target and tuple(target[key] for key in fields) == identity
 
     def route_refs(rec, theirs):
         # A retired maker's notices route to another seat, so a signed session asks about every card's unread ones.
         # Only the record's route says which are this session's; the card list's own facts can be out of date.
-        registered = bool(asker.get("member"))
-        if not (theirs or registered):
+        if not (theirs or asker.get("member")):
             return set()
         return {item["ref"] for item in rec.get("outbox", []) if core.needs_job_route(rec, item)
                 and not item.get("delivered_at") and not item.get("seen_by_agent")
                 and (theirs or core.registered_asker_unread(rec, item))}
 
-    def take(rec, own, theirs, ordinary_decisions, routes, *, deputy_here):
-        """The answers taken; printed once the record is saved, since a change can be made more than once. The
-        reviewer's messages go only to the reviewer, the deputy's only to the deputy, and an asker's only to its
-        asker's side (theirs)."""
+    def can_take(rec, item, own, theirs, ordinary, routes, role_here):
+        if (item.get("delivered_at") or item.get("seen_by_agent") or item.get("acked_at")
+                or item.get("job_decision_obsolete_at") or core.replies_in_record(rec, item)
+                or core.suppressed(rec, item) or "return_owner_revision" in item):
+            return False
+        to = item.get("to")
+        if appointed and to == "deputy" and (core.sent(item) or core.deputy_asked(deputy, rec)):
+            return False
+        route = routes.get(f"{rec['id']}:{item['ref']}")
+        if (route or {}).get("registered_asker"):
+            return registered_here(rec, item, route)
+        if core.registered_transfer_notice(rec, item):
+            return registered_transfer_here(rec, item, route)
+        if item.get("job_decision_target") or (core.needs_job_route(rec, item) and item["ref"] not in ordinary):
+            return False
+        if to:
+            return role_here.get(to, False)
+        return theirs and (own or item.get("inbox_only") or item.get("noted_failure"))
+
+    def take(rec, own, theirs, ordinary, routes, role_here):
+        """Claim only notices for this session, and return them after the record saves."""
         taken = []
         if rec.get("transferred_from") and not a.all:
             own = theirs = owns_transferred(rec)
-            if own:
-                seat = (rec.get("reach") or {}).get("seat") or {}
-                updated_me = (dict(me, seat=seat, agent=pods.name(seat))
-                              if seat.get("registry_member") else me)
-                reach.refresh(rec, updated_me)
+            if own and not ((rec.get("reach") or {}).get("seat") or {}).get("registry_member"):
+                reach.refresh(rec, me)
         for item in rec.get("outbox", []):
-            if (item.get("delivered_at") or item.get("seen_by_agent") or item.get("acked_at")
-                    or item.get("job_decision_obsolete_at") or core.replies_in_record(rec, item)
-                    or core.suppressed(rec, item)):
-                continue
-            if "return_owner_revision" in item:
-                continue
-            if appointed and item.get("to") == "deputy" and (core.sent(item) or core.deputy_asked(deputy, rec)):
+            if not can_take(rec, item, own, theirs, ordinary, routes, role_here):
                 continue
             route = routes.get(f"{rec['id']}:{item['ref']}")
-            if (route or {}).get("registered_asker"):
-                if not registered_here(rec, item, route):
-                    continue
-            elif (route or {}).get("registered_transfer"):
-                if not registered_transfer_here(rec, item, route):
-                    continue
-            else:
-                if item.get("job_decision_target") or (
-                        core.needs_job_route(rec, item) and item["ref"] not in ordinary_decisions):
-                    continue
-                if item.get("to") and not (deputy_here if item["to"] == "deputy" else roles[item["to"]]):
-                    continue
-                if not item.get("to") and (not theirs or not own and not (item.get("inbox_only") or item.get("noted_failure"))):
-                    continue
             item["seen_by_agent"] = True
             item["delivered_at"] = store.iso()
             item["delivered_via"] = "inbox"
             item["claimed_by"] = me.get("session_id")
+            if item.get("inbox_only"):
+                item["next_try"] = None
             text = item["text"]
             prior_ack = (core.inbox_choice_ack(rec, item, me["session_id"])
                          if (route or {}).get("registered_asker") and "choice_event" in route else None)
@@ -2786,11 +2777,8 @@ def cmd_inbox(a):
         if theirs or refs or any(roles.values()):
             waiting_cards.append((rec, own or a.all, theirs, refs))
     routes = store.decision_routes(candidates)
-    # Another seat's card is opened only when one of its notices routes to this session.
-    waiting_cards = [(rec, own, theirs, refs) for rec, own, theirs, refs in waiting_cards
-                     if theirs or any(roles.values()) or any(
-                         registered_here(rec, item, routes.get(f"{rec['id']}:{item['ref']}"))
-                         for item in rec.get("outbox", []) if item["ref"] in refs)]
+    def ordinary_refs(rid, refs, routes):
+        return {ref for ref in refs if f"{rid}:{ref}" not in routes}
 
     def claim(rid, own, theirs, refs):
         first = True
@@ -2806,21 +2794,29 @@ def cmd_inbox(a):
                 card_refs = route_refs(doc, theirs)
                 card_routes = store.decision_routes([{"card": rid, "ref": ref} for ref in card_refs])
             first = False
-            ordinary = {ref for ref in card_refs if f"{rid}:{ref}" not in card_routes}
-            deputy_here = roles["deputy"]
-            if deputy_here and appointed and any(
+            ordinary = ordinary_refs(rid, card_refs, card_routes)
+            role_here = roles.copy()
+            if roles["reviewer"] and any(
+                    item.get("to") == "reviewer" and can_take(doc, item, own, theirs, ordinary, card_routes, roles)
+                    for item in doc.get("outbox", [])):
+                role = store.reviewer()
+                role_here["reviewer"] = bool(role and role["reach"]["session_id"] == me["session_id"])
+            if roles["deputy"] and appointed and any(
                     i.get("to") == "deputy" and not core.sent(i) and not i.get("acked_at")
                     and not core.suppressed(doc, i)
                     for i in doc.get("outbox", [])):
-                deputy_here = bool(_appointed_deputy_proof(store.deputy(), me, asker))
-            return take(doc, own, theirs, ordinary, card_routes, deputy_here=deputy_here)
+                role_here["deputy"] = bool(_appointed_deputy_proof(store.deputy(), me, asker))
+            return take(doc, own, theirs, ordinary, card_routes, role_here)
 
         return store.update(rid, apply)
 
     for rec, own, theirs, refs in waiting_cards:
+        ordinary = ordinary_refs(rec["id"], refs, routes)
+        if not any(can_take(rec, item, own, theirs, ordinary, routes, roles) for item in rec.get("outbox", [])):
+            continue
         taken = claim(rec["id"], own, theirs, refs)
         for text, react_ts in taken:
-            print(text)
+            print(text, flush=True)
             shown += 1
             if react_ts:   # 📨, as when the service types an answer in: the agent has it
                 try:

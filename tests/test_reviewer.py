@@ -122,3 +122,36 @@ def test_review_moves_with_the_session_and_only_its_session_can_note(monkeypatch
     assert rec["status"] == "pending" and rec["outbox"] == [] and rec["events"][-1]["kind"] == "review_note"
     cli.cmd_review(SimpleNamespace(types=None, agent=None, off=True))
     assert store.reviewer() is None
+
+
+def test_replaced_reviewer_reads_a_parked_post_before_touching_other_cards(monkeypatch, capsys):
+    be_reviewer()
+    waiting = {}
+    for n in range(1, 65):
+        rid = f"AP-{n:04d}"
+        card(rid)
+        if n < 64:
+            store.update(rid, lambda r: core.enqueue(r, "answer", "Someone else's answer"))
+        else:
+            store.update(rid, lambda r: core.tell_reviewer(r, "Please read this.", kind="posted"))
+            ref = store.load(rid)["outbox"][0]["ref"]
+            store.update(rid, lambda r: listener.Listener._after(r, ref, router.Result("waiting")))
+        waiting[rid] = store.load(rid)
+    item = waiting[rid]["outbox"][0]
+    assert item["inbox_only"] and item["next_try"] is None and not core.due(item)
+    # Existing parked notices can carry the legacy date until claimed.
+    item["next_try"] = store.iso(store.now() + timedelta(days=3650))
+    current = dict(CFO, session_id="sid-cfo-restored", machine="replacement")
+    monkeypatch.setattr(reach, "capture", lambda agent=None: current)
+    cli.cmd_review(SimpleNamespace(types="budget,purchase,money", agent="CFO", off=False))
+    capsys.readouterr()
+    monkeypatch.setattr(store, "waiting_records", lambda: list(waiting.values()))
+    opened = []
+    monkeypatch.setattr(store, "update", lambda card_id, apply: (opened.append(card_id), apply(waiting[card_id]))[1])
+    cli.cmd_inbox(SimpleNamespace(agent="CFO", all=False))
+    assert opened == [rid]
+    assert "Please read this." in capsys.readouterr().out
+    assert item["claimed_by"] == "sid-cfo-restored" and item["next_try"] is None
+    cli.cmd_inbox(SimpleNamespace(agent="CFO", all=False))
+    assert opened == [rid]
+    assert "No approval answers waiting" in capsys.readouterr().out
