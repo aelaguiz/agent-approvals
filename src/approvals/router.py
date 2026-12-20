@@ -397,7 +397,7 @@ STOPPED = "the agent's session is stopped at its usage limit, and no session con
 
 
 def deliver(reach, text, ref, request_id=None, run=subprocess.run, sleep=time.sleep, clock=time.monotonic,
-            popen=None, resume=True, confirm=True, needle=None):
+            popen=None, resume=True, confirm=True, needle=None, authorize_session=None):
     """Type `text` into the session that asked. With resume=False a session that isn't running is left alone:
     the answer waits for it. Approvals answers that way; agent-email resumes, so its replies reach a closed session.
     A pod member is never resumed or started: whatever session runs in its tab now is the member (pods.py) and gets
@@ -456,6 +456,8 @@ def deliver(reach, text, ref, request_id=None, run=subprocess.run, sleep=time.sl
         h = Herdr(hs, run=run)
         if usage_menu_showing(h, pane):
             return Result("retry", STOPPED, moves=moves, before_typing=True)
+        if authorize_session and (not authorize_session(sid) or session_in_pane(h, pane, runtime) != sid):
+            return Result("waiting", "the original reviewer session is no longer in its tab")
         queued = runtime == "agy" and queued_in_agy(h, pane, text)
         if not queued:
             h.send(pane, text)

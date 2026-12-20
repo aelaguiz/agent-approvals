@@ -217,6 +217,8 @@ The decision line on the Slack card gives the subject title and record ID, with 
 
 A reply to a card transferred to a registered seat follows the current tab recorded for the new owner. The listener prompts the tab to run `approvals inbox`, and the inbox checks the current signed session before handing out the reply. When the seat is offline, the reply waits for its next registered session. Messages parked in the inbox have no scheduled retry.
 
+The current reviewer can read a notice in the inbox if it never reached a session. When the listener offers a reviewer notice, it records the machine and session for transcript confirmation. A reviewer who registers another session can collect notices that were never offered. An offer without a receipt stays with its original session.
+
 ## A reviewer for some types
 
 Amir wants the CFO's read of every request for money in front of him before he answers (November 11, 2026). So one session per workspace can review the cards of some types. `approvals review --types budget,purchase,money` records the session's reach, the way a submit records the asker's, in `reviewer.json` beside the records on the hub, which the other machines read and write over HTTP (`/reviewer`). Running it again from another session moves the role there, with the messages still waiting for it, and so does `approvals repoint`. A pod member's role stays with its tab: a message for the reviewer goes to the session in that tab, and the role moves there, as it does when that session runs `approvals inbox` or `approvals note`. `approvals review --off` ends it. With no reviewer, nothing changes.

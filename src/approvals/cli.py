@@ -2714,7 +2714,7 @@ def cmd_inbox(a):
     def can_take(rec, item, own, theirs, ordinary, routes, role_here):
         if (item.get("delivered_at") or item.get("seen_by_agent") or item.get("acked_at")
                 or item.get("job_decision_obsolete_at") or core.replies_in_record(rec, item)
-                or core.suppressed(rec, item) or "return_owner_revision" in item):
+                or core.suppressed(rec, item) or "return_owner_revision" in item or core.reviewer_offered(item)):
             return False
         to = item.get("to")
         if appointed and to == "deputy" and (core.sent(item) or core.deputy_asked(deputy, rec)):

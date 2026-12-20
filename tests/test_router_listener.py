@@ -279,6 +279,14 @@ def test_already_delivered_is_not_sent_twice(reach, world):
     assert res.status == "delivered" and fake.calls == []
 
 
+def test_a_reviewer_offer_stops_if_the_role_changes_before_typing(reach, world):
+    world.pid_sid = {1: "sid-1"}
+    fake = FakeHerdr(panes={"w1:p1": {}}, procs={"w1:p1": [{"pid": 1}]})
+    offered = []
+    res = run(world, fake, reach, resume=False, authorize_session=lambda sid: offered.append(sid) or False)
+    assert res.status == "waiting" and offered == ["sid-1"] and not fake.sent_to("w1:p1")
+
+
 def test_other_machines_go_to_the_inbox(reach, world, monkeypatch):
     reach["host"] = "another-machine"
     monkeypatch.setattr(transcripts, "transcript", lambda runtime, sid: None)

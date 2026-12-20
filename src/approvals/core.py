@@ -1905,6 +1905,10 @@ def return_receipt(reach):
     return {key: reach.get(key) for key in ("machine", "runtime", "session_id")}
 
 
+def reviewer_offered(item):
+    return item.get("to") == "reviewer" and bool(item.get("sent_at") or item.get("typed_at"))
+
+
 def suppressed(rec, item):
     to = item.get("to")
     if to == "deputy" and item["kind"] == "posted":
@@ -1923,6 +1927,7 @@ def _held_for_role(rec, item, to):
     return (item.get("to") == to
             and not item.get("delivered_at") and not item.get("seen_by_agent") and not item.get("acked_at")
             and not item.get("inbox_only") and not item.get("job_decision_obsolete_at")
+            and not reviewer_offered(item)
             and not just_typed(item) and not suppressed(rec, item)
             and (not due(item) or (item.get("attempts") or 0) > 0))
 
@@ -1954,7 +1959,7 @@ def next_item(rec, to=None):
     asker's, the reviewer's and the deputy's messages never wait on each other."""
     return next((i for i in rec.get("outbox", []) if i.get("to") == to and not i.get("delivered_at")
                  and not i.get("inbox_only") and not i.get("job_decision_obsolete_at")
-                 and "return_owner_revision" not in i and not just_typed(i)
+                 and "return_owner_revision" not in i and not reviewer_offered(i) and not just_typed(i)
                  and not suppressed(rec, i)), None)
 
 
@@ -2329,7 +2334,7 @@ def to_deliver(records, machine, reviewer=None, deputy=None, decision_routes=Non
             # Only the original machine can check the receipt. Never type a second copy.
             session = i.get("return_receipt")
             if (session and not i.get("delivered_at")
-                    and ((one_machine and i.get("to") != "deputy") or (session["machine"] or config.hub()) == machine)):
+                    and ((one_machine and not i.get("to")) or (session["machine"] or config.hub()) == machine)):
                 if i.get("typed_at") or store.now() - store.parse(i["sent_at"]) >= timedelta(seconds=TYPED_SECONDS):
                     due_now.append([rec["id"], i["ref"]])
                 continue
