@@ -4,7 +4,7 @@ import logging
 import queue
 from datetime import timedelta
 
-from . import slackapi, store
+from . import sentry_alerts, slackapi, store
 
 
 log = logging.getLogger("approvals")
@@ -36,7 +36,7 @@ class RecordOutage:
             log.warning("invalid approvals outage state, restarting observation")
             store.keep_record_outage(None)
             state = None
-        alerted = self.channel and state and state.get("outage_attempted")
+        alerted = state and state.get("outage_attempted")
         note = " Delivery of the outage notice was unconfirmed." if alerted and not state.get("confirmed") else ""
         if error is not None:
             # A long gap with no reads proves neither continuous failure nor a recovery.
@@ -61,7 +61,7 @@ class RecordOutage:
             if state.get("outage_attempted"):
                 store.keep_record_outage(state)
                 return
-            if self.channel and at - started >= OUTAGE_AFTER:
+            if (self.channel or sentry_alerts.enabled()) and at - started >= OUTAGE_AFTER:
                 # Keep the attempt before posting so a restart cannot repeat an uncertain send.
                 state["outage_attempted"] = True
                 store.keep_record_outage(state)
@@ -82,6 +82,10 @@ class RecordOutage:
 
     def post(self, kind, text):
         log.info("posting approvals record %s notice at %s", kind, store.iso())
+        if kind == "outage" and sentry_alerts.send("record_read_outage"):
+            return True
+        if not self.channel:
+            return None
         try:
             ts = slackapi.post_outage_notice(self.channel, text)
         except Exception:

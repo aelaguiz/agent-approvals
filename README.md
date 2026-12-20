@@ -76,7 +76,7 @@ make install MACHINE=laptop
 | `page_share_command` | Optional. Publishes journey folders and related-card pages. The command takes `--title`, `--description` and the folder path and prints `URL: <link>`. Set it on the hub for related-card pages. |
 | `page_slug_flag` | Optional. The share command's flag for a stable page address, for example `"--slug"`. The hub passes the flag and the group's saved random slug. With the flag unset, card buttons follow the address returned on each rebuild. |
 | `test_approver` | For test runs only. A user whose `[test reply]` posts count, and only on TEST cards. |
-| `alarm` | Optional. `{"channel": "<Slack channel id>", "wake": ["<program>", "<arg>"]}` posts delivery alarms to that channel and runs the command with the alarm on standard input. A leading `~` in the program path is expanded. For a hub that reads cards from the record, the channel also receives an outage alert after 180 seconds of failed reads and a recovery when reads resume. These two messages go directly to the channel without running the wake command. |
+| `alarm` | Optional. `{"channel": "<Slack channel id>", "wake": ["<program>", "<arg>"]}` posts delivery alarms to that channel and runs the command with the alarm on standard input. A leading `~` in the program path is expanded. For a hub that reads cards from the record, the channel also receives an outage alert after 180 seconds of failed reads and a recovery when reads resume. Outage notices do not run the wake command. If Sentry is configured on the hub, the channel is used for recovery notices and when sending a Sentry alarm fails. |
 | `id_prefix` | Optional. What request numbers start with; `AP` unless set. Each Slack workspace needs its own. |
 | `folders` | Optional. Agents working in these folders, or inside them, use this workspace. See [More than one Slack workspace](#more-than-one-slack-workspace). |
 | `record_url`, `record_token_file`, `record_token_key` | Optional. The pod dashboard's address, and the env file and key holding the token its `POD_DASHBOARD_HUB_TOKEN` is set to (`APPROVALS_RECORD_TOKEN` or `POD_DASHBOARD_HUB_TOKEN` in the environment, or a raw `record_token` in a machine's own settings, also work). When set, the hub keeps every card in the dashboard's record instead of in `requests/`, and works from the record's answers: see [When the record keeps the cards](#when-the-record-keeps-the-cards). |
@@ -85,6 +85,8 @@ make install MACHINE=laptop
 | `hub`, `hub_url` | Optional. The machine that holds the records and the Slack connection, and where the others reach it. See [More than one machine](#more-than-one-machine). |
 
 Tokens stay in their own files (or in `SLACK_BOT_TOKEN` / `APPROVALS_RECORD_TOKEN` environment variables in a container); the config only points at them.
+
+For Sentry alerting, set `SENTRY_DSN` in the hub's environment. The hub sends error-level events with `component=approvals`, a fixed `reason` tag, and an `approval_id` tag when a card is affected. Configure a Sentry issue alert for these events and set `alarm.channel` to the same team's Slack channel for fallback and outage recovery. Set `SENTRY_ENVIRONMENT` if the hub's environment is other than `production`. The events contain the card number and a description of what failed; approval content, identities and raw error text stay in the existing delivery records and listener logs. The agent notification set by `alarm.via` or `alarm.wake` still runs independently. Hubs without a DSN keep using their configured Slack channel.
 
 ### When the record keeps the cards
 

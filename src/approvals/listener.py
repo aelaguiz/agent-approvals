@@ -29,7 +29,7 @@ from datetime import datetime, timedelta, timezone
 from slack_sdk.socket_mode import SocketModeClient
 from slack_sdk.socket_mode.response import SocketModeResponse
 
-from . import cards, config, core, digest, groups, pods, policy_training, router, slackapi, store, transcripts
+from . import cards, config, core, digest, groups, pods, policy_training, router, sentry_alerts, slackapi, store, transcripts
 from . import reach as reach_of
 from .record_outage import RecordOutage
 
@@ -2333,12 +2333,13 @@ class Listener:
     # ----- run -----
 
     def alarm(self):
-        """The hub, every 30 seconds: an answer this tool has failed to deliver is said in the alarm channel and to the
-        agent that owns the tool. From November 12 to 15, 2026 one machine's deliveries all failed; the card threads were
+        """The hub, every 30 seconds: an answer this tool has failed to deliver is sent to Sentry or the alarm channel
+        and to the agent that owns the tool. From November 12 to 15, 2026 one machine's deliveries all failed; the card threads were
         told "delivery crashed; see the log", which reached the approver and nobody who could fix it."""
         alarm = self.s.get("alarm")
-        if not alarm:
+        if not alarm and not sentry_alerts.enabled():
             return
+        alarm = alarm or {}
         records = store.all_records(shared=True)
         now = store.now()
         record_failure = self.alarm_unposted(alarm, records, now)
@@ -2387,7 +2388,16 @@ class Listener:
                          f"The answer is safe on the hub and will be typed in as soon as delivery works, "
                          f"or handed over when the agent runs `approvals inbox`. "
                          f"Look at {machine}'s ~/.approvals/logs/listener.log.")
-            failure = self.say_alarm(alarm, rid, ref, line, paragraph, machine, core.alarm_decision_scope(r, i, route))
+            if (route or {}).get("registered_asker"):
+                reason_class = "registered_session_not_prompted"
+            elif i.get("inbox_only"):
+                reason_class = "answer_inbox_only"
+            elif i.get("last_error"):
+                reason_class = "answer_delivery_failed"
+            else:
+                reason_class = "answer_not_typed"
+            failure = self.say_alarm(alarm, rid, ref, line, paragraph, machine,
+                                     core.alarm_decision_scope(r, i, route), reason_class)
             if record_failure is None:
                 record_failure = failure
         if record_failure is not None:
@@ -2418,13 +2428,14 @@ class Listener:
                          f"{seat}'s session, `approvals recover {rid}` attaches its Slack post if there is one, or says "
                          f"how to withdraw it and submit the same card again.")
             log.warning("%s never reached Slack after %d minutes (from %s)", rid, minutes, who)
-            failure = failure or self.say_alarm(alarm, rid, "unposted", line, paragraph, machine, {})
+            alarm_failure = self.say_alarm(alarm, rid, "unposted", line, paragraph, machine, {}, "card_unposted")
+            failure = failure or alarm_failure
         return failure
 
-    def say_alarm(self, alarm, rid, ref, line, paragraph, machine, scope):
-        """Say one alarm by the hub's alarm route: the alarm channel (line() draws its line), then the record or the wake
-        command. Returns the failure for the caller to raise once its pass is done, or None."""
-        if alarm.get("channel"):
+    def say_alarm(self, alarm, rid, ref, line, paragraph, machine, scope, reason_class):
+        """Send the alarm to Sentry or the Slack alarm channel, then the record or the wake command.
+        Returns the failure for the caller to raise once its pass is done, or None."""
+        if not sentry_alerts.send(reason_class, rid) and alarm.get("channel"):
             try:
                 slackapi.post([], line(), channel_id=alarm["channel"])
             except Exception:

@@ -58,7 +58,7 @@ def tmp_home(tmp_path, monkeypatch):
     monkeypatch.delenv("POD_INTERACTIVE_OUTBOUND", raising=False)  # keep tests out of the launching chat
     monkeypatch.delenv("HERDR_PANE_ID", raising=False)    # nor ask the real ./pod which pod member's tab this is
     for var in (
-        "APPROVALS_HUB_PORT", "PORT", "APPROVALS_RECORD_TOKEN", "SLACK_APP_TOKEN",
+        "APPROVALS_HUB_PORT", "PORT", "APPROVALS_RECORD_TOKEN", "SLACK_APP_TOKEN", "SENTRY_DSN", "SENTRY_ENVIRONMENT",
         "POD_DASHBOARD_URL", "POD_DASHBOARD_HUB_TOKEN", "POD_DASHBOARD_AGENT_TOKEN", "POD_DASHBOARD_AGENT_TOKEN_FILE",
     ):
         monkeypatch.delenv(var, raising=False)
