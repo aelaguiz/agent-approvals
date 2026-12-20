@@ -192,8 +192,8 @@ def _card_seat(card, a):
 
 
 def _prep_session():
-    """This agent session, so a read counts for the same session's submit even when the seat gave its name only to
-    one of them. Another session (another seat) never shares it."""
+    """This agent session, so an unnamed read counts for the same session's submit when the seat names itself only
+    at submit (the Trust lead's Dec 18 case). Another session never shares it."""
     for var in ("CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "ANTIGRAVITY_CONVERSATION_ID"):
         if os.environ.get(var):
             return f"session={os.environ[var]}"
@@ -248,11 +248,17 @@ def _card_prep_keys(card):
     return [hashlib.sha256(json.dumps(core_payload, sort_keys=True, default=str).encode("utf-8")).hexdigest()[:16]]
 
 
+def _prep_holders(seat, session):
+    """Who a read receipt can belong to: the named seat, and this session for a read that gave no name. A named
+    read is bound to its seat alone, so another name in the same session can't use it; an unnamed read is bound to
+    its session alone, so another unnamed session can't use it. Nothing is kept or accepted under an empty name."""
+    return [h for h in (seat, session) if h]
+
+
 def _has_local_prep(seat, card_keys, session=""):
     now = time.time()
     data = _read_local_prep()
-    seats = [seat or ""] + ([session] if session else [])
-    for s in seats:
+    for s in _prep_holders(seat, session):
         for key in card_keys:
             ts = data.get(f"read:{s}:{key}")
             if isinstance(ts, (int, float)) and now - ts <= _PREP_TTL_SECONDS:
@@ -261,11 +267,11 @@ def _has_local_prep(seat, card_keys, session=""):
 
 
 def _record_read(card, a):
-    seat, session = _card_seat(card, a), _prep_session()
+    holder = _card_seat(card, a) or _prep_session()
+    if not holder:
+        return
     for key in _card_prep_keys(card):
-        _record_local_prep("read", seat, key)
-        if session:
-            _record_local_prep("read", session, key)
+        _record_local_prep("read", holder, key)
 
 
 def _enforce_submit_prep_gate(card, a):
@@ -310,7 +316,9 @@ def _enforce_submit_prep_gate(card, a):
     card_keys = _card_prep_keys(card)
     if _has_local_prep(seat, card_keys, session):
         return
-    looked = " or ".join(f"read:{s}:{k}" for s in [seat] + ([session] if session else []) for k in card_keys)
+    looked = " or ".join(f"read:{s}:{k}" for s in _prep_holders(seat, session) for k in card_keys) or (
+        "nothing: no seat name and no agent session to look under"
+    )
     _die(
         f"Card not posted yet: no clean `approvals read` of this {card_type} card's type, title, approves and "
         f"`primitive_check` by the seat {seat or '(unnamed)'!s} in the last 24 hours (looked for {looked} in "

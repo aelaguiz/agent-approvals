@@ -140,3 +140,36 @@ def test_read_accepts_agent_flag(capsys):
     with pytest.raises(SystemExit):
         cli.main(["read", "--help"])
     assert "--agent" in capsys.readouterr().out
+
+
+def test_named_read_does_not_pass_another_name_in_the_same_session(tmp_path, monkeypatch, capsys):
+    """Review of 2ff1771: read --agent 'Trust lead' then submit --agent CFO in one Codex thread passed on the session
+    receipt. A named read is bound to its seat."""
+    monkeypatch.setenv("CODEX_THREAD_ID", "thread-one")
+    card = _card()
+    _read(tmp_path, card, agent="Trust lead")
+    err = _refused(card, capsys, agent="CFO")
+    assert "seat CFO" in err
+    _submit_gate(card, agent="Trust lead")
+
+
+def test_unnamed_read_does_not_pass_another_unnamed_session(tmp_path, monkeypatch, capsys):
+    """Review of 2ff1771 (older than B-610): unnamed reads shared read::<key>, so any unnamed session passed."""
+    monkeypatch.setenv("CODEX_THREAD_ID", "thread-one")
+    card = _card()
+    _read(tmp_path, card)
+    assert not any(k.startswith("read::") for k in cli._read_local_prep())
+    monkeypatch.setenv("CODEX_THREAD_ID", "thread-two")
+    err = _refused(card, capsys)
+    assert "seat (unnamed)" in err
+    assert "read:session=thread-two:" in err
+    monkeypatch.setenv("CODEX_THREAD_ID", "thread-one")
+    _submit_gate(card)
+
+
+def test_no_name_and_no_session_keeps_no_receipt(tmp_path, monkeypatch, capsys):
+    card = _card()
+    _read(tmp_path, card)
+    assert cli._read_local_prep() == {}
+    err = _refused(card, capsys)
+    assert "no seat name and no agent session" in err
