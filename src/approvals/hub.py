@@ -276,7 +276,7 @@ class Client:
     def decision_routes(self, items):
         # Listeners reach the authenticated delivery endpoint. New URL paths
         # go to a browser sign-in page on hosted hubs.
-        status, body = self.call("POST", "/due", {"items": items}, timeout=20)
+        status, body = self.call("POST", "/due?transfer_wakes=1", {"items": items}, timeout=20)
         if status != 200 or not isinstance(body.get("routes"), dict):
             raise store.StoreError(f"the approvals hub did not provide decision routes ({status})")
         return body["routes"]
@@ -495,7 +495,12 @@ class Handler(BaseHTTPRequestHandler):
                 items = self._body().get("items")
                 if not isinstance(items, list) or len(items) > 200:
                     return self._send(400, {"error": "Expected up to 200 card decisions"})
-                return self._send(200, {"routes": store.decision_routes(items, from_record=True)})
+                routes = store.decision_routes(items, from_record=True)
+                if q.get("transfer_wakes") != ["1"]:
+                    # An older listener may still be holding an item queued before the hub upgraded.
+                    routes = {key: {} if (route or {}).get("registered_transfer") else route
+                              for key, route in routes.items()}
+                return self._send(200, {"routes": routes})
             if method == "GET" and parts == ["history"]:
                 one = lambda k: q.get(k, [None])[0]
                 return self._send(200, {"records": store.local_history(one("agent"), one("type"), one("since"),
