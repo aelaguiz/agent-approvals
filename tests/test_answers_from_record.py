@@ -2081,6 +2081,27 @@ def test_repair_review_is_exact_on_input_and_on_delivery(repair, hub, record, ch
     assert store.load(RID)["status"] == "pending"
 
 
+@pytest.mark.parametrize("prefix,target,review_target,allowed", [
+    ("CJ", None, None, True),
+    ("CJ", None, "", False),
+    ("CJ", None, "lead", False),
+    ("CJ", "lead", None, False),
+    ("CJ", "lead", "lead", True),
+    ("AP", None, None, False),
+    ("AP", "lead", "lead", True),
+])
+def test_repair_review_matches_the_default_or_explicit_approver(repair, prefix, target, review_target, allowed):
+    review, _ = repair
+    rec = store.load(RID)
+    rec.update(id=f"{prefix}-0001", target=target)
+    review.update(card=rec["id"], decision=f"{prefix}-0011", target=review_target)
+
+    error = core.repair_review_error(rec, store.deputy(), review)
+    assert (error is None) is allowed
+    if review_target is None and not allowed:
+        assert error == "The repair review needs the exact delegation, release scope and all four verified checks."
+
+
 @pytest.mark.parametrize("mismatch", ["no stamp", "different deputy", "paused", "stale", "wrong action",
                                       "edited evidence", "batch", "policy", "deadline", "test", "own card"])
 def test_record_carry_refuses_changed_or_unverified_repair(repair, hub, record, mismatch):
