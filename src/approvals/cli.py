@@ -2502,26 +2502,25 @@ def _took(start, end):
     return f"{mins // 1440}d {mins % 1440 // 60}h" if mins >= 1440 else f"{mins // 60}h {mins % 60}m" if mins >= 60 else f"{mins}m"
 
 
-def _history_press(event, card_or_part, with_note):
-    """A press and its saved verdict. Only use button text kept with the answered version."""
+def _history_button_answer(event, card_or_part):
+    """What was selected, when the answered version establishes it. The submit control is not saved."""
     where = event.get("where")
     if where not in ("button", "Approve all") or any(event.get(key) is not None for key in ("words", "items", "edited")):
         return None
     label = None
     verdict = event["verdict"]
     choice = event.get("choice")
-    if where == "button" and not with_note and not card_or_part.get("parts"):
+    if where == "button" and not card_or_part.get("parts"):
         options = card_or_part.get("options") or []
         if choice is not None:
             if verdict in ("approved", "chose") and any(option.get("name") == choice for option in options):
-                # A choice can also be submitted through a confirmation button. Its saved name is exact.
-                return f'selected {json.dumps(choice, ensure_ascii=False)} (stored as {verdict}, exact button label unavailable)'
+                label = choice
         elif verdict == "approved" and not options:
             label = card_or_part.get("yes_label")
         elif verdict == "declined":
             label = card_or_part.get("no_label")
     if label:
-        return f'pressed {json.dumps(label, ensure_ascii=False)} (stored as {verdict})'
+        return f'selected {json.dumps(label, ensure_ascii=False)} (stored as {verdict}, exact button label unavailable)'
     source = "Approve all, " if where == "Approve all" else ""
     return f'recorded as {verdict} ({source}exact button label unavailable)'
 
@@ -2531,8 +2530,6 @@ def _happened(rec):
     who = config.card_target(rec)["approver_name"]
     versions = {v["n"]: v for v in rec["versions"]}
     events = rec.get("events") or []
-    answers_with_notes = {e["answer"] for e in events
-                          if e.get("answer") is not None and e["kind"] in ("feedback", "answer", "comment")}
     out = []
     agent = next((e["from_agent"] for e in events if e["kind"] == "transferred"), rec["agent"])
     for e in events:
@@ -2579,15 +2576,15 @@ def _happened(rec):
                 subject = f"{row} on {subject}"
             elif card.get("title") and card["title"] != rec["title"]:
                 subject += f' {json.dumps(card["title"], ensure_ascii=False)}'
-            press = _history_press(e, target, e.get("answer") in answers_with_notes)
-            if press is None:
+            answer = _history_button_answer(e, target)
+            if answer is None:
                 where = e.get("where")
                 where = "recorded answer" if where in ("button", "Approve all") else core.where_said(where)
                 whose = f"{member}'s" if member else "his own"
                 extra = (f", picked {e['choice']}" if e.get("choice") else f", items {e['items']}" if e.get("items") is not None
                          else f", with {whose} edited words" if e.get("edited") else "")
-                press = f"{e['verdict']} ({where}{extra})"
-            result = "expired at the deadline" if e.get("where") == "deadline" else f"{by} {press}"
+                answer = f"{e['verdict']} ({where}{extra})"
+            result = "expired at the deadline" if e.get("where") == "deadline" else f"{by} {answer}"
             out.append(f"{at}  {subject} · {result}, "
                        f"{_took(version.get('posted_at') or rec['created'], e['at'])} after posting"
                        + (f': "{core.one_line(e["words"])}"' if e.get("words") else ""))

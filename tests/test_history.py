@@ -20,8 +20,10 @@ def test_history_reads_removed_rows_from_the_answered_version(capsys):
     cli.main(["history"])
 
     out = capsys.readouterr().out
-    assert 'part 1 [entry] "Move the entry sign" on v1 · Sam pressed "Keep it here" (stored as declined)' in out
-    assert 'part 2 [stairs] "Move the stair sign" on v1 · Sam pressed "Move it" (stored as approved)' in out
+    assert ('part 1 [entry] "Move the entry sign" on v1 · Sam selected "Keep it here" '
+            '(stored as declined, exact button label unavailable)') in out
+    assert ('part 2 [stairs] "Move the stair sign" on v1 · Sam selected "Move it" '
+            '(stored as approved, exact button label unavailable)') in out
     assert 'part 3 [desk] "Move the desk sign" on v1 · Sam declined (recorded answer)' in out
     assert '"The desk sign belongs here."' in out
     assert "Try it later" not in out
@@ -59,7 +61,7 @@ def test_history_reports_unknown_labels_for_approve_all_and_missing_versions(cap
 
     out = capsys.readouterr().out
     assert out.count("Sam recorded as approved (Approve all, exact button label unavailable)") == 2
-    assert 'pressed "Move' not in out
+    assert 'selected "Move' not in out
     assert "part 1 (row title unavailable) on v0 · Sam recorded as declined (exact button label unavailable)" in out
 
     expired = rec_for(card, id="AP-0002")
@@ -68,7 +70,7 @@ def test_history_reports_unknown_labels_for_approve_all_and_missing_versions(cap
                for line in cli._happened(expired))
 
 
-def test_history_uses_the_old_card_label_and_does_not_guess_the_note_control(capsys):
+def test_history_uses_the_old_card_label_and_quotes_the_note_separately(capsys):
     card = {"type": "feature", "title": "Move the library sign", "yes_label": "Move it", "no_label": "Keep it here"}
     rec = rec_for(card)
     assert core.press(rec, 1, "decline", "U") == "ok"
@@ -86,7 +88,7 @@ def test_history_uses_the_old_card_label_and_does_not_guess_the_note_control(cap
     cli.main(["history"])
 
     out = capsys.readouterr().out
-    assert 'v1 "Move the library sign" · Sam pressed "Keep it here" (stored as declined)' in out
-    assert "v2 · Sam recorded as declined (exact button label unavailable)" in out
+    assert ('v1 "Move the library sign" · Sam selected "Keep it here" '
+            '(stored as declined, exact button label unavailable)') in out
+    assert 'v2 · Sam selected "Use the old one" (stored as declined, exact button label unavailable)' in out
     assert 'Sam replied: "It is still legible."' in out
-    assert "Use the old one" not in out
