@@ -55,6 +55,19 @@ def test_get_retries_502_and_succeeds(monkeypatch):
     assert len(calls) == 3
 
 
+@pytest.mark.parametrize("failure", [
+    lambda: _http_err(502, "502 Bad Gateway"),
+    lambda: TimeoutError("read timed out"),
+])
+def test_single_card_read_does_not_retry_the_hub(monkeypatch, failure):
+    monkeypatch.setattr(hub.config, "hub", lambda: "fly-hub")
+    monkeypatch.setattr(hub.time, "sleep", lambda _: pytest.fail("unexpected retry"))
+    with mock.patch("urllib.request.urlopen", side_effect=failure()) as open_url:
+        with pytest.raises(store.StoreError):
+            _client().read("AP-0001")
+    open_url.assert_called_once()
+
+
 def test_get_retries_tls_timeout_and_succeeds(monkeypatch):
     monkeypatch.setattr(hub, "RETRY_DELAYS", (0, 0))
     monkeypatch.setattr(hub.config, "hub", lambda: "fly-hub")

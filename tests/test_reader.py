@@ -361,3 +361,36 @@ def test_ask_text_includes_cold_decider_background_stakes_and_tradeoff_stop_crit
     assert "genuine downside or consequential alternative on a non-trivial proposal" in prompt
     assert "do not stop for a missing tradeoff on an obvious zero-downside repair" in prompt
     assert "never ask for a second option button on a plain Approve/No proposal" in prompt
+
+
+@pytest.mark.parametrize("folder,prefix,company", [("", "AP", "pokerskill"), ("cratejoy", "CJ", "cratejoy")])
+def test_direct_reader_binds_only_the_explicit_workspace(tmp_path, monkeypatch, folder, prefix, company):
+    root = config.HOME
+    monkeypatch.setattr(config, "ROOT", root)
+    selected = root / folder
+    selected.mkdir(exist_ok=True)
+    (selected / "config.json").write_text(json.dumps({"id_prefix": prefix}))
+    alias = tmp_path / "linked"
+    alias.symlink_to(selected, target_is_directory=True)
+    config.use(alias)
+    monkeypatch.setenv("APPROVALS_HOME", str(selected))
+    monkeypatch.setenv("PD_OWNER_COMPANY", "other")
+    monkeypatch.setenv("PD_OWNER_MEMBER", "M-9")
+    monkeypatch.setenv("PD_FOR", "ST-7")
+    monkeypatch.setattr(reader, "run_direct", lambda cmd, **kw: kw["env"])
+
+    assert config.reader_company(config.file_settings()) == company
+    env = reader.run("brief", "claude")
+    assert env["PD_OWNER_COMPANY"] == company
+    assert "PD_OWNER_MEMBER" not in env and "PD_FOR" not in env
+    assert "PD_OWNER_COMPANY" not in reader.run("brief", "claude", None)
+    monkeypatch.delenv("APPROVALS_HOME")
+    assert "PD_OWNER_COMPANY" not in reader.run("brief", "claude")
+
+    copy = tmp_path / "copy"
+    copy.mkdir()
+    (copy / "config.json").write_bytes(config.CONFIG.read_bytes())
+    monkeypatch.setenv("APPROVALS_HOME", str(copy))
+    assert "PD_OWNER_COMPANY" not in reader.run("brief", "claude")
+    config.use(copy)
+    assert "PD_OWNER_COMPANY" not in reader.run("brief", "claude")

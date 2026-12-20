@@ -129,6 +129,26 @@ def test_records_made_on_another_machine_are_kept_on_the_hub(hubbox):
         store.load("AP-0001")
 
 
+def test_single_card_read_has_one_upstream_attempt_under_the_client_timeout(hubbox, monkeypatch):
+    record = store.Record("https://pod-base.invalid", "test-hub-token")
+    monkeypatch.setattr(store, "record", lambda: record)
+    open_url = store.urllib.request.urlopen
+    upstream_attempts = []
+    monkeypatch.setattr(store, "RECORD_CONNECT_DELAYS", (0,))
+
+    def urlopen(request, *, timeout):
+        if request.host != "pod-base.invalid":
+            return open_url(request, timeout=timeout)
+        upstream_attempts.append((request.method, request.selector, timeout))
+        raise TimeoutError("read timed out")
+
+    monkeypatch.setattr(store.urllib.request, "urlopen", urlopen)
+    with pytest.raises(store.StoreError, match="read timed out"):
+        hub.Client().read("AP-0001")
+    assert upstream_attempts == [("GET", "/api/cards/AP-0001", hub.RECORD_READ_TIMEOUT)]
+    assert hub.RECORD_READ_TIMEOUT < hub.TIMEOUT
+
+
 def test_chat_asker_proof_crosses_the_hub_and_record_write_only(hubbox, monkeypatch):
     record = store.Record("https://pod-base.invalid", "test-hub-token")
     monkeypatch.setattr(store, "record", lambda: record)

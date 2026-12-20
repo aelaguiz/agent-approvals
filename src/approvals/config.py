@@ -203,14 +203,25 @@ def homes():
     return [ROOT] + sorted(p.parent for p in ROOT.glob("*/config.json"))
 
 
-def reader_company(settings):
-    """The selected workspace owns the read, even in the reader's empty temporary folder."""
-    if not CONFIG.is_file():
+def reader_company(settings=None):
+    """Only a selected, configured workspace can commission a reader launch."""
+    try:
+        if not CONFIG.is_file():
+            return None
+        if settings is None:
+            # A direct caller has no CLI selection. The import-time default and
+            # the parent agent's company are not evidence of a workspace.
+            selected = os.environ.get("APPROVALS_HOME")
+            if not selected or not HOME.samefile(selected):
+                return None
+            settings = file_settings()
+        workspaces = ((ROOT, "AP", "pokerskill"), (ROOT / "cratejoy", "CJ", "cratejoy"))
+        matches = [(prefix, company) for home, prefix, company in workspaces
+                   if home.is_dir() and HOME.samefile(home)]
+        if len(matches) == 1 and settings.get("id_prefix") == matches[0][0]:
+            return matches[0][1]
+    except (OSError, ValueError, TypeError):
         return None
-    if HOME == ROOT and settings.get("id_prefix") == "AP":
-        return "pokerskill"
-    if HOME == ROOT / "cratejoy" and settings.get("id_prefix") == "CJ":
-        return "cratejoy"
 
 
 def choose(request_id=None, cwd=None):
@@ -282,11 +293,12 @@ def _tokens():
     return s
 
 
-def require():
+def require(*, local=False):
+    """Validate settings, optionally reading only the local file for startup configuration."""
     gaps = missing()
     if gaps:
         raise ConfigError(f"{CONFIG} needs: {', '.join(gaps)} (see config.example.json)")
-    return settings()
+    return file_settings() if local else settings()
 
 
 def test_approver():
