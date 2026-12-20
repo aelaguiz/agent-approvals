@@ -1221,13 +1221,15 @@ def repair_review_error(rec, deputy, review):
     prefix = re.escape(rec.get("id", "").partition("-")[0])
     if (not isinstance(review, dict) or review.keys() != REPAIR_FIELDS
             or any(review[k] is not True for k in REPAIR_CHECKS)
-            or any(not isinstance(review[k], str) for k in REPAIR_FIELDS - REPAIR_CHECKS - {"version"})
+            or any(not isinstance(review[k], str) for k in REPAIR_FIELDS - REPAIR_CHECKS - {"version", "target"})
+            or (review["target"] is not None and not isinstance(review["target"], str))
             or review["scope"] != "repair_release_only"
             or not re.fullmatch(rf"(?:{prefix}-0*|D-)[1-9][0-9]*", review["decision"])
             or type(review["version"]) is not int):
         return "The repair review needs the exact delegation, release scope and all four verified checks."
     n = len(rec["versions"])
-    if (not n or not review["target"] or review["target"] != rec.get("target")
+    target = review["target"]
+    if (not n or target != rec.get("target") or target == "" or (target is None and prefix != "CJ")
             or review["card"] != rec["id"] or review["version"] != n):
         return "The repair review must name this card, its current version and its named approver."
     reach = deputy.get("reach") or {}
