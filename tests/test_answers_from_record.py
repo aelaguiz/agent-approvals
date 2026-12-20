@@ -2096,7 +2096,10 @@ def test_repair_review_matches_the_default_or_explicit_approver(repair, prefix, 
     rec.update(id=f"{prefix}-0001", target=target)
     review.update(card=rec["id"], decision=f"{prefix}-0011", target=review_target)
 
-    assert (core.repair_review_error(rec, store.deputy(), review) is None) is allowed
+    error = core.repair_review_error(rec, store.deputy(), review)
+    assert (error is None) is allowed
+    if review_target is None and not allowed:
+        assert error == "The repair review needs the exact delegation, release scope and all four verified checks."
 
 
 @pytest.mark.parametrize("mismatch", ["no stamp", "different deputy", "paused", "stale", "wrong action",
