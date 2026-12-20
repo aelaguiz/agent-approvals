@@ -397,12 +397,13 @@ STOPPED = "the agent's session is stopped at its usage limit, and no session con
 
 
 def deliver(reach, text, ref, request_id=None, run=subprocess.run, sleep=time.sleep, clock=time.monotonic,
-            popen=None, resume=True, confirm=True, needle=None, authorize_session=None):
+            popen=None, resume=True, confirm=True, needle=None, prompt_only=False):
     """Type `text` into the session that asked. With resume=False a session that isn't running is left alone:
     the answer waits for it. Approvals answers that way; agent-email resumes, so its replies reach a closed session.
     A pod member is never resumed or started: whatever session runs in its tab now is the member (pods.py) and gets
     it, and with nothing running there it waits, since a session started anywhere else would be a second copy of it.
     With confirm=False it returns "sent" once the text is typed, and the caller watches the transcript itself.
+    With prompt_only=True it uses only the agent prompt and never falls back to a pane command.
     When `needle` is set, transcript confirmation looks for that string instead of approvals' `(ref <ref>)` form."""
     runtime, sid = reach.get("runtime"), reach.get("session_id")
     if runtime not in ("claude", "codex", "agy") or not sid:
@@ -456,15 +457,16 @@ def deliver(reach, text, ref, request_id=None, run=subprocess.run, sleep=time.sl
         h = Herdr(hs, run=run)
         if usage_menu_showing(h, pane):
             return Result("retry", STOPPED, moves=moves, before_typing=True)
-        if authorize_session and (not authorize_session(sid) or session_in_pane(h, pane, runtime) != sid):
-            return Result("waiting", "the original reviewer session is no longer in its tab")
         queued = runtime == "agy" and queued_in_agy(h, pane, text)
         if not queued:
-            h.send(pane, text)
+            if prompt_only:
+                h.call("agent", "prompt", pane, text, timeout=5)
+            else:
+                h.send(pane, text)
         if pane != reach.get("herdr_pane") or hs != reach.get("herdr_session"):
             updates.update(herdr_session=hs, herdr_pane=pane, herdr_workspace=pane.split(":")[0], herdr_tab=None)
     else:
-        if not resume or seat:
+        if prompt_only or not resume or seat:
             if live:   # running, but stopped at its usage limit
                 return Result("retry", STOPPED, moves=moves, before_typing=True)
             return Result("waiting", "its session isn't running", moves=moves)

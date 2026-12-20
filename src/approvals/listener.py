@@ -1329,7 +1329,7 @@ class Listener:
                 return
         session = item.get("return_receipt")
         if session:
-            if item.get("to") in ("reviewer", "deputy") and session["machine"] != self.me:
+            if item.get("to") == "deputy" and session["machine"] != self.me:
                 return
             if item.get("acked_at") or item.get("seen_by_agent") or transcripts.typed(
                     transcripts.transcript(session["runtime"], session["session_id"]), ref):
@@ -1369,6 +1369,9 @@ class Listener:
         to = item.get("to")
         owner = None if to else rec.get("owner_revision", 0)
         role = {"reviewer": store.reviewer, "deputy": store.deputy}[to]() if to else None
+        if to == "reviewer":
+            self.wake_reviewer(rec, item, role)
+            return
         if to == "deputy" and core.appointed_deputy(role):
             self.deliver_deputy_notice(rec, item, role)
             return
@@ -1381,28 +1384,13 @@ class Listener:
             self.record(rid, ref, router.Result("delivered", "seen in the transcript"), owner)
             return
         start = time.monotonic()
-        receipt, options = None, {}
-        if to == "reviewer":
-            machine = config.machine()
-            if config.settings().get("hub") and reach.get("machine") != machine:
-                return
-            runtime = router.resolve_runtime(reach.get("runtime"), reach.get("session_id")) or reach.get("runtime")
-            receipt = core.return_receipt(dict(reach, machine=machine, runtime=runtime))
-
-            def authorized(sid):
-                current = store.reviewer()
-                current_reach = (current or {}).get("reach") or {}
-                return (current_reach.get("session_id") == receipt["session_id"] == sid
-                        and current_reach.get("machine") == reach.get("machine"))
-
-            options["authorize_session"] = authorized
-        attempt = store.update(rid, lambda r: self._sending(r, ref, owner, receipt=receipt))
+        attempt = store.update(rid, lambda r: self._sending(r, ref, owner))
         if not attempt:
             return
         _, first_send = attempt
         saved = time.monotonic()
         try:
-            res = router.deliver(reach, item["text"], ref, request_id=rid, resume=False, confirm=False, **options)
+            res = router.deliver(reach, item["text"], ref, request_id=rid, resume=False, confirm=False)
         except router.HerdrError as error:
             if error.code != "agent_blocked":
                 raise
@@ -1413,22 +1401,42 @@ class Listener:
                 and self.follow(dict(rec, reach={**reach, **res.reach}), ref)):
             return
         sid = res.reach.get("session_id")
-        runtime = res.reach.get("runtime", reach.get("runtime"))
-        if to:
-            now = {"reviewer": store.reviewer, "deputy": store.deputy}[to]()
+        if to == "deputy":
+            now = store.deputy()
             if sid and sid != reach.get("session_id") and now and now["reach"].get("session_id") == reach.get("session_id"):
                 # The role's member runs in a new session in its tab now, so the role is that session's.
-                {"reviewer": store.set_reviewer, "deputy": store.set_deputy}[to](dict(now, reach={**reach, **res.reach}))
-            res.reach, res.moves = {}, []   # where the reviewer or the deputy is moves nothing of the asker's
+                store.set_deputy(dict(now, reach={**reach, **res.reach}))
+            res.reach, res.moves = {}, []   # a deputy's session does not change the asker's
         self.record(rid, ref, res, owner, attempt=attempt)
         if res.status == "sent":
-            self.awaiting[(rid, ref)] = (runtime, sid, time.monotonic(), owner)
+            self.awaiting[(rid, ref)] = (reach.get("runtime"), sid, time.monotonic(), owner)
         if res.status in ("sent", "delivered"):
             # The approver's next answer on this card is typed right behind it, not on the next pass, so the agent
             # takes both in at once.
             nxt = core.next_item(store.load(rid), to)
             if nxt and core.due(nxt):
                 self.queue([[rid, nxt["ref"]]])
+
+    def wake_reviewer(self, rec, item, role):
+        reach = (role or {}).get("reach") or {}
+        if not reach or (config.settings().get("hub") and reach.get("machine") != self.me):
+            return
+        rid, ref = rec["id"], item["ref"]
+
+        def park(doc):
+            current = core.next_item(doc, "reviewer")
+            if not current or current["ref"] != ref or current.get("seen_by_agent") or current.get("acked_at"):
+                return False
+            self._after(doc, ref, router.Result("inbox", "awaiting the reviewer’s signed inbox"))
+            return True
+
+        # A crash or ambiguous terminal receipt still leaves the notice readable.
+        if store.update(rid, park):
+            try:
+                router.deliver(reach, "[Approvals] A reviewer notice is waiting. Run approvals inbox to read it.",
+                               ref, request_id=rid, resume=False, confirm=False, prompt_only=True)
+            except router.HerdrError:
+                log.warning("%s %s: the reviewer wake was not confirmed", rid, ref)
 
     def deliver_deputy_notice(self, rec, item, role):
         target = core.deputy_destination(role)
@@ -1663,8 +1671,7 @@ class Listener:
                 or item.get("delivered_at") or item.get("seen_by_agent") or item.get("acked_at")):
             return False
         first_send = not (item.get("sent_at") or item.get("typed_at"))
-        if receipt and (not first_send or core.next_item(r, item.get("to")) is not item
-                        or (item.get("to") == "deputy" and r.get("target") is not None)):
+        if receipt and (not first_send or r.get("target") is not None or core.next_item(r, "deputy") is not item):
             return False
         item["sent_at"] = store.iso()
         if receipt:
@@ -1683,7 +1690,7 @@ class Listener:
         # A failed retry says nothing about an earlier send whose receipt is still missing.
         untouched = ((res.before_typing or res.status in ("waiting", "inbox"))
                      and (attempt is None or attempt == (item.get("sent_at"), True)))
-        if item.get("to") in ("reviewer", "deputy") and item.get("return_receipt"):
+        if item.get("to") == "deputy" and item.get("return_receipt"):
             if res.status == "delivered" or untouched:
                 del item["return_owner_revision"]
                 del item["return_receipt"]

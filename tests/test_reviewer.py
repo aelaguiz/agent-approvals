@@ -60,20 +60,36 @@ def test_the_reviewers_messages_neither_wait_for_nor_unpace_the_askers():
     assert sorted(due) == sorted([["AP-0001", first], ["AP-0001", review1], ["AP-0002", second], ["AP-0002", review2]])
 
 
-def test_the_reviewer_is_typed_into_its_own_session_and_the_asker_keeps_its_own(monkeypatch):
+def test_the_reviewer_gets_a_reminder_and_reads_the_notice_in_the_inbox(monkeypatch, capsys):
     be_reviewer()
     card("AP-0001")
     yes("AP-0001")
     review = store.load("AP-0001")["outbox"][1]["ref"]
     typed, notes = [], []
     monkeypatch.setattr(slackapi, "note", lambda ts, text: notes.append(text))
-    monkeypatch.setattr(router, "deliver", lambda r, text, ref, **kw: typed.append(r["session_id"])
-                        or router.Result("delivered", reach={"session_id": "sid-cfo-2"}, moves=[["sid-cfo", "sid-cfo-2"]]))
+    def replace_session(r, text, ref, **kw):
+        assert kw["prompt_only"]
+        be_reviewer(session_id="sid-cfo-2")
+        typed.append(("sid-cfo-2", text))
+        raise router.HerdrError("agent_prompt_failed")
+
+    monkeypatch.setattr(router, "deliver", replace_session)
     L = listener.Listener.__new__(listener.Listener)
     L.in_flight, L.deliveries = set(), queue.Queue()
     L.deliver_one("AP-0001", review)
     rec = store.load("AP-0001")
-    assert typed == ["sid-cfo"] and rec["outbox"][1]["delivered_at"]
+    assert typed == [("sid-cfo-2", "[Approvals] A reviewer notice is waiting. Run approvals inbox to read it.")]
+    notice = rec["outbox"][1]
+    assert notice["inbox_only"] and notice["next_try"] is None and not notice.get("delivered_at")
+    L.deliver_one("AP-0001", review)
+    assert len(typed) == 1
+    me = dict(CFO)
+    monkeypatch.setattr(reach, "capture", lambda agent=None: me)
+    cli.cmd_inbox(SimpleNamespace(agent="CFO", all=False))
+    assert "No approval answers waiting" in capsys.readouterr().out
+    me["session_id"] = "sid-cfo-2"
+    cli.cmd_inbox(SimpleNamespace(agent="CFO", all=False))
+    assert "Sam approved it" in capsys.readouterr().out
     assert rec["reach"]["session_id"] == "sid-a" and rec["moves"] == []
     # A reviewer that isn't running finds it in its inbox; the approver's thread hears nothing about it.
     store.update("AP-0001", lambda r: core.take_replies(r, [("5.0", "make it $200")]))
@@ -158,8 +174,7 @@ def test_replaced_reviewer_reads_a_parked_post_before_touching_other_cards(monke
 
 
 @pytest.mark.parametrize("kind", ["posted", "decision"])
-@pytest.mark.parametrize("legacy", [False, True])
-def test_replaced_reviewer_cannot_claim_or_retype_an_offered_notice(kind, legacy, monkeypatch, capsys):
+def test_replaced_reviewer_cannot_claim_or_retype_an_old_offer(kind, monkeypatch, capsys):
     be_reviewer()
     rid = "AP-0001"
     card(rid)
@@ -173,18 +188,10 @@ def test_replaced_reviewer_cannot_claim_or_retype_an_offered_notice(kind, legacy
     checks = []
     monkeypatch.setattr(listener.transcripts, "transcript", lambda runtime, sid: sid)
     monkeypatch.setattr(listener.transcripts, "typed", lambda path, ref: checks.append(path) or False)
-    sent = router.Result("sent", reach={"session_id": "sid-cfo"})
-    if legacy:
-        store.update(rid, lambda r: L._sending(r, ref, None))
-        store.update(rid, lambda r: L._after(r, ref, router.Result("sent")))
-    else:
-        def first_offer(r, text, ref, **kw):
-            assert kw["authorize_session"]("sid-cfo")
-            return sent
-        monkeypatch.setattr(router, "deliver", first_offer)
-        L.deliver_one(rid, ref)
+    store.update(rid, lambda r: L._sending(r, ref, None))
+    store.update(rid, lambda r: L._after(r, ref, router.Result("sent")))
 
-    # A timeout and a restart give neither the old client nor the new reviewer a second offer.
+    # An older listener did not record the recipient, so a new session cannot prove receipt.
     L.record(rid, ref, router.Result("retry", "transcript receipt timed out"))
     L.awaiting.clear()
     be_reviewer(session_id="sid-cfo-restored", machine="replacement")
@@ -194,9 +201,4 @@ def test_replaced_reviewer_cannot_claim_or_retype_an_offered_notice(kind, legacy
     assert [rid, ref] not in core.to_deliver(store.all_records(), "replacement", store.reviewer())[0]
     monkeypatch.setattr(router, "deliver", lambda *a, **kw: pytest.fail("offered a second time"))
     L.deliver_one(rid, ref)
-    assert checks == ([] if legacy else ["sid-cfo"])
-    if not legacy:
-        monkeypatch.setattr(listener.transcripts, "typed", lambda path, actual: (path, actual) == ("sid-cfo", ref))
-        L.deliver_one(rid, ref)
-        item = next(i for i in store.load(rid)["outbox"] if i["ref"] == ref)
-        assert item.get("delivered_at") and "return_receipt" not in item
+    assert not checks

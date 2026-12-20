@@ -269,14 +269,14 @@ class Client:
         self.call("DELETE", f"/records/{rid}")
 
     def due(self, machine):
-        query = urlencode({"machine": machine, "transfer_wakes": "1"})
+        query = urlencode({"machine": machine, "inbox_wakes": "1"})
         body = self.call("GET", f"/due?{query}")[1]
         return body["due"], body["strays"]
 
     def decision_routes(self, items):
         # Listeners reach the authenticated delivery endpoint. New URL paths
         # go to a browser sign-in page on hosted hubs.
-        status, body = self.call("POST", "/due?transfer_wakes=1", {"items": items}, timeout=20)
+        status, body = self.call("POST", "/due?inbox_wakes=1", {"items": items}, timeout=20)
         if status != 200 or not isinstance(body.get("routes"), dict):
             raise store.StoreError(f"the approvals hub did not provide decision routes ({status})")
         return body["routes"]
@@ -487,16 +487,16 @@ class Handler(BaseHTTPRequestHandler):
                 else:
                     routes = self.server.due_routes(recs)
                 deputy = store.local_deputy() if core.needs_deputy_for_delivery(recs) else None
-                # Older listeners would type a transferred answer instead of an inbox notice.
+                # Older listeners would type card content instead of an inbox notice.
                 due, strays = core.to_deliver(recs, machine, store.local_reviewer(), deputy, routes,
-                                             transfer_wakes=q.get("transfer_wakes") == ["1"])
+                                             inbox_wakes=q.get("inbox_wakes") == ["1"])
                 return self._send(200, {"due": due, "strays": strays})
             if method == "POST" and parts == ["due"]:
                 items = self._body().get("items")
                 if not isinstance(items, list) or len(items) > 200:
                     return self._send(400, {"error": "Expected up to 200 card decisions"})
                 routes = store.decision_routes(items, from_record=True)
-                if q.get("transfer_wakes") != ["1"]:
+                if q.get("inbox_wakes") != ["1"]:
                     # An older listener may still be holding an item queued before the hub upgraded.
                     routes = {key: {} if (route or {}).get("registered_transfer") else route
                               for key, route in routes.items()}

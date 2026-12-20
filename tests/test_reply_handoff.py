@@ -223,7 +223,7 @@ def test_registry_transfer_reaches_current_session(hub, record, slack, monkeypat
     for item in notices:
         routes[f"{RID}:{item['ref']}"] = target
     waiting = store.load(RID)
-    assert core.to_deliver([waiting], hub.me, decision_routes=routes, transfer_wakes=False) == ([], [])
+    assert core.to_deliver([waiting], hub.me, decision_routes=routes, inbox_wakes=False) == ([], [])
     for item in notices:
         hub.deliver_due()
         assert (RID, item["ref"]) in hub.in_flight

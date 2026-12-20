@@ -286,6 +286,7 @@ def test_the_reviewer_is_kept_on_the_hub_and_hears_on_its_own_machine(hubbox):
     review = store.load(rid)["outbox"][-1]
     client = store.hub_client()
     assert review["to"] == "reviewer" and client.due("laptop")[0] == [[rid, review["ref"]]]
+    assert client.call("GET", "/due?machine=laptop") == (200, {"due": [], "strays": []})
     assert [x[1] for x in client.due("hubbox")[0]] == [store.load(rid)["outbox"][0]["ref"]]
 
 

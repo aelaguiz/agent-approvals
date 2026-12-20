@@ -2266,7 +2266,7 @@ def needs_deputy_for_delivery(records):
     )
 
 
-def to_deliver(records, machine, reviewer=None, deputy=None, decision_routes=None, *, transfer_wakes=True):
+def to_deliver(records, machine, reviewer=None, deputy=None, decision_routes=None, *, inbox_wakes=True):
     """What one machine delivers now: [request id, ref] of each request's next message that is due, for sessions
     on that machine, and its next message for the reviewer (and
     for the deputy) when that session is on that machine; and [request id, ref, reach] of strays, messages the machine
@@ -2309,7 +2309,8 @@ def to_deliver(records, machine, reviewer=None, deputy=None, decision_routes=Non
                     destination = None
             if destination == machine:
                 due_now.append([rec["id"], item["ref"]])
-        for to, role in (("reviewer", reviewer), ("deputy", deputy if rec.get("target") is None else None)):
+        for to, role in (("reviewer", reviewer if inbox_wakes else None),
+                         ("deputy", deputy if rec.get("target") is None else None)):
             if not role:
                 continue
             item = next_item(rec, to)
@@ -2326,7 +2327,7 @@ def to_deliver(records, machine, reviewer=None, deputy=None, decision_routes=Non
             route = decision_routes.get(f"{rec['id']}:{i['ref']}")
             if needs_job_route(rec, i) and process_owns_route(route):
                 continue
-            target = (registered_destination(rec, i, route) if transfer_wakes
+            target = (registered_destination(rec, i, route) if inbox_wakes
                       else registered_asker_destination(rec, i, route))
             if target and target["machine"] == machine and i.get("registered_asker_wake") != target:
                 due_now.append([rec["id"], i["ref"]])
@@ -2334,7 +2335,7 @@ def to_deliver(records, machine, reviewer=None, deputy=None, decision_routes=Non
             # Only the original machine can check the receipt. Never type a second copy.
             session = i.get("return_receipt")
             if (session and not i.get("delivered_at")
-                    and ((one_machine and not i.get("to")) or (session["machine"] or config.hub()) == machine)):
+                    and ((one_machine and i.get("to") != "deputy") or (session["machine"] or config.hub()) == machine)):
                 if i.get("typed_at") or store.now() - store.parse(i["sent_at"]) >= timedelta(seconds=TYPED_SECONDS):
                     due_now.append([rec["id"], i["ref"]])
                 continue

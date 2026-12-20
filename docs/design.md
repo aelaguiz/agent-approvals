@@ -217,7 +217,7 @@ The decision line on the Slack card gives the subject title and record ID, with 
 
 A reply to a card transferred to a registered seat follows the current tab recorded for the new owner. The listener prompts the tab to run `approvals inbox`, and the inbox checks the current signed session before handing out the reply. When the seat is offline, the reply waits for its next registered session. Messages parked in the inbox have no scheduled retry.
 
-The current reviewer can read a notice in the inbox if it never reached a session. When the listener offers a reviewer notice, it records the machine and session for transcript confirmation. A reviewer who registers another session can collect notices that were never offered. An offer without a receipt stays with its original session.
+The reviewer’s tab receives a generic reminder. The reviewer collects the notice from the inbox, which checks their current session. Existing notices that a previous listener may have typed are held back from the replacement reviewer to avoid a second delivery.
 
 ## A reviewer for some types
 
