@@ -115,7 +115,7 @@ def test_record_hub_starts_without_record_lists_and_observes_only_fresh_answer_r
     monkeypatch.setattr(listener, "CARRY_RETRY_SECONDS", 0)
     hub.carrier()
 
-    assert reads == [("GET", "/api/cards/answers")] * 2
+    assert reads == [("GET", "/api/pod/cards/answers")] * 2
     assert monitor.observations.get_nowait()[1] == "StoreError"
     assert monitor.observations.get_nowait()[1] is None
 

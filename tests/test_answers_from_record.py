@@ -1274,7 +1274,7 @@ def test_startup_reconciles_stale_deputy_summary_without_toggling(hub, record, m
 
 
 def test_changes_stream_uses_cards_path_and_rejects_html_redirect(monkeypatch):
-    """ST-20109: Record.changes() uses /api/cards/changes and fails loudly with StoreError on HTML/Access redirects."""
+    """ST-20109: Record.changes() uses /api/pod/cards/changes and fails loudly with StoreError on HTML/Access redirects."""
     seen_urls = []
 
     class _HtmlResp:
@@ -1291,7 +1291,7 @@ def test_changes_stream_uses_cards_path_and_rejects_html_redirect(monkeypatch):
     rec = store.Record("https://pods.example.invalid", "tok")
     with pytest.raises(store.StoreError, match="HTML"):
         list(rec.changes())
-    assert seen_urls == ["https://pods.example.invalid/api/cards/changes"]
+    assert seen_urls == ["https://pods.example.invalid/api/pod/cards/changes"]
 
 
 # ---------- who may answer, and the pop-ups ----------
@@ -1727,7 +1727,7 @@ def test_record_picture_sends_hub_token_header(monkeypatch):
     assert rec.picture("abc.png") == b"png-bytes"
     assert len(seen) == 1
     url, headers, _ = seen[0]
-    assert url == "http://record.internal/api/cards/files/abc.png"
+    assert url == "http://record.internal/api/pod/cards/files/abc.png"
     assert headers.get("X-hub-token") == "secret-hub-tok"
 
 
@@ -1776,7 +1776,7 @@ def test_app_token_file_relaxed_under_record_url_in_missing_and_tokens(tmp_path,
 
 
 def test_alarm_with_record_url_and_no_via_stays_on_local_subprocess_wake(monkeypatch):
-    """Critical Studio Poker Skill invariant: record_url alone NEVER switches alarm() to POST /api/cards/alarm."""
+    """Critical Studio Poker Skill invariant: record_url alone NEVER switches alarm() to POST /api/pod/cards/alarm."""
     import io
     import urllib.request
 
@@ -1797,7 +1797,7 @@ def test_alarm_with_record_url_and_no_via_stays_on_local_subprocess_wake(monkeyp
             return False
 
     def fake_urlopen(req, timeout=None):
-        if req.full_url.endswith("/api/cards/who"):
+        if req.full_url.endswith("/api/pod/cards/who"):
             return FakeResp(who_body)
         alarm_http_calls.append((req.get_method(), req.full_url))
         return FakeResp(b"{}")
@@ -1834,7 +1834,7 @@ def test_alarm_with_record_url_and_no_via_stays_on_local_subprocess_wake(monkeyp
 
 
 def test_alarm_via_record_posts_to_record_and_raises_on_http_error(monkeypatch, caplog):
-    """Opt-in alarm.via == 'record' POSTs /api/cards/alarm with X-Hub-Token and exact JSON body, failing loud on errors."""
+    """Opt-in alarm.via == 'record' POSTs /api/pod/cards/alarm with X-Hub-Token and exact JSON body, failing loud on errors."""
     import io
     import urllib.error
     import urllib.request
@@ -1876,7 +1876,7 @@ def test_alarm_via_record_posts_to_record_and_raises_on_http_error(monkeypatch, 
             return False
 
     def ok_urlopen(req, timeout=None):
-        if req.full_url.endswith("/api/cards/who"):
+        if req.full_url.endswith("/api/pod/cards/who"):
             return FakeResp(who_body)
         body = json.loads(req.data.decode()) if req.data else None
         http_reqs.append((req.get_method(), req.full_url, dict(req.header_items()), body))
@@ -1898,7 +1898,7 @@ def test_alarm_via_record_posts_to_record_and_raises_on_http_error(monkeypatch, 
     assert len(http_reqs) == 1
     method, url, headers, body = http_reqs[0]
     assert method == "POST"
-    assert url == "http://record.internal/api/cards/alarm"
+    assert url == "http://record.internal/api/pod/cards/alarm"
     assert headers.get("X-hub-token") == "hub-secret-123"
     assert set(body) == {"target_seat", "backup_seat", "message", "card_id", "machine"}
     assert body["target_seat"] == "exec-watcher"
@@ -1913,7 +1913,7 @@ def test_alarm_via_record_posts_to_record_and_raises_on_http_error(monkeypatch, 
         setup_overdue(f"AP-0{status_code}")
 
         def err_urlopen(req, timeout=None, code=status_code):
-            if req.full_url.endswith("/api/cards/who"):
+            if req.full_url.endswith("/api/pod/cards/who"):
                 return FakeResp(who_body)
             raise urllib.error.HTTPError(req.full_url, code, "err", {}, io.BytesIO(b'{"error": "boom"}'))
 

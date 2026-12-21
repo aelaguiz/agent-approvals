@@ -775,9 +775,9 @@ def test_record_shared_all_avoids_full_unmarshal_on_single_card_change(monkeypat
     }
 
     def fake_call(method, path, body=None, *, timeout=30):
-        if method == "GET" and path == "/api/cards":
+        if method == "GET" and path == "/api/pod/cards":
             return 200, {"cards": [{"id": k, "rev": v[0]} for k, v in cards_db.items()]}
-        if method == "POST" and path == "/api/cards/read":
+        if method == "POST" and path == "/api/pod/cards/read":
             return 200, {"cards": [{"rev": cards_db[i][0], "record": dict(cards_db[i][1])} for i in body["ids"]]}
         raise AssertionError(f"unexpected {method} {path}")
 

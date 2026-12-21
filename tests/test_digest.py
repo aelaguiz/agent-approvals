@@ -154,12 +154,12 @@ def test_digest_waits_for_shared_snapshot_after_concurrent_answer(slack, monkeyp
     remote = store.Record("http://record.invalid", "fixture")
 
     def call(method, path, body=None, **kwargs):
-        if method == "GET" and path == "/api/cards":
+        if method == "GET" and path == "/api/pod/cards":
             return 200, {"cards": [{"id": rid, "rev": rev} for rid, (rev, _) in docs.items()]}
-        if method == "POST" and path == "/api/cards/read":
+        if method == "POST" and path == "/api/pod/cards/read":
             return 200, {"cards": [{"rev": docs[rid][0], "record": copy.deepcopy(docs[rid][1])}
                                    for rid in body["ids"]]}
-        if method == "GET" and path == "/api/cards/who":
+        if method == "GET" and path == "/api/pod/cards/who":
             return 200, {"deputy": None}
         raise AssertionError(f"unexpected {method} {path}")
 

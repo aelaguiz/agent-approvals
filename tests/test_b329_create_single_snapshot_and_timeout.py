@@ -32,7 +32,7 @@ def _draft(title, *, about="ST-383", submit_key="key-1"):
 
 
 def test_local_create_uses_single_fresh_read_only_snapshot_and_preserves_cross_cache_dedupe(monkeypatch):
-    """local_create with both submit_key and target must perform exactly one GET /api/cards
+    """local_create with both submit_key and target must perform exactly one GET /api/pod/cards
     (shared=True, fresh=True), never mutate the shared snapshot, and reject cross-cache duplicates."""
     stored = {}
     calls = []
@@ -43,12 +43,12 @@ def test_local_create_uses_single_fresh_read_only_snapshot_and_preserves_cross_c
 
         def fake_call(method, path, body=None, *, timeout=30):
             calls.append((label, method, path))
-            if method == "GET" and path == "/api/cards":
+            if method == "GET" and path == "/api/pod/cards":
                 return 200, {"cards": [{"id": rid, "rev": rev} for rid, (rev, _doc) in stored.items()]}
-            if method == "POST" and path == "/api/cards/read":
+            if method == "POST" and path == "/api/pod/cards/read":
                 ids = body["ids"]
                 return 200, {"cards": [{"rev": stored[rid][0], "record": deepcopy(stored[rid][1])} for rid in ids if rid in stored]}
-            if method == "POST" and path == "/api/cards":
+            if method == "POST" and path == "/api/pod/cards":
                 rid = f"AP-{next_num[0]:04d}"
                 next_num[0] += 1
                 doc = dict(body["record"], id=rid)
@@ -77,10 +77,10 @@ def test_local_create_uses_single_fresh_read_only_snapshot_and_preserves_cross_c
         created = store.local_create(_draft("Primary card", about="ST-383", submit_key="same-key"))
     assert created["id"] == "AP-0001"
 
-    # Exactly ONE GET /api/cards (not two) + one incremental read for AP-0099 + one POST /api/cards.
-    get_all_calls = [c for c in calls if c == ("A", "GET", "/api/cards")]
-    assert len(get_all_calls) == 1, f"Expected exactly 1 GET /api/cards, got {calls}"
-    assert ("A", "POST", "/api/cards") in calls
+    # Exactly ONE GET /api/pod/cards (not two) + one incremental read for AP-0099 + one POST /api/pod/cards.
+    get_all_calls = [c for c in calls if c == ("A", "GET", "/api/pod/cards")]
+    assert len(get_all_calls) == 1, f"Expected exactly 1 GET /api/pod/cards, got {calls}"
+    assert ("A", "POST", "/api/pod/cards") in calls
     # Shared snapshot object for AP-0099 remained completely unmutated by both checks.
     assert rec_a.shared_map["AP-0099"] == before_shared_snap
 
@@ -254,7 +254,7 @@ def test_a_proxy_503_on_records_is_still_retried_or_reported(monkeypatch):
 
 def test_a_record_failure_before_the_save_is_a_give_up(hubbox, monkeypatch):
     def broken(*a, **kw):
-        raise store.StoreError("the record refused GET /api/cards: 502")
+        raise store.StoreError("the record refused GET /api/pod/cards: 502")
 
     monkeypatch.setattr(store, "local_all", broken)
     with pytest.raises(store.GaveUp, match="502.*nothing was saved"):

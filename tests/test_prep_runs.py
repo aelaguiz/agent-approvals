@@ -81,9 +81,9 @@ def test_record_posts_with_timeout_and_optional_card_id(monkeypatch, status):
     monkeypatch.setattr(store.urllib.request, "urlopen", request)
     assert rec.record_prep_run("read", "budget", "editor", card_id="AP-0001")
     assert rec.record_prep_run("guide", "budget", "editor")
-    assert calls == [("POST", "http://example.invalid/api/cards/prep-runs",
+    assert calls == [("POST", "http://example.invalid/api/pod/cards/prep-runs",
                       {"command": "read", "card_type": "budget", "seat": "editor", "card_id": "AP-0001"}, 2),
-                     ("POST", "http://example.invalid/api/cards/prep-runs",
+                     ("POST", "http://example.invalid/api/pod/cards/prep-runs",
                       {"command": "guide", "card_type": "budget", "seat": "editor"}, 2)]
 
 

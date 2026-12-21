@@ -558,7 +558,7 @@ def test_backfill_survives_a_record_that_protects_the_proposal_json(slack, tmp_p
     record = store.Record("http://unused.test", "made-up")
 
     def call(method, path, body=None):
-        assert path == f"/api/cards/{RID}"
+        assert path == f"/api/pod/cards/{RID}"
         if method == "GET":
             return 200, {"record": deepcopy(saved), "rev": 1}
         assert method == "PUT"

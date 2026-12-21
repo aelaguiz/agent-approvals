@@ -45,7 +45,7 @@ def test_record_call_retries_preconnect_dns_and_refused_then_succeeds(monkeypatc
     monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
     monkeypatch.setattr(store.time, "sleep", slept.append)
 
-    status, body = rec.call("POST", "/api/cards/CJ-1588", {"x": 1})
+    status, body = rec.call("POST", "/api/pod/cards/CJ-1588", {"x": 1})
     assert status == 200
     assert body == {"record": {"id": "CJ-1588"}}
     assert len(attempts) == 3
@@ -66,7 +66,7 @@ def test_record_call_does_not_retry_non_preconnect_or_http_errors(monkeypatch):
 
     monkeypatch.setattr(urllib.request, "urlopen", fake_reset)
     with pytest.raises(store.StoreError, match="isn't answering"):
-        rec.call("POST", "/api/cards/CJ-1588", {"x": 1})
+        rec.call("POST", "/api/pod/cards/CJ-1588", {"x": 1})
     assert calls == 1
     assert slept == []
 
@@ -84,7 +84,7 @@ def test_record_call_raises_after_exhausting_preconnect_retries(monkeypatch):
     )
 
     with pytest.raises(store.StoreError, match="isn't answering"):
-        rec.call("GET", "/api/cards")
+        rec.call("GET", "/api/pod/cards")
     assert slept == list(store.RECORD_CONNECT_DELAYS)
     assert sum(store.RECORD_CONNECT_DELAYS) >= 150.0
 
@@ -97,13 +97,13 @@ def test_record_call_retries_reset_timeout_and_gateway_5xx_on_idempotent_press_p
     monkeypatch.setattr(store.time, "sleep", slept.append)
 
     def _http_err(code, msg="Bad Gateway"):
-        return urllib.error.HTTPError("http://web.process.example.internal:8477/api/cards/CJ-1986", code, msg, {}, io.BytesIO(b"origin down"))
+        return urllib.error.HTTPError("http://web.process.example.internal:8477/api/pod/cards/CJ-1986", code, msg, {}, io.BytesIO(b"origin down"))
 
     for method, path, payload in [
-        ("GET", "/api/cards/CJ-1986", None),
-        ("PUT", "/api/cards/CJ-1986", {"record": {"id": "CJ-1986"}, "rev": 1}),
-        ("POST", "/api/cards/answers", {"card": "CJ-1986", "key": "k1", "what": "approve"}),
-        ("POST", "/api/cards/read", {"ids": ["CJ-1986"]}),
+        ("GET", "/api/pod/cards/CJ-1986", None),
+        ("PUT", "/api/pod/cards/CJ-1986", {"record": {"id": "CJ-1986"}, "rev": 1}),
+        ("POST", "/api/pod/cards/answers", {"card": "CJ-1986", "key": "k1", "what": "approve"}),
+        ("POST", "/api/pod/cards/read", {"ids": ["CJ-1986"]}),
     ]:
         slept.clear()
         outcomes = [
@@ -140,7 +140,7 @@ def test_revision_put_leaves_ambiguous_outcome_for_readback(monkeypatch, media):
     monkeypatch.setattr(store.time, "sleep", lambda _: pytest.fail("unexpected retry"))
     record = store.Record("http://localhost", "unused")
     with pytest.raises(store.StoreError, match="503"):
-        record.call("PUT", "/api/cards/TEST-1", {
+        record.call("PUT", "/api/pod/cards/TEST-1", {
             "record": {"versions": [{}, {"revision_post": {"key": "test", "done": False}}]},
             "rev": 1, "media": media})
     assert len(calls) == 1

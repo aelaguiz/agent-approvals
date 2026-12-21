@@ -145,7 +145,7 @@ def test_single_card_read_has_one_upstream_attempt_under_the_client_timeout(hubb
     monkeypatch.setattr(store.urllib.request, "urlopen", urlopen)
     with pytest.raises(store.StoreError, match="read timed out"):
         hub.Client().read("AP-0001")
-    assert upstream_attempts == [("GET", "/api/cards/AP-0001", hub.RECORD_READ_TIMEOUT)]
+    assert upstream_attempts == [("GET", "/api/pod/cards/AP-0001", hub.RECORD_READ_TIMEOUT)]
     assert hub.RECORD_READ_TIMEOUT < hub.TIMEOUT
 
 
@@ -188,10 +188,10 @@ def test_chat_asker_proof_crosses_the_hub_and_record_write_only(hubbox, monkeypa
     assert rec["owner"] is None
     assert all("owner" not in doc and "sender_evidence" not in doc for doc in writes)
     assert requests == [
-        ("POST", "/api/cards", "short-lived-proof"),
-        ("GET", "/api/cards/AP-0001", None),
-        ("PUT", "/api/cards/AP-0001", "short-lived-proof"),
-        ("PUT", "/api/cards/AP-0001", None),
+        ("POST", "/api/pod/cards", "short-lived-proof"),
+        ("GET", "/api/pod/cards/AP-0001", None),
+        ("PUT", "/api/pod/cards/AP-0001", "short-lived-proof"),
+        ("PUT", "/api/pod/cards/AP-0001", None),
     ]
 
     monkeypatch.setattr(cli, "_approval_asker", lambda *, terminal: {
@@ -202,7 +202,7 @@ def test_chat_asker_proof_crosses_the_hub_and_record_write_only(hubbox, monkeypa
     monkeypatch.setattr(core, "refresh_and_clear", lambda _: None)
     cli.main(["withdraw", saved["id"], "The request is obsolete."])
 
-    assert requests[-1] == ("PUT", "/api/cards/AP-0001", "withdrawal-terminal-proof")
+    assert requests[-1] == ("PUT", "/api/pod/cards/AP-0001", "withdrawal-terminal-proof")
     assert writes[-1]["status"] == "withdrawn"
     assert writes[-1]["events"][-1]["kind"] == "withdrawn"
     assert store.ASKER_PROOF.get() is None
@@ -472,7 +472,7 @@ def test_a_cards_pictures_and_videos_go_from_its_machine_through_the_hub_into_th
         """The pod dashboard's card routes, as far as this needs: it keeps the files and each card write it is sent."""
         def do_PUT(self):
             data = self.rfile.read(int(self.headers["Content-Length"]))
-            if self.path.startswith("/api/cards/files/"):
+            if self.path.startswith("/api/pod/cards/files/"):
                 name = self.path.rsplit("/", 1)[1]
                 ok = name.endswith(".mp4") and hashlib.sha256(data).hexdigest() == name.split(".")[0]
                 files.update({name: data} if ok else {})
@@ -487,7 +487,7 @@ def test_a_cards_pictures_and_videos_go_from_its_machine_through_the_hub_into_th
             return self.answer(200, {"record": dict(body["record"], id="AP-0001"), "rev": 1})
 
         def do_GET(self):
-            if self.path == "/api/cards/who":
+            if self.path == "/api/pod/cards/who":
                 return self.answer(200, {"channel": "CTEST", "approver": "UAPPROVER", "approver_name": "Sam",
                                          "approvers": {}, "team": {}, "team_order": [], "team_answers_any": False,
                                          "deputy": None})
@@ -537,7 +537,7 @@ def test_a_card_names_what_it_decides_and_the_records_refusal_reaches_its_machin
 
     class Dashboard(BaseHTTPRequestHandler):
         def do_GET(self):
-            assert self.path == "/api/cards"
+            assert self.path == "/api/pod/cards"
             return self.answer(200, {"cards": []})
 
         def do_POST(self):
@@ -594,11 +594,11 @@ def test_asks_for_every_card_that_arrive_together_share_one_look_and_a_write_end
     lists = []
 
     def call(method, path, body=None):
-        if method == "GET" and path == "/api/cards":
+        if method == "GET" and path == "/api/pod/cards":
             lists.append(1)
             t.sleep(0.2)
             return 200, {"cards": [{"id": "AP-1", "rev": 1}]}
-        if path == "/api/cards/read":
+        if path == "/api/pod/cards/read":
             return 200, {"cards": [{"rev": 1, "record": {"id": "AP-1", "versions": []}}]}
         record.writes += 1
         record.fresh = None
@@ -613,12 +613,12 @@ def test_asks_for_every_card_that_arrive_together_share_one_look_and_a_write_end
     assert len(lists) == 1
     record.all()
     assert len(lists) == 1   # still fresh
-    call("PUT", "/api/cards/AP-1", {})
+    call("PUT", "/api/pod/cards/AP-1", {})
     record.all()
     assert len(lists) == 2   # a write ends the shared look
     a = record.all(shared=True)
     assert record.all(shared=True) is a and record.all() is not a   # readers share one copy; others get their own
-    call("PUT", "/api/cards/AP-1", {})
+    call("PUT", "/api/pod/cards/AP-1", {})
     assert record.all(shared=True) is not a   # a write ends the shared copy too
 
 
@@ -634,7 +634,7 @@ def test_streaming_file_upload_validates_names_and_reuses_keep_alive_connection(
 
     class Dashboard(BaseHTTPRequestHandler):
         def do_GET(self):
-            if self.path == "/api/cards/who":
+            if self.path == "/api/pod/cards/who":
                 body = json.dumps({"channel": "CTEST", "approver": "UAPPROVER", "approver_name": "Sam",
                                    "approvers": {}, "team": {}, "team_order": [], "team_answers_any": False,
                                    "deputy": None}).encode()

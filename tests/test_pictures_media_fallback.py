@@ -106,7 +106,7 @@ def test_record_picture_uses_cards_files_route_and_rejects_html(monkeypatch):
         lambda req, timeout=None: (seen_urls.append(req.full_url), FakeResp(b"\x89PNG\r\n", "image/png"))[1],
     )
     assert rec.picture("a" * 64 + ".png") == b"\x89PNG\r\n"
-    assert seen_urls == [f"https://pods.fun.country/api/cards/files/{'a' * 64}.png"]
+    assert seen_urls == [f"https://pods.fun.country/api/pod/cards/files/{'a' * 64}.png"]
 
     monkeypatch.setattr(
         store.urllib.request,

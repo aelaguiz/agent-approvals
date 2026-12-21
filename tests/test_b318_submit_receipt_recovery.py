@@ -498,15 +498,15 @@ def test_record_adapter_bypasses_2s_snapshot_on_create_and_across_independent_ca
         method = req.get_method()
         url = req.full_url
         body = json.loads(req.data.decode()) if req.data else None
-        if method == "GET" and url.endswith("/api/cards"):
+        if method == "GET" and url.endswith("/api/pod/cards"):
             get_cards_calls[0] += 1
             return _FakeResp({"cards": [{"id": rid, "rev": rev} for rid, (rev, _) in sorted(server_cards.items())]})
-        if method == "POST" and url.endswith("/api/cards/read"):
+        if method == "POST" and url.endswith("/api/pod/cards/read"):
             ids = body["ids"]
             return _FakeResp({
                 "cards": [{"id": rid, "rev": server_cards[rid][0], "record": server_cards[rid][1]} for rid in ids if rid in server_cards]
             })
-        if method == "POST" and url.endswith("/api/cards"):
+        if method == "POST" and url.endswith("/api/pod/cards"):
             if mid_post_hook[0]:
                 hook = mid_post_hook[0]
                 mid_post_hook[0] = None
@@ -527,11 +527,11 @@ def test_record_adapter_bypasses_2s_snapshot_on_create_and_across_independent_ca
     # 1. Warm rec2's independent 2s snapshot cache with 0 rows.
     assert rec2.all(shared=True) == []
     before_poll = get_cards_calls[0]
-    # Ordinary shared=True polling within 2s still reuses the 2s cache (0 extra GET /api/cards).
+    # Ordinary shared=True polling within 2s still reuses the 2s cache (0 extra GET /api/pod/cards).
     assert rec2.all(shared=True) == []
     assert get_cards_calls[0] == before_poll
 
-    # 2. During rec1's POST /api/cards (after pre-write invalidation, before server commit),
+    # 2. During rec1's POST /api/pod/cards (after pre-write invalidation, before server commit),
     #    a concurrent store.local_all(shared=True) runs and sees 0 rows, attempting to refill rec1.fresh.
     mid_post_hook[0] = lambda: store.local_all(shared=True)
     draft = {

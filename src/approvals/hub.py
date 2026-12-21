@@ -35,8 +35,8 @@ FILE_NAME = re.compile(r"^[0-9a-f]{64}\.[a-z0-9]+$")
 TIMEOUT = 30
 # Leave time for the hub to answer a single-card read before its caller times out.
 RECORD_READ_TIMEOUT = 25
-# local_create can span a fresh Record._look() (GET /api/cards plus batched POST /api/cards/read),
-# lock waits, and POST /api/cards; 65s mitigates slow creates while staying under reverse-proxy
+# local_create can span a fresh Record._look() (GET /api/pod/cards plus batched POST /api/pod/cards/read),
+# lock waits, and POST /api/pod/cards; 65s mitigates slow creates while staying under reverse-proxy
 # read timeouts (100s) without guaranteeing completion.
 CREATE_TIMEOUT = 65
 # The hub gives up on a create before saving it once this is spent, so it answers while the submitter still waits; the

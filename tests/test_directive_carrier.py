@@ -215,9 +215,9 @@ def test_hub_returns_a_receipt_then_reads_the_records_persisted_outcome(carrier,
     take = fake.take
 
     def record_call(method, path, body=None):
-        if (method, path) == ("POST", "/api/cards/answers"):
+        if (method, path) == ("POST", "/api/pod/cards/answers"):
             return 200, take(body)
-        assert (method, path) == ("GET", "/api/cards/answers/1")
+        assert (method, path) == ("GET", "/api/pod/cards/answers/1")
         [answer] = fake.rows
         return 200, {"carried_at": store.iso() if answer.get("carried") else None,
                      "refused": answer.get("refused")}

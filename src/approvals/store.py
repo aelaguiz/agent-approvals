@@ -49,13 +49,13 @@ def _is_preconnect_error(err):
 
 def _is_idempotent_record_call(method, path):
     """True when retrying after a mid-flight disconnect or gateway 5xx cannot duplicate a write:
-    GET reads, read-only POST /api/cards/read, optimistic-rev PUT /api/cards/{id},
-    and idempotency-keyed POST /api/cards or POST /api/cards/answers."""
+    GET reads, read-only POST /api/pod/cards/read, optimistic-rev PUT /api/pod/cards/{id},
+    and idempotency-keyed POST /api/pod/cards or POST /api/pod/cards/answers."""
     if method in ("GET", "PUT"):
         return True
     if method == "POST":
         clean = path.split("?", 1)[0]
-        return clean in ("/api/cards", "/api/cards/read", "/api/cards/answers")
+        return clean in ("/api/pod/cards", "/api/pod/cards/read", "/api/pod/cards/answers")
     return False
 
 
@@ -1006,7 +1006,7 @@ class Record:
         if answer_timeout is not None:
             timeout = min(timeout, answer_timeout)
             started = time.monotonic()
-        mutating = method != "GET" and path not in ("/api/cards/read", "/api/cards/prep-runs", "/api/cards/decision-routes")
+        mutating = method != "GET" and path not in ("/api/pod/cards/read", "/api/pod/cards/prep-runs", "/api/pod/cards/decision-routes")
         if mutating:
             self.writes += 1
             self.fresh = None
@@ -1014,16 +1014,16 @@ class Record:
         req = urllib.request.Request(self.url + path, data=data, method=method,
                                      headers={"X-Hub-Token": self.token, "Content-Type": "application/json",
                                               "User-Agent": "agent-approvals/1.0"})
-        if path == "/api/cards/decision-routes":
+        if path == "/api/pod/cards/decision-routes":
             req.add_unredirected_header("X-Registered-Approval-Askers", "1")
             req.add_unredirected_header("X-Retired-Approval-Owners", "1")
         if proof := ASKER_PROOF.get():
-            if (method == "POST" and path == "/api/cards") or (method == "PUT" and path.startswith("/api/cards/")):
+            if (method == "POST" and path == "/api/pod/cards") or (method == "PUT" and path.startswith("/api/pod/cards/")):
                 req.add_unredirected_header(ASKER_HEADER, proof)
         delays = RECORD_CONNECT_DELAYS if retry and answer_timeout is None and timeout > 2 else ()
         # The record retries the transaction. A pending revision already has a
         # publication key for readback if the caller loses the response.
-        if method == "PUT" and path.startswith("/api/cards/") and body:
+        if method == "PUT" and path.startswith("/api/pod/cards/") and body:
             versions = body.get("record", {}).get("versions")
             if versions and versions[-1].get("revision_post", {}).get("done") is False:
                 delays = ()
@@ -1066,7 +1066,7 @@ class Record:
         payload = {"command": command, "card_type": card_type, "seat": seat,
                    **({"card_id": card_id} if card_id else {})}
         try:
-            return self.call("POST", "/api/cards/prep-runs", payload, timeout=2)[0] in (200, 201)
+            return self.call("POST", "/api/pod/cards/prep-runs", payload, timeout=2)[0] in (200, 201)
         except Exception:
             return False
 
@@ -1093,10 +1093,10 @@ class Record:
     def create(self, rec, media=None):
         """A new card, given its number by the record; its pop-ups are drawn by the write that follows, which knows
         the number they carry."""
-        return self.came_from(self.call("POST", "/api/cards", {"record": card_document(rec), "media": media or []})[1])
+        return self.came_from(self.call("POST", "/api/pod/cards", {"record": card_document(rec), "media": media or []})[1])
 
     def read(self, rid, *, proxy_timeout=None):
-        path = f"/api/cards/{rid}"
+        path = f"/api/pod/cards/{rid}"
         if proxy_timeout is None:
             code, body = self.call("GET", path)
         else:
@@ -1108,19 +1108,19 @@ class Record:
 
     def decision_routes(self, items, *, warnings=False):
         payload = {"items": items, **({"warnings": True} if warnings else {})}
-        status, body = self.call("POST", "/api/cards/decision-routes", payload, timeout=15)
+        status, body = self.call("POST", "/api/pod/cards/decision-routes", payload, timeout=15)
         if status != 200 or not isinstance(body.get("routes"), dict):
             raise StoreError(f"the record did not provide approval decision routes ({status})")
         return body["routes"]
 
     def process_card_route(self, card):
-        status, body = self.call("POST", "/api/cards/decision-routes", {"items": [], "cards": [card]}, timeout=2)
+        status, body = self.call("POST", "/api/pod/cards/decision-routes", {"items": [], "cards": [card]}, timeout=2)
         if status not in (200, 404) or ("cards" in body and not isinstance(body["cards"], dict)):
             raise StoreError(f"the record did not provide the card's approval route ({status})")
         return body.get("cards", {}).get(card)
 
     def process_notices(self, items):
-        status, body = self.call("POST", "/api/cards/process-notices", {"items": items}, timeout=2)
+        status, body = self.call("POST", "/api/pod/cards/process-notices", {"items": items}, timeout=2)
         if status == 404:
             return {}   # An older record has no process inbox to claim these notices.
         if status != 200 or not isinstance(body.get("routes"), dict):
@@ -1133,7 +1133,7 @@ class Record:
         doc = card_document(rec)
         while True:
             at = rev if rev is not None else self.read(rec["id"])[1]
-            code, body = self.call("PUT", f"/api/cards/{rec['id']}", {"record": doc, "rev": at, "media": media or []})
+            code, body = self.call("PUT", f"/api/pod/cards/{rec['id']}", {"record": doc, "rev": at, "media": media or []})
             if code == 200:
                 rec["owner"] = body.get("owner")
                 return body["rev"]
@@ -1189,14 +1189,14 @@ class Record:
         return out
 
     def _look(self):
-        revs = {c["id"]: c["rev"] for c in self.call("GET", "/api/cards")[1]["cards"]}
+        revs = {c["id"]: c["rev"] for c in self.call("GET", "/api/pod/cards")[1]["cards"]}
         with self.lock:
             for rid in self.cache.keys() - revs.keys():
                 del self.cache[rid]
                 self.shared_map.pop(rid, None)
             moved = [rid for rid, rev in revs.items() if self.cache.get(rid, (None,))[0] != rev]
             for i in range(0, len(moved), 200):
-                for c in self.call("POST", "/api/cards/read", {"ids": moved[i:i + 200]})[1]["cards"]:
+                for c in self.call("POST", "/api/pod/cards/read", {"ids": moved[i:i + 200]})[1]["cards"]:
                     self.came_from(c)
                     versions = c["record"].get("versions") or []
                     lacking = any("views" not in v for v in versions)
@@ -1216,7 +1216,7 @@ class Record:
 
     def answers(self, card=None):
         """Every answer taken and not yet carried out or refused, oldest first."""
-        path = "/api/cards/answers"
+        path = "/api/pod/cards/answers"
         if card is not None:
             path += "?" + urllib.parse.urlencode({"card": card})
         status, body = self.call("GET", path)
@@ -1226,28 +1226,28 @@ class Record:
 
     def take(self, answer):
         """An answer this hub gives. Returns {"answer", "card", "version", "taken"} or raises Refused."""
-        code, body = self.call("POST", "/api/cards/answers", answer)
+        code, body = self.call("POST", "/api/pod/cards/answers", answer)
         if code == 404:
             raise Refused(body["error"])
         return body
 
     def answer_status(self, answer_id):
         """Read the stored outcome, including after the answer has left the waiting list."""
-        return self.call("GET", f"/api/cards/answers/{answer_id}")
+        return self.call("GET", f"/api/pod/cards/answers/{answer_id}")
 
     def refuse(self, answer_id, words):
         """Mark an answer the record took that this hub's press code refused, with the words the giver was shown."""
-        self.call("POST", f"/api/cards/answers/{answer_id}/refused", {"words": words})
+        self.call("POST", f"/api/pod/cards/answers/{answer_id}/refused", {"words": words})
 
     def who(self):
         """Who decides, the team and the deputy, in the shape of the hub's settings (with "team_order")."""
-        return self.call("GET", "/api/cards/who")[1]
+        return self.call("GET", "/api/pod/cards/who")[1]
 
     def set_deputy(self, d):
-        self.call("PUT", "/api/cards/deputy", {"deputy": d})
+        self.call("PUT", "/api/pod/cards/deputy", {"deputy": d})
 
     def corrections(self, card_type):
-        code, body = self.call("GET", f"/api/cards/corrections/{quote(card_type, safe='')}")
+        code, body = self.call("GET", f"/api/pod/cards/corrections/{quote(card_type, safe='')}")
         if code != 200:
             raise StoreError(f"the record ({self.url}) runs a version without corrections; update it first")
         return body["corrections"]
@@ -1255,8 +1255,8 @@ class Record:
     def changes(self, after=None):
         """The record's stream of changes: (event id, {"thing", "kind", "pod"}) as each is made, starting with
         (the id it starts after, None), and from `after` when given. Ends when the stream is cut."""
-        # Use /api/cards/changes (behind X-Hub-Token alongside /api/cards/*, which bypasses Cloudflare Access; ST-20109).
-        path = "/api/cards/changes" + (f"?after={after}" if after is not None else "")
+        # Use /api/pod/cards/changes (behind X-Hub-Token alongside /api/pod/cards/*, which bypasses Cloudflare Access; ST-20109).
+        path = "/api/pod/cards/changes" + (f"?after={after}" if after is not None else "")
         req = urllib.request.Request(self.url + path, headers={"X-Hub-Token": self.token, "User-Agent": "agent-approvals/1.0"})
         try:
             with urllib.request.urlopen(req, timeout=60) as r:
@@ -1287,11 +1287,11 @@ class Record:
             raise StoreError(f"the record's stream of changes ({self.url}) was cut: {e}")
 
     def delete(self, rid):
-        self.call("DELETE", f"/api/cards/{rid}")
+        self.call("DELETE", f"/api/pod/cards/{rid}")
 
     def picture(self, name):
-        """One picture in the record's picture store, via the X-Hub-Token authenticated /api/cards/files/<name> route."""
-        url = f"{self.url}/api/cards/files/{name}"
+        """One picture in the record's picture store, via the X-Hub-Token authenticated /api/pod/cards/files/<name> route."""
+        url = f"{self.url}/api/pod/cards/files/{name}"
         req = urllib.request.Request(url, headers={"X-Hub-Token": self.token, "User-Agent": "agent-approvals/1.0"})
         try:
             with urllib.request.urlopen(req, timeout=FILE_TIMEOUT) as r:
@@ -1300,14 +1300,14 @@ class Record:
             raise StoreError(f"the record ({self.url}) didn't give picture {name}: {e}")
 
     def alarm(self, payload):
-        """Deliver a hub alarm via POST /api/cards/alarm, authenticated with X-Hub-Token; fails loud on non-2xx."""
-        code, body = self.call("POST", "/api/cards/alarm", payload)
+        """Deliver a hub alarm via POST /api/pod/cards/alarm, authenticated with X-Hub-Token; fails loud on non-2xx."""
+        code, body = self.call("POST", "/api/pod/cards/alarm", payload)
         if not (200 <= code < 300):
-            raise StoreError(f"the record refused POST /api/cards/alarm: {code} {body}")
+            raise StoreError(f"the record refused POST /api/pod/cards/alarm: {code} {body}")
         return body
 
     def _policy_call(self, path, payload):
-        """POST to /api/agent/policies/* carrying X-Agent-Token (POD_DASHBOARD_AGENT_TOKEN) and X-Hub-Token."""
+        """POST to /api/pod/agent/policies/* carrying X-Agent-Token (POD_DASHBOARD_AGENT_TOKEN) and X-Hub-Token."""
         headers = {
             "X-Hub-Token": self.token,
             "X-Agent-Token": os.environ.get("POD_DASHBOARD_AGENT_TOKEN") or self.token,
@@ -1333,10 +1333,10 @@ class Record:
         return status, body
 
     def verify_policy(self, pol_id, pol_version=None, *, card_id=None, card_version=None, deputy_member=None):
-        """Verify live in the record via POST /api/agent/policies/verify-auto."""
+        """Verify live in the record via POST /api/pod/agent/policies/verify-auto."""
         payload = {"card_id": card_id, "card_version": card_version, "pol_id": pol_id,
                    "pol_version": pol_version, "deputy_member": deputy_member}
-        code, body = self._policy_call("/api/agent/policies/verify-auto", {k: v for k, v in payload.items() if v is not None})
+        code, body = self._policy_call("/api/pod/agent/policies/verify-auto", {k: v for k, v in payload.items() if v is not None})
         if code in (403, 409):
             raise Refused((body or {}).get("error") or (body or {}).get("reason") or f"Policy {pol_id} refused ({code}).")
         if code != 200:
@@ -1346,7 +1346,7 @@ class Record:
         return body
 
     def demote_policy(self, pol_id, card_id, reason, *, card_version=None, pol_version=None, by=None, by_user=None, turning_edge=None):
-        """Synchronously demote pol_id to demoted_paused via POST /api/agent/policies/undo (RQ-1721 A4)."""
+        """Synchronously demote pol_id to demoted_paused via POST /api/pod/agent/policies/undo (RQ-1721 A4)."""
         payload = {"card_id": card_id, "card_version": card_version, "pol_id": pol_id,
                    "pol_version": pol_version, "reason": reason}
         if by_user:
@@ -1355,7 +1355,7 @@ class Record:
             payload["by_member"] = by
         if turning_edge:
             payload["turning_edge"] = turning_edge
-        code, body = self._policy_call("/api/agent/policies/undo", payload)
+        code, body = self._policy_call("/api/pod/agent/policies/undo", payload)
         if code in (404, 409):
             raise Refused((body or {}).get("error") or f"The decision for {card_id} changed.")
         if code != 200:
@@ -1370,7 +1370,7 @@ class Record:
             else:
                 raise ValueError("length is required when streaming put_file")
         try:
-            return put_stream(f"{self.url}/api/cards/files/{name}",
+            return put_stream(f"{self.url}/api/pod/cards/files/{name}",
                               {"X-Hub-Token": self.token, "Content-Type": "application/octet-stream",
                                "User-Agent": "agent-approvals/1.0"},
                               data, length, timeout=FILE_TIMEOUT) == 200

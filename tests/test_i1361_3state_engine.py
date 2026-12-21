@@ -465,7 +465,7 @@ def test_record_policy_call_uses_defined_hub_timeout(monkeypatch):
     rec = store.Record("https://pods.example.test", "hub-secret")
     body = rec.verify_policy("POL-2", 2, card_id="AP-5846", deputy_member="executive-approver")
     assert body["allowed"] is True
-    assert seen["url"] == "https://pods.example.test/api/agent/policies/verify-auto"
+    assert seen["url"] == "https://pods.example.test/api/pod/agent/policies/verify-auto"
     assert seen["timeout"] == store.HUB_TIMEOUT == 30
     assert seen["hub_token"] == "hub-secret"
 

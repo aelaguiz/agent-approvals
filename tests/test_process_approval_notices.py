@@ -58,9 +58,9 @@ def test_process_notices_keep_original_refs_and_batch_around_missing_recipients(
 
     def call(method, path, body, **_):
         assert method == "POST" and set(body) == {"items"}
-        if path == "/api/cards/decision-routes":
+        if path == "/api/pod/cards/decision-routes":
             return 200, {"routes": project(body["items"])}
-        assert path == "/api/cards/process-notices"
+        assert path == "/api/pod/cards/process-notices"
         return 200, {"routes": keep(body["items"])}
 
     monkeypatch.setattr(store, "all_records", lambda **_: list(docs.values()))
@@ -124,7 +124,7 @@ def test_dashboard_voice_comment_keeps_its_original_actor_version_and_words(monk
               "detail": {"pictures": ["picture.jpg"]}}
     assert worker.carry(answer) is None
     assert worker.carry(answer) is None
-    assert calls == [("POST", "/api/cards/decision-routes", {"items": [], "cards": [rec["id"]]})] * 2
+    assert calls == [("POST", "/api/pod/cards/decision-routes", {"items": [], "cards": [rec["id"]]})] * 2
     assert rec["status"] == "question" and rec["open_question"] == {"text": "Should we start?"}
     assert rec["decision"] is None and len(rec["outbox"]) == 1
     event = rec["events"][rec["outbox"][0]["decision_event"]]
