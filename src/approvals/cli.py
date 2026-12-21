@@ -1181,22 +1181,22 @@ def cmd_recover(a):
     return rec
 
 
-def _card_actor(rec):
+def _card_actor(rec, *, asker=None):
     """A process or registered owner works outside the roster. Pod Base identifies its current terminal."""
     actor = pods.name(pods.here())
     seat = (rec.get("reach") or {}).get("seat") or {}
     if seat.get("registry_member"):
-        asker = _approval_asker(terminal=True)
+        asker = _approval_asker(terminal=True) if asker is None else asker
         return asker.get("actor") if asker.get("member") == seat["registry_member"] else None
     if actor:
         return actor
     if rec.get("asker") and not rec.get("transferred_from") and not rec.get("retired_asker"):
-        asker = _approval_asker(terminal=True)
+        asker = _approval_asker(terminal=True) if asker is None else asker
         if asker.get("member") == rec["asker"]:
             return asker.get("actor")
     if not os.environ.get("PD_PROCESS") or not seat:
         return None
-    asker = _approval_asker(terminal=True)
+    asker = _approval_asker(terminal=True) if asker is None else asker
     if asker.get("member") == os.environ.get("PD_OWNER_MEMBER"):
         return asker.get("actor")
     return None
@@ -1733,7 +1733,9 @@ def cmd_withdraw(a):
         store.event(rec, "withdrawn", text=a.why)
         core.tell_deputy(rec, f'{rec["agent"]} withdrew it: "{core.one_line(a.why)}".')
         return "ok"
-    r = store.update(a.id, fn)
+    asker = a.asker or {}
+    with store.approval_asker(asker.get("proof") if asker.get("actor") else None):
+        r = store.update(a.id, fn)
     if r != "ok":
         _die(f"{a.id} is {r}; nothing to withdraw.")
     core.refresh_and_clear(a.id)
@@ -3327,10 +3329,14 @@ def main(argv=None):
         if a.cmd in {"ask", "revise", "answer", "ack", "done", "withdraw", "transfer", "reopen", "record", "status", "note", "show", "pictures"}:
             rec = store.load(a.id)
             config.card_target(rec)
-        if a.cmd == "answer" and a.receipt is not None:
+        if a.cmd == "withdraw":
+            a.asker = _approval_asker(terminal=True) if store.hub_client() or store.record() else None
+            actor = _card_actor(rec, asker=a.asker)
+        elif a.cmd == "answer" and a.receipt is not None:
             actor = None  # The addressed seat signs its own reply.
         else:
-            actor = (_card_actor(rec) if a.cmd in {"ask", "revise", "answer", "ack", "done", "withdraw", "transfer", "reopen", "record", "status"}
+            actor = (_card_actor(rec)
+                     if a.cmd in {"ask", "revise", "answer", "ack", "done", "transfer", "reopen", "record", "status"}
                      else pods.name(pods.here()))
         acting = store.ACTOR.set(actor)
         try:

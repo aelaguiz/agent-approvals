@@ -194,6 +194,19 @@ def test_chat_asker_proof_crosses_the_hub_and_record_write_only(hubbox, monkeypa
         ("PUT", "/api/cards/AP-0001", None),
     ]
 
+    monkeypatch.setattr(cli, "_approval_asker", lambda *, terminal: {
+        "member": "M-44", "actor": "feature-lead", "proof": "withdrawal-terminal-proof",
+    })
+    monkeypatch.setattr(config, "card_target", lambda _: {})
+    monkeypatch.setattr(core, "tell_deputy", lambda *_: None)
+    monkeypatch.setattr(core, "refresh_and_clear", lambda _: None)
+    cli.main(["withdraw", saved["id"], "The request is obsolete."])
+
+    assert requests[-1] == ("PUT", "/api/cards/AP-0001", "withdrawal-terminal-proof")
+    assert writes[-1]["status"] == "withdrawn"
+    assert writes[-1]["events"][-1]["kind"] == "withdrawn"
+    assert store.ASKER_PROOF.get() is None
+
 
 def test_chat_answers_stay_on_the_card_while_reviewer_still_gets_messages():
     rec = make_rec(SAMPLES["money"])
