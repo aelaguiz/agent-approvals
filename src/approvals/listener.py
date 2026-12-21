@@ -2380,13 +2380,18 @@ class Listener:
                 continue
             rid, ref = rec["id"], item["ref"]
             key = f"{rid}:{ref}"
-            route = decisions.get(key) or routes.get(key)
+            delivery_route = routes.get(key) or {}
+            route = decisions.get(key) or delivery_route
             if (route or {}).get("obsolete"):
                 continue
+            held = delivery_route.get("reply_contact_needs_correction") is True
 
             def mark(r):
                 i = next(i for i in r["outbox"] if i["ref"] == ref)
-                if (route or {}).get("registered_asker"):
+                if held:
+                    if not core.waiting_for_reply_contact(r, i, delivery_route):
+                        return None
+                elif (route or {}).get("registered_asker"):
                     target = core.registered_asker_destination(r, i, route)
                     if i.get("alarmed_at") or not target or i.get("registered_asker_wake") == target:
                         return None
@@ -2416,7 +2421,12 @@ class Listener:
                          f"The answer is safe on the hub and will be typed in as soon as delivery works, "
                          f"or handed over when the agent runs `approvals inbox`. "
                          f"Look at {machine}'s ~/.approvals/logs/listener.log.")
-            failure = self.say_alarm(alarm, rid, ref, line, paragraph, machine, core.alarm_decision_scope(r, i, route))
+            if held:
+                paragraph = (f"{name}'s answer on {rid} ({core.one_line(r['title'])}) is waiting. "
+                             f"The card's saved reply contact needs correcting before the answer can reach "
+                             f"{core.one_line(r['agent'])}.")
+            scope = {} if held else core.alarm_decision_scope(r, i, route)
+            failure = self.say_alarm(alarm, rid, ref, line, paragraph, machine, scope)
             if record_failure is None:
                 record_failure = failure
         if record_failure is not None:

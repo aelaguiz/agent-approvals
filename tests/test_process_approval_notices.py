@@ -1,3 +1,6 @@
+import io
+import json
+import urllib.request
 from datetime import timedelta
 from hashlib import sha256
 
@@ -6,6 +9,22 @@ import pytest
 from approvals import cli, config, core, listener, router, slackapi, store
 from samples import SAMPLES
 from test_cards_store import make_rec
+
+
+def test_process_notice_inbox_capability_keeps_the_old_record_request_body(monkeypatch):
+    class Response(io.BytesIO):
+        status = 200
+
+    item = {"card": "AP-0001", "ref": "abc123"}
+
+    def only_legacy_body(request, **kwargs):
+        assert request.full_url.endswith("/api/pod/cards/process-notices")
+        assert json.loads(request.data) == {"items": [item]}
+        assert request.get_header("X-approval-seat-inbox") == "1"
+        return Response(b'{"routes": {}}')
+
+    monkeypatch.setattr(urllib.request, "urlopen", only_legacy_body)
+    assert store.Record("https://fixture.invalid", "fixture").process_notices([item]) == {}
 
 
 def test_process_notices_keep_original_refs_and_batch_around_missing_recipients(monkeypatch):

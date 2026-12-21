@@ -1017,6 +1017,9 @@ class Record:
         if path == "/api/pod/cards/decision-routes":
             req.add_unredirected_header("X-Registered-Approval-Askers", "1")
             req.add_unredirected_header("X-Retired-Approval-Owners", "1")
+        if path == "/api/pod/cards/process-notices":
+            # Older records require the exact legacy request body.
+            req.add_unredirected_header("X-Approval-Seat-Inbox", "1")
         if proof := ASKER_PROOF.get():
             if (method == "POST" and path == "/api/pod/cards") or (method == "PUT" and path.startswith("/api/pod/cards/")):
                 req.add_unredirected_header(ASKER_HEADER, proof)

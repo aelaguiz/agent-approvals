@@ -1998,7 +1998,12 @@ def overdue(records, now, decision_routes=None):
             route = decision_routes.get(f"{rec['id']}:{item['ref']}")
             if (route or {}).get("obsolete"):
                 continue
-            if registered_transfer_notice(rec, item) and (not route or route.get("registered_transfer")):
+            if (route or {}).get("reply_contact_needs_correction"):
+                if (waiting_for_reply_contact(rec, item, route)
+                        and now - store.parse(item["created"]) >= timedelta(seconds=ALARM_SECONDS)):
+                    out.append((rec, item, "the card's saved reply contact needs correcting"))
+                continue
+            if registered_transfer_recipient(rec, item, route):
                 continue  # The current signed owner can read the answer while its inbox notice waits.
             if (route or {}).get("registered_asker"):
                 target = registered_asker_destination(rec, item, route)
@@ -2143,6 +2148,13 @@ def registered_transfer_notice(rec, item):
     seat = (rec.get("reach") or {}).get("seat") or {}
     return bool(not item.get("to") and rec.get("transferred_from")
                 and (seat.get("registry_member") or rec.get("asker")))
+
+
+def waiting_for_reply_contact(rec, item, route):
+    return (route.get("reply_contact_needs_correction") is True
+            and route.get("owner_revision") == (rec.get("owner_revision") or 0)
+            and registered_transfer_notice(rec, item) and registered_unread(rec, item)
+            and not item.get("alarmed_at"))
 
 
 def registered_transfer_recipient(rec, item, route):
