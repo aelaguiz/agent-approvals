@@ -124,6 +124,7 @@ FINAL = store.SETTLED
 CLOSED = {"approved", "declined", "done", "withdrawn"}   # a reply now is about a settled request
 REPLIES = {"feedback", "answer", "comment"}
 SKIP_ON_DONE = {"decision", "again", "handed", "expired"}  # never suppresses new human REPLIES
+ASKER_NOTICES = REPLIES | {"decision", "taken_back", "expired", "bounced", "again", "handed"}
 
 
 def one_line(s):
@@ -2053,7 +2054,7 @@ def needs_job_route(rec, item):
     # The registered recipient owns the entire requester queue, including
     # a bounce or unread expiry ahead of the next human comment.
     reach = rec.get("reach") or {}
-    if (reach.get("seat") or {}).get("registry_member"):
+    if (reach.get("seat") or {}).get("registry_member") or registered_transfer_notice(rec, item):
         return True
     if registered_asker_notice(rec, item):
         return True
@@ -2098,10 +2099,8 @@ def process_comment_event(rec, item):
 
 
 def registered_asker_notice(rec, item):
-    # A bounce is asked about only while the card is bounced. Only a retired maker's route names one.
-    return (bool(rec.get("asker")) and not item.get("to")
-            and (item["kind"] in REPLIES | {"decision", "taken_back", "expired"}
-                 or item["kind"] == "bounced" and rec.get("status") == "bounced")
+    return (bool(rec.get("asker")) and not item.get("to") and item["kind"] in ASKER_NOTICES
+            and (item["kind"] != "bounced" or rec.get("status") == "bounced")
             and not rec.get("transferred_from") and not replies_in_record(rec, item))
 
 
@@ -2142,7 +2141,8 @@ def registered_tab(route):
 
 def registered_transfer_notice(rec, item):
     seat = (rec.get("reach") or {}).get("seat") or {}
-    return bool(not item.get("to") and rec.get("transferred_from") and seat.get("registry_member"))
+    return bool(not item.get("to") and rec.get("transferred_from")
+                and (seat.get("registry_member") or rec.get("asker")))
 
 
 def registered_transfer_recipient(rec, item, route):
@@ -2150,8 +2150,10 @@ def registered_transfer_recipient(rec, item, route):
             and (route or {}).get("registered_transfer")
             and route.get("owner_revision") == rec.get("owner_revision")):
         return None
-    seat = rec["reach"]["seat"]
-    if (route.get("member"), route.get("seat")) == (seat["registry_member"], pods.name(seat)):
+    seat = (rec.get("reach") or {}).get("seat") or {}
+    member = seat.get("registry_member") or rec.get("asker")
+    handle = pods.name(seat) if seat.get("registry_member") else rec.get("agent")
+    if (route.get("member"), route.get("seat")) == (member, handle):
         return route
 
 

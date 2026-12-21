@@ -2754,7 +2754,8 @@ def cmd_inbox(a):
             return set()
         return {item["ref"] for item in rec.get("outbox", []) if core.needs_job_route(rec, item)
                 and not item.get("delivered_at") and not item.get("seen_by_agent")
-                and (theirs or core.registered_asker_unread(rec, item))}
+                and (theirs or core.registered_asker_unread(rec, item)
+                     or core.registered_transfer_notice(rec, item) and core.registered_unread(rec, item))}
 
     def can_take(rec, item, own, theirs, ordinary, routes, role_here):
         if (item.get("delivered_at") or item.get("seen_by_agent") or item.get("acked_at")
@@ -2781,7 +2782,7 @@ def cmd_inbox(a):
         if rec.get("transferred_from") and not a.all:
             own = theirs = owns_transferred(rec)
             # Standalone transfers still use their saved session for future delivery.
-            if own and not ((rec.get("reach") or {}).get("seat") or {}).get("registry_member"):
+            if own and not (rec.get("asker") or ((rec.get("reach") or {}).get("seat") or {}).get("registry_member")):
                 reach.refresh(rec, me)
         for item in rec.get("outbox", []):
             if not can_take(rec, item, own, theirs, ordinary, routes, role_here):

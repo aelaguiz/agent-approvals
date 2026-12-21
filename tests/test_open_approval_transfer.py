@@ -294,20 +294,25 @@ def test_active_settled_card_allows_owner_transfer_and_refuses_non_owner(bounced
     assert card["thread_ts"] == before["thread_ts"]
 
 
-def test_transferred_registered_seat_claims_answer_via_inbox_and_blocks_non_owner(monkeypatch, capsys):
+@pytest.mark.parametrize("kind", ["decision", "bounced", "again", "handed"])
+@pytest.mark.parametrize("legacy", [False, True])
+def test_transferred_registered_seat_claims_answer_via_inbox_and_blocks_non_owner(monkeypatch, capsys, kind, legacy):
     card = {
         "id": "AP-200", "status": "approved", "agent": "area-finance",
         "transferred_from": "Product pod · designer", "owner_revision": 1, "asker": "M-20",
         "reach": {"seat": {"pod": "area", "copy": "finance", "registry_member": "M-20"}, "agent": "area-finance", "earlier_ids": []},
         "versions": [{"n": 1}, {"n": 2}],
         "events": [],
-        "outbox": [{"kind": "decision", "ref": "abc123", "text": "[Approvals] AP-200 approved.", "created": store.iso()}],
+        "outbox": [{"kind": kind, "ref": "abc123", "text": "[Approvals] AP-200 notice.", "created": store.iso()}],
     }
+    if kind == "bounced":
+        card["status"] = "bounced"
+    if legacy:
+        del card["reach"]["seat"]["registry_member"]
     route = {
         "AP-200:abc123": {
             "registered_transfer": True, "member": "M-20", "seat": "area-finance",
-            "machine": "box-1", "terminal": "term-fin", "pane": "w1:p1",
-            "provider_session": "sid-fin", "owner_revision": 1,
+            "owner_revision": 1,
         }
     }
     monkeypatch.setattr(store, "waiting_records", lambda: [deepcopy(card)])
@@ -339,7 +344,7 @@ def test_transferred_registered_seat_claims_answer_via_inbox_and_blocks_non_owne
     monkeypatch.setattr(cli, "_approval_asker", lambda **kw: {"member": "M-20", "actor": "area-finance", "proof": "p"})
     before = deepcopy(card["reach"])
     cli.main(["inbox"])
-    assert "[Approvals] AP-200 approved." in capsys.readouterr().out
+    assert "[Approvals] AP-200 notice." in capsys.readouterr().out
     assert card["outbox"][0]["delivered_via"] == "inbox"
     assert card["outbox"][0]["claimed_by"] == "sid-fin-2"
     assert card["reach"] == before
