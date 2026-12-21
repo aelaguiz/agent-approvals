@@ -74,7 +74,7 @@ def test_machine_polls_share_swept_routes_but_delivery_checks_the_exact_ref(hubb
         records.append(rec)
         return {"card": card, "ref": rec["outbox"][0]["ref"]}
 
-    def project(items, *, from_record=False, wake_seats=False):
+    def project(items, *, from_record=False):
         lookups.append(items)
         return {f"{item['card']}:{item['ref']}": process if item == first else job for item in items}
 
@@ -298,7 +298,7 @@ def test_dispatch_leaves_a_registered_seat_notice_for_the_records_delivery_queue
     worker.deliver_due()
     assert payloads == [
         {"items": candidates, "seat_inbox": True},
-        {"items": candidates, "seat_inbox": True, "wake_seats": True},
+        {"items": candidates, "seat_inbox": True},
     ]
     assert worker.due_routes([rec]) == routes
     assert worker.deliveries.empty()

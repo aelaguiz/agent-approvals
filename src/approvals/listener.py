@@ -1151,7 +1151,7 @@ class Listener:
         records = store.all_records(shared=True)
         deliverable = store.delivery_records(records)
         candidates = core.decision_candidates(deliverable)
-        routes = store.decision_routes(candidates, wake_seats=True)
+        routes = store.decision_routes(candidates)
         keys = (f"{item['card']}:{item['ref']}" for item in candidates)
         self.swept_routes = {key: routes.get(key) for key in keys}
         process_items = [
