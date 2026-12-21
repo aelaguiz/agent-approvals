@@ -2745,7 +2745,15 @@ def cmd_inbox(a):
         return _owns_card(rec, me)
 
     def registered_transfer_here(rec, item, route):
-        return signed_as(core.registered_transfer_recipient(rec, item, route))
+        if route is not None:
+            return signed_as(core.registered_transfer_recipient(rec, item, route))
+        # Older records omit inbox routes. Keep the signed owner's manual read
+        # available while an explicit hold or an unavailable lookup stays closed.
+        if not (seat_signed and core.registered_transfer_notice(rec, item)
+                and item["kind"] in core.REQUESTER_INBOX_NOTICES and core.registered_unread(rec, item)):
+            return False
+        seat = (rec.get("reach") or {}).get("seat")
+        return (seat_signed[1] == (pods.name(seat) or rec.get("agent")) and owns_transferred(rec))
 
     def route_refs(rec, theirs):
         # A retired maker's notices route to another seat, so a signed session asks about every card's unread ones.

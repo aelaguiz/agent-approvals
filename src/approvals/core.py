@@ -124,7 +124,8 @@ FINAL = store.SETTLED
 CLOSED = {"approved", "declined", "done", "withdrawn"}   # a reply now is about a settled request
 REPLIES = {"feedback", "answer", "comment"}
 SKIP_ON_DONE = {"decision", "again", "handed", "expired"}  # never suppresses new human REPLIES
-ASKER_NOTICES = REPLIES | {"decision", "taken_back", "expired", "bounced", "again", "handed"}
+REQUESTER_INBOX_NOTICES = {"taken_back", "expired", "bounced", "again", "handed"}
+ASKER_NOTICES = REPLIES | {"decision"} | REQUESTER_INBOX_NOTICES
 
 
 def one_line(s):

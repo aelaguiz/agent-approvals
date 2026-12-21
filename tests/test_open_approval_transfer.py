@@ -294,9 +294,11 @@ def test_active_settled_card_allows_owner_transfer_and_refuses_non_owner(bounced
     assert card["thread_ts"] == before["thread_ts"]
 
 
-@pytest.mark.parametrize("kind", ["decision", "bounced", "again", "handed"])
+@pytest.mark.parametrize("kind", ["decision", "expired", "taken_back", "bounced", "again", "handed"])
 @pytest.mark.parametrize("legacy", [False, True])
-def test_transferred_registered_seat_claims_answer_via_inbox_and_blocks_non_owner(monkeypatch, capsys, kind, legacy):
+@pytest.mark.parametrize("route_mode", ["verified", "old_record", "held", "lookup_failed", "held_on_repeat"])
+def test_transferred_registered_seat_claims_answer_via_inbox_and_blocks_non_owner(
+        monkeypatch, capsys, kind, legacy, route_mode):
     card = {
         "id": "AP-200", "status": "approved", "agent": "area-finance",
         "transferred_from": "Product pod · designer", "owner_revision": 1, "asker": "M-20",
@@ -309,17 +311,12 @@ def test_transferred_registered_seat_claims_answer_via_inbox_and_blocks_non_owne
         card["status"] = "bounced"
     if legacy:
         del card["reach"]["seat"]["registry_member"]
-    route = {
-        "AP-200:abc123": {
-            "registered_transfer": True, "member": "M-20", "seat": "area-finance",
-            "owner_revision": 1,
-        }
-    }
+    key = "AP-200:abc123"
+    verified = {key: {"registered_transfer": True, "member": "M-20", "seat": "area-finance", "owner_revision": 1}}
+    held = {key: {"registered_transfer": True, "reply_contact_needs_correction": True, "owner_revision": 1}}
+    routes = {"verified": verified, "old_record": {}, "held": held, "lookup_failed": {key: {}}, "held_on_repeat": {}}
     monkeypatch.setattr(store, "waiting_records", lambda: [deepcopy(card)])
-    monkeypatch.setattr(store, "decision_routes", lambda items: {
-        f"{it['card']}:{it['ref']}": route[f"{it['card']}:{it['ref']}"]
-        for it in items if f"{it['card']}:{it['ref']}" in route
-    })
+    monkeypatch.setattr(store, "decision_routes", lambda items: routes[route_mode])
     monkeypatch.setattr(store, "update", lambda _, change: change(card))
     monkeypatch.setattr(store, "reviewer", lambda: None)
     monkeypatch.setattr(store, "deputy", lambda: None)
@@ -337,14 +334,24 @@ def test_transferred_registered_seat_claims_answer_via_inbox_and_blocks_non_owne
     assert "No approval answers waiting" in capsys.readouterr().out
     assert not card["outbox"][0].get("delivered_at")
 
-    # The new owner's signed seat claims it from a session the route doesn't name, on another machine, outside a tab.
+    # The recorded owner can claim in a new session. A legacy row without a member also needs the existing seat match.
     monkeypatch.setattr(reach, "capture", lambda agent=None: {
-        "agent": "Finance", "machine": "box-2", "session_id": "sid-fin-2", "seat": None,
+        "agent": "Finance", "machine": "box-2", "session_id": "sid-fin-2",
+        "seat": card["reach"]["seat"] if legacy and route_mode != "verified" else None,
     })
     monkeypatch.setattr(cli, "_approval_asker", lambda **kw: {"member": "M-20", "actor": "area-finance", "proof": "p"})
+    if route_mode == "held_on_repeat":
+        assert routes[route_mode] == {}
+        repeat = iter(({}, held))
+        monkeypatch.setattr(store, "decision_routes", lambda items: next(repeat))
     before = deepcopy(card["reach"])
     cli.main(["inbox"])
-    assert "[Approvals] AP-200 notice." in capsys.readouterr().out
+    printed = capsys.readouterr().out
+    if route_mode != "verified" and not (route_mode == "old_record" and kind != "decision"):
+        assert "No approval answers waiting" in printed
+        assert not card["outbox"][0].get("delivered_at")
+        return
+    assert "[Approvals] AP-200 notice." in printed
     assert card["outbox"][0]["delivered_via"] == "inbox"
     assert card["outbox"][0]["claimed_by"] == "sid-fin-2"
     assert card["reach"] == before
