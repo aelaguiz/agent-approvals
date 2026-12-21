@@ -149,3 +149,16 @@ def test_the_continuing_session_sees_the_askers_waiting_answers_in_its_inbox(tmp
     monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "cont")
     cli.main(["inbox", "--agent", "Someone else"])
     assert '"make it shorter"' in capsys.readouterr().out
+
+
+def test_claude_transcript_skips_a_missing_symlink_target(tmp_path, monkeypatch):
+    home = tmp_path / ".claude"
+    monkeypatch.setattr(transcripts, "claude_config_dirs", lambda: [home])
+    broken = home / "projects" / "old" / "sid.jsonl"
+    broken.parent.mkdir(parents=True)
+    broken.symlink_to(tmp_path / "unmounted" / "sid.jsonl")
+    assert transcripts.claude_transcript("sid") is None
+    current = home / "projects" / "current" / "sid.jsonl"
+    current.parent.mkdir()
+    current.write_text("")
+    assert transcripts.claude_transcript("sid") == str(current)

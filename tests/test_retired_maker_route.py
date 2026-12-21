@@ -124,11 +124,12 @@ def test_a_decision_the_process_already_handled_is_not_redelivered():
 
 @pytest.mark.parametrize("who, reads", [
     ((OWNER, "owner-seat", "t-2", "new-mac", "p-2", "owner-session"), True),
-    ((OWNER, "owner-seat", "t-1", "new-mac", "p-1", "earlier-owner-session"), False),
+    ((OWNER, "owner-seat", "t-1", "other-mac", None, "earlier-owner-session"), True),
     ((MAKER, "maker-seat", "t-0", "old-mac", "p-0", "maker-session"), False),
     (("M-7", "other-seat", "t-7", "new-mac", "p-7", "other-session"), False),
-], ids=["current owner", "owner's old session", "departed maker", "unrelated seat"])
-def test_only_the_owners_current_session_reads_it_from_its_inbox(monkeypatch, capsys, who, reads):
+    (("M-7", "owner-seat", "t-7", "new-mac", "p-7", "other-session"), False),
+], ids=["current owner", "owner's other session", "departed maker", "unrelated seat", "seat name without its member"])
+def test_only_the_owners_signed_seat_reads_it_from_its_inbox(monkeypatch, capsys, who, reads):
     rec, item = bounced_card()
     other = make_rec(SAMPLES["reply"], id="AP-0002", asker="M-5", reach={"session_id": "s-5", "machine": "m-5"})
     core.enqueue(other, "feedback", "Not for this seat")
@@ -136,7 +137,8 @@ def test_only_the_owners_current_session_reads_it_from_its_inbox(monkeypatch, ca
     member, actor, terminal, machine, pane, session = who
     me = {"session_id": session, "herdr_pane": pane, "machine": machine, "agent": actor, "runtime": "codex"}
     monkeypatch.setattr(reach, "capture", lambda _agent: me)
-    monkeypatch.setattr(cli, "_approval_asker", lambda **kw: {"member": member, "actor": actor, "terminal": terminal})
+    monkeypatch.setattr(cli, "_approval_asker",
+                        lambda **kw: {"member": member, "actor": actor, "terminal": terminal, "proof": "p"})
     monkeypatch.setattr(store, "waiting_records", lambda: list(records.values()))
     opened = []
     monkeypatch.setattr(store, "update", lambda rid, apply: (opened.append(rid), apply(records[rid]))[1])

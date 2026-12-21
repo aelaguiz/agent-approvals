@@ -222,8 +222,13 @@ def test_registry_transfer_reaches_current_session(hub, record, slack, monkeypat
     assert len(notices) == (2 if first else 1)
     for item in notices:
         routes[f"{RID}:{item['ref']}"] = target
+    waiting = store.load(RID)
+    assert core.to_deliver([waiting], hub.me, decision_routes=routes, inbox_wakes=False) == ([], [])
     for item in notices:
         hub.deliver_due()
         assert (RID, item["ref"]) in hub.in_flight
         hub.deliver_one(RID, item["ref"])
-    assert sent == [("pods", "w5:p1", item["text"]) for item in notices]
+    assert sent == [("pods", "w5:p1", "[Approvals] An answer is waiting. Run `approvals inbox` to read it.")
+                    for _ in notices]
+    assert all(not item.get("delivered_at") and not item.get("job_decision_target")
+               for item in store.load(RID)["outbox"] if not item.get("to"))

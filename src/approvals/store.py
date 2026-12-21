@@ -291,7 +291,7 @@ def all_records(shared=False, *, open_only=False, wait=False):
     return records
 
 
-def decision_routes(items, *, from_record=False, warnings=False):
+def decision_routes(items, *, from_record=False, warnings=False, wake_seats=False):
     """Unknown routes hold these direct decisions while other deliveries keep moving."""
     if not items:
         return {}
@@ -302,7 +302,10 @@ def decision_routes(items, *, from_record=False, warnings=False):
     for i in range(0, len(items), 200):
         batch = items[i:i + 200]
         try:
-            routes.update(source.decision_routes(batch, warnings=True) if warnings else source.decision_routes(batch))
+            options = {"warnings": True} if warnings else {}
+            if wake_seats and isinstance(source, Record):
+                options["wake_seats"] = True
+            routes.update(source.decision_routes(batch, **options))
         except (StoreError, ValueError) as error:
             log.warning("Approval decision routing unavailable: %s", error)
             routes.update({f"{item['card']}:{item['ref']}": {} for item in batch})
@@ -1106,8 +1109,12 @@ class Record:
             raise FileNotFoundError(f"no request {rid}")
         return self.came_from(body), body["rev"]
 
-    def decision_routes(self, items, *, warnings=False):
-        payload = {"items": items, **({"warnings": True} if warnings else {})}
+    def decision_routes(self, items, *, warnings=False, wake_seats=False):
+        payload = {"items": items, "seat_inbox": True}
+        if warnings:
+            payload["warnings"] = True
+        if wake_seats:
+            payload["wake_seats"] = True
         status, body = self.call("POST", "/api/pod/cards/decision-routes", payload, timeout=15)
         if status != 200 or not isinstance(body.get("routes"), dict):
             raise StoreError(f"the record did not provide approval decision routes ({status})")

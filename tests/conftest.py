@@ -2,6 +2,7 @@ import importlib
 import ipaddress
 import json
 import socket
+import subprocess
 from types import SimpleNamespace
 
 import pytest
@@ -89,4 +90,13 @@ def tmp_home(tmp_path, monkeypatch):
     # test_run4898_submit_primitive_gate.py tests _enforce_submit_prep_gate directly.
     from approvals import cli
     monkeypatch.setattr(cli, "_enforce_submit_prep_gate", lambda card, a: None)
+    # Tests that claim a signed seat supply fixture proof. Never ask the launching seat for its proof.
+    real_run = subprocess.run
+
+    def run(command, *args, **kwargs):
+        if isinstance(command, list) and command[:2] == ["pd", "_approval-asker"]:
+            return subprocess.CompletedProcess(command, 1, stdout="")
+        return real_run(command, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", run)
     return tmp_path
