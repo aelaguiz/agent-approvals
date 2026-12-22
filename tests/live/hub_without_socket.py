@@ -19,7 +19,7 @@ def main():
         raise SystemExit(f"these settings name {config.hub()} as the hub, not {config.machine()}")
     L = listener.Listener()
     hub.serve()
-    for every, fn in ((5, L.poll_once), (L.s["sweep_seconds"], L.sweep)):
+    for every, fn in ((5, L.poll_once), (L.s["sweep_seconds"], L.sweep), (5, L.release_held)):
         threading.Thread(target=L.loop, args=(every, fn), daemon=True).start()
     threading.Thread(target=L.delivery_worker, daemon=True).start()
     logging.getLogger("approvals").info("test hub up on %s, without the Slack connection", config.machine())

@@ -68,6 +68,8 @@ def _card_ref(rec):
     """Slack permalink when posted, or plain card ID flagged unlinked when thread_ts is missing."""
     if rec.get("thread_ts"):
         return f"<{slackapi.message_url(rec['thread_ts'], **config.channel_args(rec))}|{rec['id']}>"
+    if rec.get("held") and (url := cards.review_url(rec)):   # settled before the approver saw it, so never posted
+        return f"<{url}|{rec['id']}>"
     if rec.get("post_uncertain"):
         return f"{rec['id']} _(Slack link unavailable; post uncertain)_"
     return f"{rec['id']} _(Slack link unavailable)_"
@@ -521,7 +523,7 @@ def summary(d, since, records, until=None):
             label, group = _what_he_did(r, c["version"])
             counts[group] += 1
             line += f" · {label}"
-        if rlink := cards.review_link(r):
+        if not r.get("held") and (rlink := cards.review_link(r)):
             line += f" · {rlink}"
         owner = cards.owner_line(r, visual=True)
         groups.setdefault(owner, []).append(f"• {line}")

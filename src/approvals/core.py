@@ -170,7 +170,7 @@ def enqueue(rec, kind, text, react_ts=None, to=None, member=None, by=None, decis
 def tell_deputy(rec, news, *, kind="deputy"):
     """Every card reaches the deputy, which makes its own call on each: when it's posted, at each new version, with
     everything the approver says or does on it other than a plain yes (which it reads from the record), and when its
-    agent withdraws it. Nothing waits on the deputy. TEST cards reach only a deputy set up in a test run, and the
+    agent withdraws it. A new card can wait a set time for its call (hold.py). TEST cards reach only a deputy set up in a test run, and the
     deputy's own cards don't come back to it."""
     d = store.deputy()
     if rec.get("target") is not None or not d or bool(rec.get("test")) != bool(d.get("test")):

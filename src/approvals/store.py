@@ -169,7 +169,7 @@ class ExistingSubmission(Refused):
     def __init__(self, record):
         self.record = record
         rid = record["id"]
-        if record.get("thread_ts"):
+        if record.get("thread_ts") or record.get("held") or record.get("to_post"):
             next_step = f"See `approvals show {rid}` or `approvals list --open`."
         else:
             next_step = f"Check Slack for the original post and attach it with `approvals recover {rid}`."
@@ -652,7 +652,8 @@ def _check_submit_key(rec, records):
         if existing.get("status") == "withdrawn":
             continue
         same_set = bool(rec.get("set_id") and rec["set_id"] == existing.get("set_id"))
-        retrying = not existing.get("thread_ts") or existing.get("status") not in ("done", "declined", "withdrawn") and (
+        placed = existing.get("thread_ts") or existing.get("held") or existing.get("to_post")   # nothing left to submit
+        retrying = not placed or existing.get("status") not in ("done", "declined", "withdrawn") and (
             same_set or (existing.get("created") and parse(existing["created"]) >= cutoff))
         if not retrying and existing.get("status") not in IN_PROGRESS:
             continue
@@ -671,7 +672,7 @@ def _check_submit_key(rec, records):
             if retrying:
                 changed = changed or existing
             continue
-        if existing.get("thread_ts") and not same_set and _decision_target(rec):
+        if placed and not same_set and _decision_target(rec):
             raise Refused(f"This exact card was already created as {existing['id']}. "
                           f"Use `approvals show {existing['id']}` to open it.")
         raise ExistingSubmission(existing)
@@ -703,6 +704,8 @@ def local_create(rec_without_id, media=None):
             _check_submit_key(rec_without_id, existing)
         if clock:
             clock.check("reading the open cards")
+        from . import hold
+        hold.start(rec_without_id)
         if held:
             return held.create(rec_without_id, media)
         rid = new_id()
@@ -810,7 +813,7 @@ def local_names(days, *, channel=None, test=False, exclude=None):
     targets = config.targets() if channel else {}
     names = {}
     for rec in sorted(local_all(shared=True), key=lambda r: (r["created"], r["id"]), reverse=True):
-        if (not rec.get("thread_ts") or rec["id"] == exclude or bool(rec.get("test")) != test
+        if (not (rec.get("thread_ts") or rec.get("held")) or rec["id"] == exclude or bool(rec.get("test")) != test
                 or parse(rec["created"]) < cutoff or channel and targets[rec.get("target")]["channel"] != channel):
             continue
         card = rec["versions"][-1]["card"]

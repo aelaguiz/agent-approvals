@@ -18,7 +18,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from uuid import uuid4
 
-from . import cards, clock_guard, config, core, goal_guard, journey, pictures, pods, reach, reader, slackapi, store, transcripts
+from . import cards, clock_guard, config, core, goal_guard, hold, journey, pictures, pods, reach, reader, slackapi, store, transcripts
 
 
 log = logging.getLogger(__name__)
@@ -656,6 +656,49 @@ def _evidence_file(item):
         return None, None
 
 
+def _park(card, version):
+    """Upload what the card's thread will show without sharing it: the hub posts it with the card, from any machine."""
+    with ExitStack() as maps:
+        shown = [[key, slackapi.upload_private_image(path, card["title"])] for key, path in _picture_files(card, maps)]
+    kept = []
+    clips = [card["video"]] if card.get("video") and not version.get("video_url") else []
+    clips += [path for key, path in cards.embedded_videos(card) if not (version.get("videos") or {}).get(key)]
+    for path in clips:
+        kept.append({"file": slackapi.upload_private_image(path, card["title"]), "name": Path(path).name,
+                     "title": card["title"], "comment": "The video, to play here."})
+    for item in cards.evidence_items(card.get("evidence")):
+        path, label = _evidence_file(item)
+        kept.append({"file": slackapi.upload_private_image(path, label or path.name), "name": path.name,
+                     "title": label or path.name, "comment": label} if path else {"text": item})
+    return shown, kept
+
+
+def _file_held(rec):
+    """Finish a version of a card the approver doesn't see yet: its page, and what its thread will need, kept for the
+    hub to post. The deputy is told last, so it finds everything in place."""
+    rid, v = rec["id"], rec["versions"][-1]
+    problem = None
+    try:
+        _publish_journey(dict(rec, link=rec.get("link") or cards.review_url(rec)), v["n"])
+        shown, kept = _park(v["card"], v)
+        store.update(rid, lambda r: hold.park(r, shown, kept) if len(r["versions"]) == v["n"] else None)
+    except Exception as e:
+        problem = e
+    rec = store.update(rid, lambda r: (core.ensure_submitted(r), r)[1])
+    if problem:
+        print(f"{rid} is filed, but its pictures or evidence could not be saved for its Slack thread "
+              f"({core.one_line(problem)}). Post it again with `approvals revise {rid} <card.json>`.", file=sys.stderr)
+    return rec
+
+
+def _held_line(rec):
+    if not rec.get("held"):
+        return f"{rec['id']} v{len(rec['versions'])} is filed and on its way to {core.who(rec)}'s channel."
+    return (f"{rec['id']} v{len(rec['versions'])} is filed. The approver's deputy reads it first, and {core.who(rec)} sees it only if "
+            f"the deputy leaves it for them or hasn't answered by {cards.when(store.parse(rec['held']['until']))}. "
+            f"The answer reaches you here either way.")
+
+
 def _post_evidence(rec, evidence):
     for item in cards.evidence_items(evidence):
         path, label = _evidence_file(item)
@@ -902,6 +945,12 @@ def _submit_one(card, a, set_pos, thread=None):
             f"{e} — the hub may still have saved the card. Submit the same card again once: if it was saved, "
             f"that finds it and says how to get it to Slack."
         ) from e
+    if hold.unposted(rec):
+        rec = _file_held(rec)
+        print(rec["id"])
+        print(cards.review_url(rec) or "")
+        print(_held_line(rec), file=sys.stderr)
+        return rec
     try:
         ts = slackapi.post(cards.card_blocks(rec, 1, "open"), cards.card_text(rec, 1), **config.channel_args(rec))
     except Exception as exc:
@@ -1046,35 +1095,6 @@ def _attach_slack_receipt(rid, ts, link=None):
     ) from last_err
 
 
-def _extract_slack_card_ids(root):
-    """Extract structured approval card IDs from Slack Block Kit metadata (never free-text mentions)."""
-    ids = set()
-    for block in root.get("blocks") or []:
-        if not isinstance(block, dict):
-            continue
-        bid = str(block.get("block_id") or "")
-        if m := re.match(r"^ap\|([A-Z]+-\d+)\|", bid):
-            ids.add(m.group(1))
-        if block.get("type") == "actions":
-            for el in block.get("elements") or []:
-                if not isinstance(el, dict):
-                    continue
-                for field in (el.get("action_id"), el.get("value")):
-                    if m := re.match(r"^([A-Z]+-\d+)\|\d+\|", str(field or "")):
-                        ids.add(m.group(1))
-                for opt in el.get("options") or []:
-                    if isinstance(opt, dict):
-                        if m := re.match(r"^([A-Z]+-\d+)\|\d+\|", str(opt.get("value") or "")):
-                            ids.add(m.group(1))
-        elif block.get("type") == "context":
-            for el in block.get("elements") or []:
-                if isinstance(el, dict):
-                    txt = str(el.get("text") or "").strip()
-                    if m := re.match(r"^(?:<[^|>]+\|)?([A-Z]+-\d+)(?:>)?\s*·\s*v\d+\b", txt):
-                        ids.add(m.group(1))
-    return ids
-
-
 def _verify_slack_root_for_card(rec, ts):
     """Verify via Slack that `ts` is a root message in `rec`'s expected channel and structurally belongs to `rec['id']`."""
     rid = rec["id"]
@@ -1102,7 +1122,7 @@ def _verify_slack_root_for_card(rec, ts):
         raise store.Refused(
             f"Slack message ts={ts} is in channel {msg_channel}, expected {expected_channel} for {rid}; refusing to attach."
         )
-    found_ids = _extract_slack_card_ids(root)
+    found_ids = cards.posted_ids(root)
     if found_ids != {rid}:
         raise store.Refused(
             f"Slack message ts={ts} does not structurally belong to {rid} (found card IDs: {sorted(found_ids) or 'none'}); "
@@ -1125,6 +1145,10 @@ def cmd_recover(a):
         _clear_pending_receipt(rid)
         print(rec["id"])
         print(rec.get("link") or "")
+        return rec
+
+    if hold.unposted(rec):
+        print(_held_line(rec))
         return rec
 
     saved_ts = saved.get("ts")
@@ -1255,10 +1279,18 @@ def cmd_ask(a):
             rec["card_dirty"] = True
         core.mark_acked(rec)
         store.event(rec, "question", text=a.question)
-        return rec, send, len(rec["events"]) - 1
+        asked = len(rec["events"]) - 1
+        if hold.unposted(rec):
+            hold.park_post(rec, *said(rec), asked, broadcast=True)
+        return rec, send, asked
+
+    def said(rec):
+        return cards.question_blocks(rec, a.question), f"{cards.signed(rec)} asks: {a.question}"
     rec, send, asked = store.update(a.id, fn)
-    blocks = cards.question_blocks(rec, a.question)
-    text = f"{cards.signed(rec)} asks: {a.question}"
+    if hold.unposted(rec):
+        print(f"Your question is on {a.id}. {_held_line(rec)}")
+        return
+    blocks, text = said(rec)
     ts = slackapi.post(blocks, text, thread_ts=rec["thread_ts"], broadcast=True, **config.channel_args(rec))
 
     def posted(r):
@@ -1535,6 +1567,7 @@ def cmd_revise(a):
         core.settle(r)
         hours = card.get("deadline_hours") or cards.TYPES[card["type"]]["hours"]
         r["deadline"] = store.iso(core.target_deadline(store.now(), hours, r.get("target")))
+        hold.restart(r)
         r["title"] = card["title"]
         r["card_dirty"] = True
         store.event(r, "revised", version=n)
@@ -1580,6 +1613,9 @@ def _post_saved_revision(rec, n, saved, post_once):
     prev = rec["versions"][n - 2]
     card = rec["versions"][n - 1]["card"]
     answer = saved["answer"]
+    if hold.unposted(rec):
+        print(_held_line(_file_held(rec)))
+        return
     _publish_journey(rec, n, post_once)
     if rec.get("thread_ts"):
         if saved["had_thread"] and saved["reply"] and not any(v.get("settled_status") for v in rec["versions"][:-1]):
@@ -1790,7 +1826,14 @@ def cmd_status(a):
     rec = store.load(a.id)
     if a.text and kind == "on_you":
         # It waits on the approver: the thread says so, as a question would.
-        slackapi.note(rec["thread_ts"], f"⏳ {cards.signed(rec)} is waiting on you: {a.text}", **config.channel_args(rec))
+        line = f"⏳ {cards.signed(rec)} is waiting on you: {a.text}"
+        if rec.get("thread_ts"):
+            slackapi.note(rec["thread_ts"], line, **config.channel_args(rec))
+        else:
+            def needs_him(r):   # the deputy settled it before he saw it, and now it needs him
+                hold.let_go(r, "waiting on the approver")
+                hold.park_post(r, [cards.md(cards.esc(line))], line, None)
+            store.update(a.id, needs_him)
     print(f"{a.id}: the card shows it" + (" and the morning list counts it as waiting on the approver." if a.text and kind == "on_you" else
                                           " and keeps it off the approver's morning list until a later line." if a.text and kind == "waiting" else "."))
 
@@ -2018,9 +2061,15 @@ def cmd_note(a):
     if len(text) > 2900:
         _die(f"The note is {len(text)} characters; one Slack post shows about 2,900, so cut it.")
     rec = store.load(a.id)
-    ts = slackapi.post(cards.note_blocks(rec, name, text, store.now()), f"{name}: {text}", thread_ts=rec["thread_ts"], **config.channel_args(rec))
-    store.update(a.id, lambda r: store.event(r, "review_note", by=name, text=text, ts=ts))
-    print(f"Your note is in the thread of {a.id}.")
+    blocks, line = cards.note_blocks(rec, name, text, store.now()), f"{name}: {text}"
+    ts = slackapi.post(blocks, line, thread_ts=rec["thread_ts"], **config.channel_args(rec)) if rec.get("thread_ts") else None
+
+    def noted(r):
+        store.event(r, "review_note", by=name, text=text, ts=ts)
+        if not ts:
+            hold.park_post(r, blocks, line, len(r["events"]) - 1)
+    store.update(a.id, noted)
+    print(f"Your note is in the thread of {a.id}." if ts else f"Your note is on {a.id}, and goes in its thread if the card is posted.")
 
 
 def _mode(d):
@@ -2051,7 +2100,7 @@ def cmd_deputy(a):
             _die("Read missed reviews from the deputy's current session.")
         for rec in store.all_records(shared=True, open_only=True):
             n = len(rec["versions"])
-            if (not n or rec["status"] not in ("pending", "question") or not rec.get("thread_ts")
+            if (not n or rec["status"] not in ("pending", "question") or not (rec.get("thread_ts") or rec.get("held"))
                     or rec.get("target") is not None or bool(rec.get("test")) != bool(d.get("test"))
                     or (core.deputy_asked(d, rec) if core.appointed_deputy(d)
                         else (rec.get("reach") or {}).get("session_id") == me["session_id"])
@@ -2394,6 +2443,10 @@ def cmd_pictures(a):
     v = rec["versions"][-1]
     files = ([("image", v["image_file_id"])] if v.get("image_file_id") else []) + [
         (key, ref) for key, ref in (v.get("files") or {}).items() if not key.endswith(":card")]   # skip the carousel's fitted copies
+    parked = rec.get("parked") or {}
+    if parked.get("version") == v["n"]:   # not in Slack yet: its evidence files, which its thread will show
+        files += [(f"evidence-{i}-{Path(item['name']).stem}", item["file"])
+                  for i, item in enumerate(parked["evidence"], 1) if "file" in item]
     seen = {key for key, _ in files}
     media_files = [
         (key, name) for key, name in (v.get("media") or {}).items()

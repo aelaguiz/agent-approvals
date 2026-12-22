@@ -1,0 +1,204 @@
+"""A new card stays unposted until the deputy leaves it for the approver, a person answers it, or the wait runs out."""
+import json
+from datetime import timedelta
+from pathlib import Path
+
+import pytest
+
+from approvals import cards, cli, config, core, digest, hold, listener, slackapi, store
+from samples import SAMPLES, SCREEN
+from test_deputy import APPROVER, as_session, be_deputy, call, to
+from test_kinds import slack  # noqa: F401 (a fixture)
+
+RID = "AP-0001"
+
+
+@pytest.fixture
+def held(monkeypatch, slack, tmp_path):
+    """A workspace that holds cards, with the deputy on; returns a function that submits or revises a card."""
+    settings = json.loads(config.CONFIG.read_text())
+    config.CONFIG.write_text(json.dumps(dict(settings, hold_minutes=15)))
+    be_deputy(live=True)
+    sent = {"posts": [], "files": [], "notes": [], "private": []}
+
+    def post(blocks, text, thread_ts=None, broadcast=False, channel_id=None, sender=None, **kw):
+        sent["posts"].append({"thread": thread_ts, "text": text, "blocks": blocks, "channel": channel_id})
+        return f"100.{len(sent['posts'])}"
+
+    def private(path, title):
+        sent["private"].append(str(path))
+        return f"F{len(sent['private'])}"
+
+    def download(file_id, folder, name):
+        path = Path(folder) / f"{name}.png"
+        path.write_bytes(file_id.encode())
+        return path
+    monkeypatch.setattr(slackapi, "post", post)
+    monkeypatch.setattr(slackapi, "upload_private_image", private)
+    monkeypatch.setattr(slackapi, "download", download)
+    monkeypatch.setattr(slackapi, "note", lambda ts, text, **kw: sent["notes"].append((ts, text)) or "101.1")
+    monkeypatch.setattr(slackapi, "upload_to_thread", lambda path, ts, title, comment=None, **kw: sent["files"].append((ts, title)))
+    monkeypatch.setattr(slackapi, "upload_pictures_to_thread",
+                        lambda items, ts, comment, **kw: [{"id": Path(p).read_text(), "url": "u"} for p, _ in items])
+    monkeypatch.setattr(slackapi, "permalink", lambda ts, **kw: f"https://slack.test/{ts}")
+    monkeypatch.setattr(slackapi, "history", lambda oldest, **kw: [])
+    monkeypatch.setattr(slackapi, "update", lambda *a, **kw: None)
+
+    def put(sample="budget", revise=False, args=(), **fields):
+        as_session(monkeypatch, "sid-a", agent="Pricing")
+        path = tmp_path / "card.json"
+        path.write_text(json.dumps(dict(SAMPLES[sample], **fields)))
+        cli.main(["revise", RID, str(path), *args] if revise else ["submit", str(path), *args])
+        as_session(monkeypatch, "sid-dep")
+        return store.load(RID)
+    put.sent = sent
+    put.hub = listener.Listener()
+    return put
+
+
+def later(monkeypatch, minutes):
+    now = store.now()
+    monkeypatch.setattr(store, "now", lambda: now + timedelta(minutes=minutes))
+
+
+def test_a_card_the_deputy_approves_or_sends_back_is_never_posted(held):
+    rec = held()
+    assert rec["held"] and not rec["thread_ts"] and to(RID, "deputy")[0]["kind"] == "posted"
+    held.hub.release_held()
+    call(RID, "--approve", "--version", "1", "--why", "Routine.")
+    held.hub.release_held()
+    rec = store.load(RID)
+    assert rec["status"] == "approved" and to(RID)[-1]["kind"] == "decision" and held.sent["posts"] == []
+    # What its agent does next stays off his channel too.
+    cli.main(["ack", RID, "Doing it now."])
+    cli.main(["done", RID, "It is live."])
+    held.hub.release_held()
+    assert held.sent["posts"] == [] and not digest._ours(store.load(RID))
+
+
+def test_a_card_sent_back_stays_hidden_through_its_next_version(held):
+    held()
+    call(RID, "--bounce", "--version", "1", "--why", "Say what it costs.")
+    held.hub.release_held()
+    assert store.load(RID)["status"] == "bounced" and to(RID)[-1]["kind"] == "bounced"
+    rec = held(revise=True, changes="Costs added.", answers="correction: the cost was missing.")
+    assert rec["held"] and len(rec["versions"]) == 2 and to(RID, "deputy")[-1]["kind"] == "posted"
+    held.hub.release_held()
+    assert held.sent["posts"] == []
+    call(RID, "--his", "--version", "2", "--why", "New spending.")
+    held.hub.release_held()
+    rec = store.load(RID)
+    assert [p["thread"] for p in held.sent["posts"]] == [None] and rec["versions"][1]["ts"] == rec["thread_ts"]
+
+
+def test_a_card_left_for_the_approver_is_posted_whole_once(held, tmp_path):
+    proof = tmp_path / "proof.csv"
+    proof.write_text("a,b")
+    held("creative", evidence=["Checked on the live site.", f"Counts: {proof}"], gallery=[{"label": "The end card", "image": SCREEN}])
+    store.update(RID, lambda r: hold.park_post(r, [], "CFO: fine by me", None))
+    call(RID, "--his", "--version", "1", "--why", "A new ad.")
+    held.hub.release_held()
+    held.hub.release_held()
+    rec = store.load(RID)
+    root, note = held.sent["posts"]
+    assert root["thread"] is None and "A new ad." in json.dumps(root["blocks"]) and note["thread"] == rec["thread_ts"]
+    assert rec["link"] and rec["versions"][0]["files"]["gallery:0"]["id"]
+    assert held.sent["notes"] == [(rec["thread_ts"], "Checked on the live site.")] and held.sent["files"] == [(rec["thread_ts"], "Counts")]
+    assert not {"held", "to_post", "parked"} & rec.keys() and digest.waiting(rec) and digest._ours(rec)
+
+
+def test_with_no_call_the_card_reaches_the_approver_when_the_wait_ends(held, monkeypatch):
+    held()
+    later(monkeypatch, 14)
+    held.hub.release_held()
+    assert held.sent["posts"] == []
+    later(monkeypatch, 2)
+    held.hub.release_held()
+    assert len(held.sent["posts"]) == 1 and digest.waiting(store.load(RID))
+
+
+def test_a_card_that_closes_soon_waits_half_its_time(held, monkeypatch):
+    held(args=("--deadline-minutes", "10"))
+    later(monkeypatch, 5.1)
+    held.hub.release_held()
+    assert len(held.sent["posts"]) == 1
+
+
+def test_an_answer_from_the_dashboard_ends_the_hold(held):
+    held()
+    store.update(RID, lambda r: core.take_replies(r, [(None, "What does it cost?")], by=APPROVER))
+    held.hub.release_held()
+    assert len(held.sent["posts"]) == 1 and store.load(RID)["status"] == "revising"
+
+
+def test_a_dry_run_call_shows_the_card(held):
+    be_deputy(live=False)
+    held()
+    call(RID, "--approve", "--version", "1", "--why", "Routine.")
+    held.hub.release_held()
+    assert store.load(RID)["status"] == "pending" and len(held.sent["posts"]) == 1
+
+
+def test_a_post_that_landed_before_the_hub_stopped_is_not_made_twice(held, monkeypatch):
+    held()
+    call(RID, "--his", "--version", "1", "--why", "Yours.")
+    store.update(RID, hold.let_go)
+    store.update(RID, lambda r: r["to_post"].__setitem__("tried", store.iso()))
+    root = {"ts": "99.1", "blocks": cards.card_blocks(store.load(RID), 1, "open")}
+    monkeypatch.setattr(slackapi, "history", lambda oldest, **kw: [root])
+    held.hub.release_held()
+    assert held.sent["posts"] == [] and store.load(RID)["thread_ts"] == "99.1"
+
+
+def test_a_failed_post_is_tried_again_and_alarmed(held, monkeypatch):
+    held()
+    call(RID, "--his", "--version", "1", "--why", "Yours.")
+    posted = slackapi.post
+    monkeypatch.setattr(slackapi, "post", lambda *a, **kw: 1 / 0)
+    held.hub.release_held()
+    rec = store.load(RID)
+    assert rec["to_post"] and not rec["thread_ts"]
+    said = []
+    monkeypatch.setattr(held.hub, "say_alarm", lambda alarm, rid, *a: said.append(rid))
+    held.hub.alarm_unposted({}, [rec], store.now() + timedelta(minutes=11))
+    assert said == [RID]
+    monkeypatch.setattr(slackapi, "post", posted)
+    held.hub.post_after.clear()
+    held.hub.release_held()
+    assert store.load(RID)["thread_ts"]
+
+
+def test_a_held_card_raises_no_alarm_and_the_same_card_finds_it(held, capsys):
+    rec = held(about="G-1")
+    said = []
+    held.hub.say_alarm = lambda *a: said.append(a)
+    held.hub.alarm_unposted({}, [rec], store.now() + timedelta(minutes=60))
+    assert said == []
+    with pytest.raises((SystemExit, store.Refused), match="|".join([RID, "1"])):
+        held(about="G-1")
+    assert len(list(store.all_records())) == 1
+
+
+def test_a_held_card_that_is_posted_by_an_older_command_is_let_go(held):
+    held()
+    store.update(RID, lambda r: r.__setitem__("thread_ts", "5.1"))
+    held.hub.release_held()
+    rec = store.load(RID)
+    assert not {"held", "to_post"} & rec.keys() and rec["thread_ts"] == "5.1"
+
+
+@pytest.mark.parametrize("why", ["no setting", "no deputy", "its own card", "a named approver"])
+def test_cards_the_deputy_will_not_read_first_post_at_once(held, monkeypatch, why):
+    args = ()
+    if why == "no setting":
+        config.CONFIG.write_text(json.dumps({k: v for k, v in json.loads(config.CONFIG.read_text()).items() if k != "hold_minutes"}))
+    elif why == "no deputy":
+        store.set_deputy(None)
+    elif why == "its own card":
+        be_deputy(live=True, session_id="sid-a")
+    else:
+        s = json.loads(config.CONFIG.read_text())
+        config.CONFIG.write_text(json.dumps(dict(s, approvers={"lee": {"approver": "ULEE", "approver_name": "Lee", "channel": "CLEE"}})))
+        args = ("--to", "lee")
+    rec = held(args=args)
+    assert rec["thread_ts"] and "held" not in rec
