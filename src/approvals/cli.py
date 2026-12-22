@@ -2600,6 +2600,8 @@ def cmd_show(a):
     if prior := cards.continues(v):
         v["card"] = dict(v.get("card") or {}, continues=prior)
     out = {"id": rec["id"], "approved_by": core.approved_by_text(rec)}
+    if note := core.put_off(rec):
+        out["put_off"] = note
     out.update((k, v) for k, v in rec.items() if k not in out)
     print(json.dumps(out, indent=1, ensure_ascii=False))
 
@@ -2607,7 +2609,7 @@ def cmd_show(a):
 def cmd_list(a):
     for rec in store.list_records(open_only=a.open):
         v = rec["versions"] if isinstance(rec["versions"], int) else len(rec["versions"])
-        print(f'{rec["id"]}  {rec["status"]:9}  v{v}  {rec["agent"]}: {rec["title"]}')
+        print(f'{rec["id"]}  {rec.get("put_off") or rec["status"]:9}  v{v}  {rec["agent"]}: {rec["title"]}')
 
 
 def cmd_purge_tests(a):
