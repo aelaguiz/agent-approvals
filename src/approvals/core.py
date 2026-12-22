@@ -72,7 +72,7 @@ def resolved_decision(rec):
         if approved:
             names = ", ".join(f"{name} (deputy for {who(rec)})" if kind == "deputy" else name
                               for kind, name in approved)
-            return dict(kind="unapproved", name=None, text=f"parts approved by {names}")
+            return dict(kind="several", name=None, text=f"parts approved by {names}")
         if not d:
             return dict(kind="unapproved", name=None, text=status)
 

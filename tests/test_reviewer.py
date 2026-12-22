@@ -98,7 +98,7 @@ def test_inbox_hands_the_reviewer_its_messages_and_the_asker_its_own(monkeypatch
     assert "which you review" in out and "First acknowledge" not in out
 
 
-def test_review_moves_with_the_session_and_only_its_session_can_note(monkeypatch, tmp_path):
+def test_review_moves_with_the_session_and_any_named_seat_can_note(monkeypatch, tmp_path):
     posted = []
     monkeypatch.setattr(slackapi, "post", lambda blocks, text, thread_ts=None, broadcast=False:
                         posted.append((thread_ts, blocks)) or "7.0")
@@ -111,12 +111,14 @@ def test_review_moves_with_the_session_and_only_its_session_can_note(monkeypatch
     card("AP-0001")
     note = tmp_path / "read.md"
     note.write_text("**Worth it** while a trial stays under $25.\n- Runway: 12.9 months before and after.")
-    me["session_id"] = "sid-cfo"   # the old session no longer holds the role
+    me.update(agent=None, session_id="sid-other")
     with pytest.raises(SystemExit):
         cli.cmd_note(SimpleNamespace(id="AP-0001", file=str(note)))
-    me["session_id"] = "sid-cfo-restored"
+    assert posted == []
+    me["agent"] = "Tester"   # not the reviewer
     cli.cmd_note(SimpleNamespace(id="AP-0001", file=str(note)))
     thread, blocks = posted[0]
+    assert "*Tester:*" in blocks[0]["text"]["text"] and store.load("AP-0001")["events"][-1]["by"] == "Tester"
     assert thread == "1.1" and "*Worth it*" in blocks[0]["text"]["text"] and "• Runway" in blocks[0]["text"]["text"]
     rec = store.load("AP-0001")
     assert rec["status"] == "pending" and rec["outbox"] == [] and rec["events"][-1]["kind"] == "review_note"

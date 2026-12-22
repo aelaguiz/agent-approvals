@@ -33,8 +33,9 @@ def prior(people):
         ("AP-2801", decision("Sam", "deputy"), "Run the preview"),
         ("AP-1946", decision("U222"), "Try the new button"),
         ("AP-1727", decision("U111"), "Run the first test"),
+        ("AP-1800", decision("U111", verdict="declined"), "Hide the price"),
     ):
-        store.save(make_rec(dict(DRAFT, title=title), id=rid, status="approved", decision=answer))
+        store.save(make_rec(dict(DRAFT, title=title), id=rid, status=answer["verdict"], decision=answer))
 
 
 @pytest.mark.parametrize("fields,kind,name,text", [
@@ -60,7 +61,7 @@ def test_resolved_decision(people, fields, kind, name, text):
     ([decision("U222"), decision("U222", "pop-up", "chose")], "teammate", "Alex", "parts approved by Alex"),
     ([decision("U111")], "approver", "Owner", "parts approved by Owner"),
     ([decision("Sam", "deputy"), decision("U222"), decision("U111")],
-     "unapproved", None, "parts approved by Sam (deputy for Owner), Alex, Owner"),
+     "several", None, "parts approved by Sam (deputy for Owner), Alex, Owner"),
 ])
 def test_resolved_parts_credit_approvers_not_the_last_responder(people, approved, kind, name, text):
     answers = dict(enumerate(approved + [decision("U111", verdict="declined")]))
@@ -120,37 +121,34 @@ def test_read_gives_the_reader_citations_and_prints_the_same_attribution(prior, 
 
 
 @pytest.mark.parametrize("cmd", ["submit", "revise"])
-@pytest.mark.parametrize("why,refusal", [
-    ("Approved on AP-2801", ("AP-2801", "Sam", "as deputy")),
-    ("Approved by your deputy on AP-2801", None),
-    ("Sam approved AP-2801", None),
-    ("On AP-1946 you approved", ("AP-1946", "Alex", "by name")),
-    ("On AP-1946 Alex approved", None),
-    ("On AP-1946 Alexandra approved", ("AP-1946", "Alex", "by name")),
-    ("AP-1727 (deputy-approved; Owner has not seen it)", ("AP-1727", "Owner", "directly")),
-    ("AP-1727 (Owner has not seen it)", ("AP-1727", "Owner", "directly")),
-    ("Owner approved AP-1727. AP-2801 (approved by your deputy)", None),
-    ("See AP-9999", None),
+@pytest.mark.parametrize("why,note", [
+    ("Approved on AP-2801", "AP-2801: approved for Owner by his deputy, Sam (deputy)"),
+    ("On AP-1946 you approved", "AP-1946: approved by Alex (button)"),
+    ("AP-1727 (Owner has not seen it)", "AP-1727: approved by Owner (button)"),
+    ("Builds on your card AP-1800", "AP-1800: declined by Owner (button)"),
+    ("You have not said yes to AP-1800; it is not your approval", "AP-1800: declined by Owner (button)"),
+    ("See AP-9999", "Warning: cannot read cited card AP-9999:"),
 ])
-def test_post_checks_cited_attribution(prior, slack, cmd, why, refusal, tmp_path, monkeypatch, capsys):
+def test_a_cited_approval_posts_and_prints_who_gave_it(prior, slack, cmd, why, note, tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "fixture")
     rid = "AP-1900"
     store.save(make_rec(DRAFT, id=rid))
     path = draft_file(tmp_path, why, changes="Updated the audience.", answers="correction: the audience was too narrow.")
-    argv = [cmd, rid, path] if cmd == "revise" else [cmd, path]
-    if refusal:
-        with pytest.raises(SystemExit) as exc:
-            cli.main(argv)
-        assert exc.value.code == 1
-        lines = capsys.readouterr().err.splitlines()
-        assert any(line.startswith(f"- {refusal[0]}:") for line in lines[:-1])
-        assert lines[-1].startswith("Fix cited approvals:") and all(part in lines[-1] for part in refusal)
-        assert not slack and len(store.load(rid)["versions"]) == 1
-    else:
-        cli.main(argv)
-        assert slack
-        if "AP-9999" in why:
-            assert "Warning: cannot read cited card AP-9999:" in capsys.readouterr().err
+    cli.main([cmd, rid, path] if cmd == "revise" else [cmd, path])
+    assert slack and note in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("cmd", ["submit", "revise"])
+def test_a_card_that_says_he_approved_a_declined_card_is_refused(prior, slack, cmd, tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "fixture")
+    rid = "AP-1900"
+    store.save(make_rec(DRAFT, id=rid))
+    path = draft_file(tmp_path, "You approved AP-1800.", changes="Updated the audience.",
+                      answers="correction: the audience was too narrow.")
+    with pytest.raises(SystemExit):
+        cli.main([cmd, rid, path] if cmd == "revise" else [cmd, path])
+    assert "AP-1800: declined by Owner (button), but the card says it was approved." in capsys.readouterr().err
+    assert not slack and len(store.load(rid)["versions"]) == 1
 
 
 def test_revise_does_not_require_reattributing_the_card_itself(prior, slack, tmp_path):
@@ -161,44 +159,18 @@ def test_revise_does_not_require_reattributing_the_card_itself(prior, slack, tmp
 
 def test_submit_checks_the_whole_set_and_ignores_corrections_metadata(prior, slack, tmp_path, capsys):
     first = draft_file(tmp_path, "Run a preview.", corrections_seen=["AP-1946"])
-    second = draft_file(tmp_path, "Approved on AP-2801", title="Second card", corrections_seen=["Sam"])
+    second = draft_file(tmp_path, "You approved AP-1800.", title="Second card")
     with pytest.raises(SystemExit):
         cli.main(["submit", first, second])
     assert not slack
-    assert capsys.readouterr().err.splitlines()[-1] == "Fix cited approvals: AP-2801: credit Sam as deputy."
+    err = capsys.readouterr().err
+    assert "AP-1800: declined by Owner" in err and "AP-1946" not in err
 
 
-def test_submit_checks_the_configured_prefix(people, slack, tmp_path, capsys):
+def test_the_note_reads_the_configured_prefix(people, capsys):
     s = json.loads(config.CONFIG.read_text())
     config.CONFIG.write_text(json.dumps(dict(s, id_prefix="CJ")))
     store.save(make_rec(DRAFT, id="CJ-2801", status="approved", decision=decision("Sam", "deputy")))
-    with pytest.raises(SystemExit):
-        cli.main(["submit", draft_file(tmp_path, "Approved on CJ-2801, following AP-9999.")])
+    cli._check_cited_attribution(dict(DRAFT, why="Approved on CJ-2801, following AP-9999."))
     err = capsys.readouterr().err
-    assert "AP-9999" not in err and "CJ-2801: credit Sam as deputy" in err.splitlines()[-1]
-    assert not slack
-
-
-@pytest.mark.parametrize(
-    "phrasing",
-    [
-        "Follows your approval on AP-2801. (Sam reviewed another card as deputy.)",
-        "You approved AP-2801 last week. Deputy Sam checked the rest.",
-        "Continues your card AP-2801; Sam is deputy.",
-        "Builds on AP-2801 (your yes). Sam approved as deputy elsewhere.",
-    ],
-)
-def test_c33_refuses_you_approved_claim_on_deputy_card_even_when_deputy_named_elsewhere(
-    prior, slack, tmp_path, capsys, phrasing
-):
-    with pytest.raises(SystemExit):
-        cli.main(["submit", draft_file(tmp_path, phrasing)])
-    err = capsys.readouterr().err
-    assert "AP-2801" in err and "credit Sam as deputy instead of 'you'" in err
-    assert not slack
-
-
-def test_c33_allows_negated_not_your_approval_and_proper_deputy_credit(prior, slack, tmp_path):
-    cli.main(["submit", draft_file(tmp_path, "Sam approved AP-2801 as deputy (not your approval).")])
-    assert slack
-
+    assert "AP-9999" not in err and "Cited card CJ-2801: approved for Owner by his deputy, Sam (deputy)" in err

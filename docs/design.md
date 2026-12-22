@@ -23,11 +23,11 @@
 
 ## Reading a card before posting
 
-`approvals read` gives each card to a fresh headless reader with the approver's configured writing rules and knowledge, so the writer can find places that are hard to understand without the writer's context. It prints the reader's observations without posting or saving a request. The reader is not the approver and is not a gate: `submit` neither calls it nor requires it.
+`approvals read` gives each card to a fresh headless reader with the approver's configured writing rules and knowledge, so the writer can find places that are hard to understand without the writer's context. It prints the reader's observations without posting or saving a request. The reader is not the approver and is not a gate: `submit` doesn't call it. For the types that carry a `primitive_check`, `submit` prints a reminder when there's no clean read from the last day.
 
 `guide` records each valid type and `read` records each loaded card with a type in the dashboard's `/api/pod/cards/prep-runs`, along with the seat and any card ID. A remote machine sends the record through the hub's `/prep-runs`; the hub posts it directly. Each HTTP call has a two-second timeout, and recording failures do not change the command's result or output. An unidentified seat or absent dashboard record skips the write.
 
-When a draft cites cards in its workspace, `read` includes who actually approved them in the reader's brief and prints the same details after the read. `show` uses the same record for its `approved_by` field. `submit` and `revise` check attribution before posting, warning about unreadable citations and ignoring the card's own number on a revision.
+When a draft cites cards in its workspace, `read` includes who actually approved them in the reader's brief and prints the same details after the read. `show` uses the same record for its `approved_by` field. `submit` and `revise` print who gave each cited approval, or that the citation can't be read, and post the card. They refuse a card that says the approver said yes to one nobody approved. A revision ignores the card's own number.
 
 ## The card owner and Slack posting identity
 
@@ -222,7 +222,7 @@ Amir wants the CFO's read of every request for money in front of him before he a
 - **What it hears:** a card of its types when it's posted, each new version, and each of the approver's answers (a decision, a row's answer, Approve all, a reply in the thread, a yes recorded from elsewhere), with his words. Each is a message on the card's outbox marked `to: reviewer`, delivered as answers are, by the machine the reviewer's session runs on; a reviewer that isn't running finds them in its `approvals inbox`. A held posting is dropped once the card is decided, withdrawn or expired, while answers and replies still go through. Moving the role to a new session brings its backed-off notices due at once without touching messages left in `approvals inbox`. They need no acknowledgement, get no 📨, and post nothing in the thread when they can't be delivered, since the approver doesn't wait on them.
 - **The asker's side doesn't change.** The asker's messages and the reviewer's are queued apart, so neither waits for the other; the reviewer's never release a decision paced for the asker, and where the reviewer's session is never changes where the asker's answers go. Each `approvals inbox` hands out only its own side's messages.
 - **TEST cards** reach only a reviewer set up from a test run (`APPROVALS_TEST=1`), and a real reviewer hears only real cards, so a live test's budget cards never reach the CFO. The reviewer's own cards (the CFO asking to move cash) don't come back to it either.
-- **The note:** `approvals note <id> --file read.md`, from the reviewer's own session only, posts its read in the card's thread under the reviewer's name. It changes nothing on the card, and nothing waits on it: the approver may answer before it lands.
+- **The note:** `approvals note <id> --file read.md`, from any named agent in the workspace, posts in the card's thread under that agent's name. The reviewer's read goes up this way. It changes nothing on the card, and nothing waits on it: the approver may answer before it lands.
 
 ## The deputy
 
