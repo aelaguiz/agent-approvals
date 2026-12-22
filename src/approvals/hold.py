@@ -29,6 +29,8 @@ def start(rec):
     """Hold a card about to be made. The deputy's own card goes straight to its approver, and so does one a named
     approver asked for: in the Slack conversation it comes out of, or as its agent says (`--they-asked`)."""
     they_asked = rec.pop("they_asked", False)
+    for key in ("held", "deputy_reads"):
+        rec.pop(key, None)   # the hub's to set, whatever a command sent
     if not rec.pop("hub_posts", False):
         return   # an older command posts the card itself
     minutes = config.file_settings()["hold_minutes"]

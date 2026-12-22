@@ -265,3 +265,11 @@ def test_cards_the_deputy_will_not_read_first_post_at_once(held, monkeypatch, wh
         monkeypatch.setattr(hold, "start", lambda rec: start(rec | {"thread": {"channel": "DLEE", "approver": True}}))
     rec = held(args=args)
     assert rec["thread_ts"] and not {"held", "deputy_reads"} & rec.keys()
+
+
+def test_a_command_cannot_hold_a_card_or_let_the_deputy_answer_it(held):
+    config.CONFIG.write_text(json.dumps({k: v for k, v in json.loads(config.CONFIG.read_text()).items() if k != "hold_minutes"}))
+    for posts in (True, False):
+        rec = {"target": "lee", "held": {"minutes": 15}, "deputy_reads": True, "hub_posts": posts}
+        hold.start(rec)
+        assert rec == {"target": "lee"}
