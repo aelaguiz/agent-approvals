@@ -204,19 +204,23 @@ def _read_local_prep():
 
 
 def _record_local_prep(kind, seat, key):
-    if not key:
-        return
-    now = time.time()
-    data = {k: v for k, v in _read_local_prep().items() if isinstance(v, (int, float)) and now - v <= _PREP_TTL_SECONDS}
-    data[f"{kind}:{seat or ''}:{key}"] = now
-    path = _prep_ledger_path()
+    if not key or not seat:
+        return False
     try:
+        path = _prep_ledger_path()
         path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(data, sort_keys=True), encoding="utf-8")
-        tmp.replace(path)
-    except Exception:
-        pass
+        with path.with_suffix(".lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            now = time.time()
+            data = {k: v for k, v in _read_local_prep().items()
+                    if isinstance(v, (int, float)) and now - v <= _PREP_TTL_SECONDS}
+            data[f"{kind}:{seat}:{key}"] = now
+            tmp = path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(data, sort_keys=True), encoding="utf-8")
+            tmp.replace(path)
+            return True
+    except (OSError, RuntimeError):
+        return False
 
 
 def _card_prep_keys(card):
@@ -282,7 +286,7 @@ def _enforce_submit_prep_gate(card, a):
         return
     seat = _prep_seat(card.get("agent") or getattr(a, "agent", None))
     card_keys = _card_prep_keys(card)
-    if _has_local_prep(seat, card_keys):
+    if seat and _has_local_prep(seat, card_keys):
         return
     _die(
         f"Card not posted yet: this seat has not run `approvals read` on this {card_type} card + "
@@ -437,18 +441,22 @@ def cmd_read(a):
             card = _load_card(path)
             if override_type:
                 card["type"] = override_type
+            if error := cards.table_header_error(card.get("table")):
+                _die(f"{path}: {error}")
             loaded.append(card)
         except (OSError, UnicodeError, ValueError, store.Refused) as e:
             print(f"{path}: {e}", file=sys.stderr)
             raise SystemExit(2)
-    for card in loaded:
+    seats = [_prep_seat(card.get("agent") or getattr(a, "agent", None)) for card in loaded]
+    for card, seat in zip(loaded, seats):
         if card.get("type"):
-            seat = _prep_seat(card.get("agent"))
             try:
-                store.record_prep_run("read", card["type"], seat,
+                recorded = store.record_prep_run("read", card["type"], seat,
                                       card_id=card.get("id") or card.get("continues"))
             except Exception:
-                pass
+                recorded = False
+            if not recorded:
+                print("Hub did not confirm this read for pd card-runs. Local submit receipt is separate.", file=sys.stderr)
     open_by_type = {}
     try:
         for card in loaded:
@@ -485,7 +493,7 @@ def cmd_read(a):
         futures = [pool.submit(_run_with_fallback, brief) for brief in briefs]
         failed = False
         needs_newline = False
-        for path, card, future in zip(a.card, loaded, futures):
+        for path, card, seat, future in zip(a.card, loaded, seats, futures):
             try:
                 result = future.result()
                 if result.returncode:
@@ -513,9 +521,11 @@ def cmd_read(a):
                             file=sys.stderr,
                         )
                     else:
-                        seat = _prep_seat(card.get("agent"))
                         for key in _card_prep_keys(card):
-                            _record_local_prep("read", seat, key)
+                            if not _record_local_prep("read", seat, key):
+                                failed = True
+                                print(f"{path}: local submit receipt not saved. Check seat (--agent), HOME "
+                                      "and APPROVALS_PREP_FILE permissions.", file=sys.stderr)
             except (OSError, subprocess.SubprocessError) as e:
                 failed = True
                 if isinstance(e, subprocess.TimeoutExpired):
@@ -3056,6 +3066,7 @@ def main(argv=None):
 
     s = sub.add_parser("read", help="have a fresh reader check cards before they are posted")
     s.add_argument("card", nargs="+", help="card JSON files")
+    s.add_argument("--agent", help="same agent name as submit")
     s.add_argument("--with", dest="reader", choices=("claude", "codex"), help="choose the reader")
     s.add_argument("--type", dest="card_type", choices=tuple(cards.TYPES), help="override card type for pre-flight checks (e.g. --type feature)")
     s.set_defaults(fn=cmd_read)

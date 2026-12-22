@@ -54,7 +54,9 @@ def test_read_records_each_typed_card_and_ignores_failures(tmp_path, monkeypatch
     for recording in (lambda *args, **kw: False, fail):
         monkeypatch.setattr(store, "record_prep_run", recording)
         cli.main(["read", *files])
-        assert capsys.readouterr() == expected
+        actual = capsys.readouterr()
+        assert actual.out == expected.out
+        assert actual.err.count("Hub did not confirm") == 2
 
 
 @pytest.mark.parametrize("status", [200, 201])
