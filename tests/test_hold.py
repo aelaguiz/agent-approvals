@@ -226,7 +226,30 @@ def test_a_held_card_that_is_posted_by_an_older_command_is_let_go(held):
     assert not {"held", "to_post"} & rec.keys() and rec["thread_ts"] == "5.1"
 
 
-@pytest.mark.parametrize("why", ["no setting", "no deputy", "its own card", "a named approver"])
+def to_lee():
+    s = json.loads(config.CONFIG.read_text())
+    config.CONFIG.write_text(json.dumps(dict(s, approvers={"lee": {"approver": "ULEE", "approver_name": "Lee", "channel": "CLEE"}})))
+    return "--to", "lee"
+
+
+def test_a_named_approvers_card_waits_for_the_deputy_too(held):
+    rec = held(args=to_lee())
+    assert rec["held"] and rec["deputy_reads"] and to(RID, "deputy")[0]["kind"] == "posted"
+    assert core.needs_deputy_for_delivery([rec])
+    call(RID, "--his", "--version", "1", "--why", "New to sellers.")
+    held.hub.release_held()
+    assert store.load(RID)["thread_ts"] and {p["channel"] for p in held.sent["posts"]} == {"CLEE"}
+
+
+def test_the_deputy_can_approve_a_named_approvers_card(held):
+    held(args=to_lee())
+    call(RID, "--approve", "--version", "1", "--why", "A routine kind.")
+    held.hub.release_held()
+    rec = store.load(RID)
+    assert rec["status"] == "approved" and "for Lee" in to(RID)[-1]["text"] and held.sent["posts"] == []
+
+
+@pytest.mark.parametrize("why", ["no setting", "no deputy", "its own card", "a named approver who asked", "a card filed as asked for"])
 def test_cards_the_deputy_will_not_read_first_post_at_once(held, monkeypatch, why):
     args = ()
     if why == "no setting":
@@ -235,9 +258,19 @@ def test_cards_the_deputy_will_not_read_first_post_at_once(held, monkeypatch, wh
         store.set_deputy(None)
     elif why == "its own card":
         be_deputy(live=True, session_id="sid-a")
+    elif why == "a card filed as asked for":
+        args = (*to_lee(), "--they-asked")
     else:
-        s = json.loads(config.CONFIG.read_text())
-        config.CONFIG.write_text(json.dumps(dict(s, approvers={"lee": {"approver": "ULEE", "approver_name": "Lee", "channel": "CLEE"}})))
-        args = ("--to", "lee")
+        args = to_lee()
+        start = hold.start
+        monkeypatch.setattr(hold, "start", lambda rec: start(rec | {"thread": {"channel": "DLEE", "approver": True}}))
     rec = held(args=args)
-    assert rec["thread_ts"] and "held" not in rec
+    assert rec["thread_ts"] and not {"held", "deputy_reads"} & rec.keys()
+
+
+def test_a_command_cannot_hold_a_card_or_let_the_deputy_answer_it(held):
+    config.CONFIG.write_text(json.dumps({k: v for k, v in json.loads(config.CONFIG.read_text()).items() if k != "hold_minutes"}))
+    for posts in (True, False):
+        rec = {"target": "lee", "held": {"minutes": 15}, "deputy_reads": True, "hub_posts": posts}
+        hold.start(rec)
+        assert rec == {"target": "lee"}

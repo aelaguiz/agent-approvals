@@ -1447,7 +1447,7 @@ class Listener:
 
     def deliver_deputy_notice(self, rec, item, role):
         target = core.deputy_destination(role)
-        if rec.get("target") is not None or not target or target["machine"] != self.me or core.deputy_asked(role, rec):
+        if not core.deputy_reads(rec) or not target or target["machine"] != self.me or core.deputy_asked(role, rec):
             return
         rid, ref = rec["id"], item["ref"]
         sid = target["provider_session"]
@@ -1641,7 +1641,7 @@ class Listener:
                 or item.get("delivered_at") or item.get("seen_by_agent") or item.get("acked_at")):
             return False
         first_send = not (item.get("sent_at") or item.get("typed_at"))
-        if receipt and (not first_send or r.get("target") is not None or core.next_item(r, "deputy") is not item):
+        if receipt and (not first_send or not core.deputy_reads(r) or core.next_item(r, "deputy") is not item):
             return False
         item["sent_at"] = store.iso()
         if receipt:

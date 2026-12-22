@@ -167,13 +167,18 @@ def enqueue(rec, kind, text, react_ts=None, to=None, member=None, by=None, decis
     return ref
 
 
+def deputy_reads(rec):
+    """The deputy reads and may answer this card: the default approver's, or a named approver's the hub held for it."""
+    return rec.get("target") is None or bool(rec.get("deputy_reads"))
+
+
 def tell_deputy(rec, news, *, kind="deputy"):
     """Every card reaches the deputy, which makes its own call on each: when it's posted, at each new version, with
     everything the approver says or does on it other than a plain yes (which it reads from the record), and when its
     agent withdraws it. A new card can wait a set time for its call (hold.py). TEST cards reach only a deputy set up in a test run, and the
     deputy's own cards don't come back to it."""
     d = store.deputy()
-    if rec.get("target") is not None or not d or bool(rec.get("test")) != bool(d.get("test")):
+    if not deputy_reads(rec) or not d or bool(rec.get("test")) != bool(d.get("test")):
         return
     if deputy_asked(d, rec):
         return
@@ -1322,7 +1327,7 @@ def _call(rec, what, why, by, live, also=None, urgent=False, *, pol_id=None, pol
         names = ", ".join(sorted(team)) or "none"
         if what != "his" or also not in team or rec.get("target") is not None:
             return f"--also takes a team name with --his on a card for {config.settings()['approver_name']}. Configured names: {names}"
-    if rec.get("target") is not None and repair_review is None:
+    if not deputy_reads(rec) and repair_review is None:
         return "this card is for a different approver"
     if pol_id is not None:
         pol_id = str(pol_id).strip()
@@ -2109,7 +2114,7 @@ def needs_deputy_for_delivery(records):
     """A possibly deliverable deputy notice needs the current role, even if its retry time is in the future."""
     return any(
         item.get("to") == "deputy" and not item.get("delivered_at") and not suppressed(rec, item)
-        for rec in records if rec.get("target") is None for item in rec.get("outbox", ())
+        for rec in records if deputy_reads(rec) for item in rec.get("outbox", ())
     )
 
 
@@ -2147,7 +2152,7 @@ def to_deliver(records, machine, reviewer=None, deputy=None, decision_routes=Non
             if destination == machine:
                 due_now.append([rec["id"], item["ref"]])
         for to, role in (("reviewer", reviewer if inbox_wakes else None),
-                         ("deputy", deputy if rec.get("target") is None else None)):
+                         ("deputy", deputy if deputy_reads(rec) else None)):
             if not role:
                 continue
             item = next_item(rec, to)

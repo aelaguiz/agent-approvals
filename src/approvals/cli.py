@@ -910,6 +910,8 @@ def _submit_one(card, a, set_pos, thread=None):
         "events": [], "outbox": [], "reach": who, "moves": [], "card_dirty": False,
         "submit_key": submit_key, "hub_posts": True,   # this command leaves a card the hub holds for the hub to post
     }
+    if getattr(a, "they_asked", False):
+        rec["they_asked"] = True
     if getattr(a, "allow_parallel", None):
         rec["allow_parallel"] = a.allow_parallel
     if seen is not None:
@@ -2101,7 +2103,7 @@ def cmd_deputy(a):
         for rec in store.all_records(shared=True, open_only=True):
             n = len(rec["versions"])
             if (not n or rec["status"] not in ("pending", "question") or not (rec.get("thread_ts") or rec.get("held"))
-                    or rec.get("target") is not None or bool(rec.get("test")) != bool(d.get("test"))
+                    or not core.deputy_reads(rec) or bool(rec.get("test")) != bool(d.get("test"))
                     or (core.deputy_asked(d, rec) if core.appointed_deputy(d)
                         else (rec.get("reach") or {}).get("session_id") == me["session_id"])
                     or not rec.get("deadline") or store.parse(rec["deadline"]) <= store.now()
@@ -2261,10 +2263,10 @@ def cmd_call(a):
     if repair is not None:
         print(f"{a.id}: approved for {who} by {name} under {review['decision']}.")
         return
-    who = config.settings()["approver_name"]
     if what == "bounce":
         print(f"{a.id}: bounced back to {store.load(a.id)['agent']}.")
         return
+    who = core.who(store.load(a.id))
     if a.also is not None:
         rec = store.load(a.id)
         send = rec["also"][-1]
@@ -2805,6 +2807,7 @@ def main(argv=None):
     s.add_argument("card", nargs="+", help="card JSON file, or - for stdin; several files post a set, each its own decision, showing '1 of 3'")
     s.add_argument("--to", help="named approver from the workspace config")
     s.add_argument("--thread", help="Slack message link to the conversation this request follows")
+    s.add_argument("--they-asked", action="store_true", help="with --to: this person asked for this card, or handed you what it is about, so it goes straight to them and the deputy doesn't read it first")
     s.add_argument("--agent", help="your agent name, as the approver knows it (e.g. Monetization)")
     s.add_argument("--allow-parallel", metavar="WHY", help="not needed: a different question about the same thing gets its own card; kept so older commands still run")
     s.add_argument("--no-funnel-model", metavar="REASON", help="exempt an experiment stop/ending or pure-infra/crash-guard split from the bottoms-up funnel model sheet gate (reason logged for audit)")
