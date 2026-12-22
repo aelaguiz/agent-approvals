@@ -34,6 +34,37 @@ def test_submit_set_targets_named_person_and_rejects_unknown(named, monkeypatch,
     assert all("/CALEX/" in r["link"] for r in records)
 
 
+def test_card_files_own_to_line_names_the_approver(named, monkeypatch, tmp_path, capsys):
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "sid-asker")
+    monkeypatch.setattr(slackapi, "post", lambda blocks, text, **kw: f"{len(store.all_records())}.0")
+    monkeypatch.setattr(slackapi, "permalink", lambda ts, **kw: f"https://slack.test/{ts}")
+    paths = card_files(tmp_path, 2)
+
+    def say(path, to):
+        card = json.loads(open(path).read())
+        card.pop("to", None)
+        open(path, "w").write(json.dumps(card | ({"to": to} if to else {})))
+
+    def refused(*args):
+        with pytest.raises(SystemExit):
+            cli.main(["submit", *args, "--agent", "Support · lead"])
+        assert not store.all_records()
+        return capsys.readouterr().err
+
+    default = config.target()["approver_name"]
+    say(paths[0], "alex")
+    assert "Make them agree" in refused(paths[0], "--to", "other")
+    assert "different ones" in refused(*paths)
+    say(paths[1], "nobody")
+    assert "configured names: alex" in refused(paths[1])
+    cli.main(["submit", paths[0], "--agent", "Support · lead"])
+    say(paths[1], default)
+    cli.main(["submit", paths[1], "--agent", "Support · lead"])
+    first, second = sorted(store.all_records(), key=lambda r: r["id"])
+    assert first["target"] == "alex" and "to" not in first["versions"][0]["card"]
+    assert second.get("target") is None
+
+
 def test_click_popup_and_reply_only_count_named_person(named, monkeypatch):
     rec = make_rec(SAMPLES["money"], target="alex")
     store.save(rec)

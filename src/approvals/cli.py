@@ -719,18 +719,39 @@ def _check_human_routing(card: dict, a, target: dict) -> None:
     )
 
 
+def _addressee(loaded, flag):
+    """Who the cards go to: --to, or the "to" line in the files. None is the workspace's own approver."""
+    default = config.target()["approver_name"].casefold()
+    named = [card.pop("to", None) for card in loaded]
+    if any(name is not None and not isinstance(name, str) for name in named):
+        _die('"to" in a card file is one approver\'s short name, such as "to": "leo".')
+    # An address is whom an email goes to, not who approves it.
+    named = [name.strip() if name and "@" not in name else None for name in named]
+    if flag is not None:
+        other = next((name for name in named if name and name.casefold() != flag.casefold()), None)
+        if other:
+            _die(f'The card file says "to": "{other}" but --to says {flag}. Nothing was sent. Make them agree.')
+        return flag
+    named = {None if not name or name.casefold() == default else name for name in named}
+    if len(named) > 1:
+        _die("The cards in one set go to one person, and these files name different ones. Nothing was sent. "
+             "Send them separately, or give every file the same \"to\".")
+    return named.pop()
+
+
 def cmd_submit(a):
     """One card, or several as a set: each its own decision, posted one after another, each showing "1 of 3"."""
-    try:
-        target = config.target(getattr(a, "to", None))
-        channel = target["channel"]
-    except config.ConfigError as e:
-        _die(str(e))
     if len(a.card) > 1 and "-" in a.card:
         _die("A set is read from files, one per card.")
     if len(a.card) > cards.SET_MAX:
         _die(f"A set holds up to {cards.SET_MAX} cards; more than that won't be read as one piece of work.")
     loaded = [_load_card(p) for p in a.card]
+    a.to = _addressee(loaded, getattr(a, "to", None))
+    try:
+        target = config.target(a.to)
+        channel = target["channel"]
+    except config.ConfigError as e:
+        _die(str(e))
     threads = []
     for i, card in enumerate(loaded, 1):
         store.check_submit_card(card)
