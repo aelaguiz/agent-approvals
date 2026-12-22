@@ -27,6 +27,8 @@ def _until(minutes, deadline):
 
 def start(rec):
     """Hold a card about to be made. One the deputy won't be asked about goes straight to its approver."""
+    if not rec.pop("hub_posts", False):
+        return   # an older command posts the card itself
     minutes = config.file_settings()["hold_minutes"]
     d = store.deputy() if minutes and rec.get("target") is None else None
     if d and not core.deputy_asked(d, rec):
@@ -100,7 +102,7 @@ def ready(rec):
 
 
 def _already_posted(rec):
-    """The card's post, made by a pass that stopped before saving it or by an older command that lost its receipt."""
+    """The card's post, made by a pass that stopped before saving it."""
     oldest = f"{store.parse(rec['created']).timestamp() - 5:.6f}"
     return next((m["ts"] for m in slackapi.history(oldest, **config.channel_args(rec))
                  if rec["id"] in cards.posted_ids(m)), None)
@@ -108,8 +110,12 @@ def _already_posted(rec):
 
 def _post_root(rec):
     rid, n = rec["id"], len(rec["versions"])
-    ts = _already_posted(rec) or slackapi.post(cards.card_blocks(rec, n, core.mode_for(rec)), cards.card_text(rec, n),
-                                               sender=rec.get("as"), **config.channel_args(rec))
+    ts = _already_posted(rec)
+    if not ts:
+        if store.update(rid, take_back):
+            return
+        ts = slackapi.post(cards.card_blocks(rec, n, core.mode_for(rec)), cards.card_text(rec, n),
+                           sender=rec.get("as"), once=True, **config.channel_args(rec))
     try:
         link = slackapi.permalink(ts, **config.channel_args(rec))
     except Exception:
@@ -183,8 +189,6 @@ def _share(rec, folder):
 
 def publish(rid):
     """Post a card the hub let go: the card first, then its pictures, evidence and what was said on it."""
-    if store.update(rid, take_back):
-        return
     rec = store.load(rid)
     if rec.get("to_post"):
         _post_root(rec)

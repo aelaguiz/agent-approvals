@@ -908,7 +908,7 @@ def _submit_one(card, a, set_pos, thread=None):
         "test": bool(a.test or card.get("test") or config.is_test_run()), "versions": [version], "thread_ts": None,
         "last_seen": None, "open_question": None, "decision": None, "done": None,
         "events": [], "outbox": [], "reach": who, "moves": [], "card_dirty": False,
-        "submit_key": submit_key,
+        "submit_key": submit_key, "hub_posts": True,   # this command leaves a card the hub holds for the hub to post
     }
     if getattr(a, "allow_parallel", None):
         rec["allow_parallel"] = a.allow_parallel

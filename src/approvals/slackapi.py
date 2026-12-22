@@ -75,7 +75,8 @@ def _sender(value):
     return {"username": value["name"], "icon_url": value["icon_url"]} if value else {}
 
 
-def post(blocks, text, thread_ts=None, broadcast=False, channel_id=None, sender=None, *, verify_thread=False):
+def post(blocks, text, thread_ts=None, broadcast=False, channel_id=None, sender=None, *, verify_thread=False, once=False):
+    """once: don't send again when Slack's reply is lost, since it may have the post; the caller looks before it retries."""
     kw = dict(channel=channel_id or channel(), blocks=blocks, text=text, unfurl_links=False, unfurl_media=False, **_sender(sender or POST_AS))
     if thread_ts:
         kw["thread_ts"] = thread_ts
@@ -86,7 +87,8 @@ def post(blocks, text, thread_ts=None, broadcast=False, channel_id=None, sender=
         replies = client().conversations_replies(channel=kw["channel"], ts=thread_ts, limit=1)["messages"]
         if not replies or replies[0].get("ts") != thread_ts:
             raise RuntimeError("Slack could not confirm the original thread.")
-    posted = _media_retry(lambda: client().chat_postMessage(**kw), has_media=_has_slack_file(blocks))
+    web = client() if not once else WebClient(token=config.bot_token(), retry_handlers=[RateLimitErrorRetryHandler(max_retry_count=5)])
+    posted = _media_retry(lambda: web.chat_postMessage(**kw), has_media=_has_slack_file(blocks))
     if verify_thread and (posted.get("message") or {}).get("thread_ts") != thread_ts:
         raise RuntimeError("Slack did not confirm the reply in the original thread.")
     return posted["ts"]

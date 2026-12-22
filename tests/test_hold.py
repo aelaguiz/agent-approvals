@@ -160,6 +160,26 @@ def test_a_card_withdrawn_before_its_post_is_not_posted(held, monkeypatch):
     assert rec["status"] == "withdrawn" and rec["held"] and not hold.ready(rec) and held.sent["posts"] == []
 
 
+def test_a_card_withdrawn_after_slack_took_its_post_is_attached(held, monkeypatch):
+    held()
+    call(RID, "--his", "--version", "1", "--why", "Yours.")
+    store.update(RID, hold.let_go)
+    root = {"ts": "99.1", "blocks": cards.card_blocks(store.load(RID), 1, "open")}
+    as_session(monkeypatch, "sid-a", agent="Pricing")
+    cli.main(["withdraw", RID, "Not needed."])
+    monkeypatch.setattr(slackapi, "history", lambda oldest, **kw: [root])
+    held.hub.release_held()
+    rec = store.load(RID)
+    assert rec["thread_ts"] == "99.1" and rec["card_dirty"] and held.sent["posts"] == []
+
+
+def test_an_older_commands_card_is_not_held(held):
+    rec = dict(held(), hub_posts=False)
+    rec.pop("held")
+    hold.start(rec)
+    assert "held" not in rec
+
+
 def test_recover_attaches_a_held_cards_post(held, monkeypatch):
     held()
     monkeypatch.setattr(cli, "_verify_slack_root_for_card", lambda rec, ts: None)
