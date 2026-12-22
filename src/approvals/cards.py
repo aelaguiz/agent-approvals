@@ -2461,11 +2461,11 @@ def reply_version_blocks(rec, n, answer, at):
 
 
 def note_blocks(rec, name, text, at):
-    """The reviewer's read of a card (the CFO's, of a money card), in its thread under the reviewer's name. It asks
+    """An agent's note on a card (the CFO's read of a money card, say), in its thread under its name. It asks
     nothing and changes nothing on the card. Markdown's **bold** is Slack's *bold*."""
     blocks = [test_tag()] if rec.get("test") else []
     return blocks + [md(f"💬 *{esc(name)}:*\n{bullets(esc(text.strip().replace('**', '*')))}"),
-                     ctx(f"{esc(name)} · a read for {esc(config.card_target(rec)['approver_name'])} before the answer; it changes nothing on the card · {rec['id']} · {when(at)}")]
+                     ctx(f"{esc(name)} · a note for {esc(config.card_target(rec)['approver_name'])}; it changes nothing on the card · {rec['id']} · {when(at)}")]
 
 
 def question_blocks(rec, question):
