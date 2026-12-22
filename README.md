@@ -196,6 +196,8 @@ approver already knows. Both settings are optional, and the command needs no Sla
 
 When the dashboard record is configured, `guide` and `read` also try to record the card type and seat, with a card ID when available. A failed recording leaves the command's output and result unchanged.
 
+If you give your name using `--agent` on `submit`, pass the same option to `read` so both commands use the same name.
+
 `approvals show AP-0001` puts `approved_by` near the top of the card's JSON. `read` gives the cold reader the recorded decisions on any cards the draft cites and prints them after its read. `submit` and `revise` check that a draft credits a deputy or teammate who gave a cited approval and does not call the approver's own yes a deputy approval. An unreadable citation prints a warning.
 
 `approvals history` shows the version and row that received each answer. It prints the selected answer from that version when the record establishes it, alongside the stored decision. History reports when the exact control label is unavailable and quotes written answers separately.

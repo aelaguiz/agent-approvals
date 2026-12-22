@@ -2171,8 +2171,7 @@ class Listener:
                 raise store.Refused(refused)
             if status.get("carried_at"):
                 return "ok"
-        waiting = f"Answer {aid} was saved on {answer['card']}."
-        raise store.StoreError(f"{waiting} The record has not confirmed that it was applied.")
+        return store.ANSWER_BEING_APPLIED
 
     def give_own(self, rec, what, key):
         """The hub's own answer on its timer: a deadline passed, or a hand-off not answered in time."""

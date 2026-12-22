@@ -184,6 +184,10 @@ def _prep_seat(explicit=None):
         return ""
 
 
+def _card_prep_seat(card, args):
+    return _prep_seat(card.get("agent") or getattr(args, "agent", None))
+
+
 _PREP_TTL_SECONDS = 24 * 60 * 60
 
 
@@ -274,7 +278,7 @@ def _enforce_submit_prep_gate(card, a):
             '`--no-funnel-model "<reason>"` if this is an experiment stop/ending or pure-infra/crash-guard '
             "split making no funnel-lift claim."
         )
-    seat = _prep_seat(card.get("agent") or getattr(a, "agent", None))
+    seat = _card_prep_seat(card, a)
     if not _has_local_prep(seat, _card_prep_keys(card)):
         print(f"Reminder: no clean `approvals read` of this {card_type} card in the last day. It's going up anyway.",
               file=sys.stderr)
@@ -412,7 +416,7 @@ def cmd_read(a):
             raise SystemExit(2)
     for card in loaded:
         if card.get("type"):
-            seat = _prep_seat(card.get("agent"))
+            seat = _card_prep_seat(card, a)
             try:
                 store.record_prep_run("read", card["type"], seat,
                                       card_id=card.get("id") or card.get("continues"))
@@ -482,7 +486,7 @@ def cmd_read(a):
                             file=sys.stderr,
                         )
                     else:
-                        seat = _prep_seat(card.get("agent"))
+                        seat = _card_prep_seat(card, a)
                         for key in _card_prep_keys(card):
                             _record_local_prep("read", seat, key)
             except (OSError, subprocess.SubprocessError) as e:
@@ -1936,12 +1940,12 @@ def cmd_record(a):
         if by_owner and verdict == "approved":
             detail["by_owner"] = True
         try:
-            store.give({"card": a.id, "version": len(rec["versions"]), "what": "record",
-                        "via": "recorded", "key": f"record:{a.id}:{secrets.token_hex(8)}", "words": a.words,
-                        "detail": detail})
+            result = store.give({"card": a.id, "version": len(rec["versions"]), "what": "record",
+                                 "via": "recorded", "key": f"record:{a.id}:{secrets.token_hex(8)}", "words": a.words,
+                                 "detail": detail})
         except store.Refused as refused:
             _die(f"Not recorded: {refused}.")
-        print(said)
+        print(f"{a.id}: {result}" if result == store.ANSWER_BEING_APPLIED else said)
         return
     def record(r):
         _check_owner(r, me)
@@ -2391,11 +2395,14 @@ def cmd_call(a):
             detail["repair_review"] = review
             reviewed_version = review["version"]
         try:
-            store.give({"card": a.id, "version": reviewed_version or len(rec["versions"]), "what": f"call:{what}",
-                        "via": "deputy", "key": idem_key or f"call:{a.id}:{secrets.token_hex(8)}", "words": why,
-                        "session": me["session_id"], "detail": detail, **({"proof": proof} if proof else {})})
+            result = store.give({"card": a.id, "version": reviewed_version or len(rec["versions"]), "what": f"call:{what}",
+                                 "via": "deputy", "key": idem_key or f"call:{a.id}:{secrets.token_hex(8)}", "words": why,
+                                 "session": me["session_id"], "detail": detail, **({"proof": proof} if proof else {})})
         except store.Refused as refused:
             _die(f"Not recorded: {refused}.")
+        if result == store.ANSWER_BEING_APPLIED:
+            print(f"{a.id}: {result}")
+            return
     else:
         if repair is not None:
             _die("A repair review requires a workspace where the record takes answers.")
@@ -3000,11 +3007,6 @@ def _appointed_deputy_proof(role, me, asker=None):
     return asker.get("proof")
 
 
-def _reviewer_signed(role):
-    """Whether a signed seat can hold this reviewer role: it was registered by one, or it records a seat."""
-    return bool(role and (role.get("member") or (role["reach"].get("seat") or {})))
-
-
 def _reviewer_here(role, me, asker):
     """Whether this caller holds the reviewer role as it is registered. Reads only; the role never moves here.
     Any session of the registered signed seat holds it. A role from before signed seats also has its exact session."""
@@ -3055,6 +3057,7 @@ def main(argv=None):
 
     s = sub.add_parser("read", help="have a fresh reader check cards before they are posted")
     s.add_argument("card", nargs="+", help="card JSON files")
+    s.add_argument("--agent", help="your agent name, as used for submit")
     s.add_argument("--with", dest="reader", choices=("claude", "codex"), help="choose the reader")
     s.add_argument("--type", dest="card_type", choices=tuple(cards.TYPES), help="override card type for pre-flight checks (e.g. --type feature)")
     s.set_defaults(fn=cmd_read)
