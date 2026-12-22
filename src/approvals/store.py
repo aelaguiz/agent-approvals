@@ -995,8 +995,7 @@ class Record:
     def __init__(self, url, token):
         self.url, self.token = url, token
         self.lock = threading.Lock()
-        self.cache = {}   # id -> (rev, marshal bytes of the card without its pop-ups, whether a version lacks them)
-        self.shared_map = {}   # id -> read-only dict for shared=True callers, updated only for moved cards
+        self.cache = {}   # id -> (rev, the card without its pop-ups, whether a version lacks them); each card is held once
         self.looking = threading.Lock()   # one look at every card at a time; the asks that come during it share it
         self.fresh = None   # (when, revisions) of the last whole look, good for a moment and dropped by any write
         self.looked = None   # the record's word for when the last look was, which the next look asks from
@@ -1189,10 +1188,9 @@ class Record:
         if shared and self.shared[0] == revs and self.shared_writes == self.writes:
             return self.shared[1]
         with self.lock:
-            if shared:
-                out = [self.shared_map[rid] for rid in sorted(revs) if rid in self.shared_map]
-            else:
-                out = [marshal.loads(self.cache[rid][1]) for rid in sorted(revs) if rid in self.cache]
+            out = [self.cache[rid][1] for rid in sorted(revs) if rid in self.cache]
+            if not shared:
+                out = [marshal.loads(marshal.dumps(rec)) for rec in out]   # the caller's own, free to change
         if shared:
             self.shared = (revs, out)
             self.shared_writes = self.writes
@@ -1208,18 +1206,17 @@ class Record:
             gone = {c["id"] for c in body["cards"]} - listed.keys() if since else self.cache.keys() - listed.keys()
             for rid in gone & self.cache.keys():
                 del self.cache[rid]
-                self.shared_map.pop(rid, None)
             moved = [rid for rid, rev in listed.items() if self.cache.get(rid, (None,))[0] != rev]
-            for i in range(0, len(moved), 200):
-                for c in self.call("POST", "/api/pod/cards/read", {"ids": moved[i:i + 200]})[1]["cards"]:
+            # A batch is in memory as bytes, as text and as cards at once, with the pop-ups dropped below.
+            for i in range(0, len(moved), 50):
+                for c in self.call("POST", "/api/pod/cards/read", {"ids": moved[i:i + 50]})[1]["cards"]:
                     self.came_from(c)
                     versions = c["record"].get("versions") or []
                     lacking = any("views" not in v for v in versions)
                     for v in versions:
                         v.pop("views", None)
                     rid = c["record"]["id"]
-                    self.cache[rid] = (c["rev"], marshal.dumps(c["record"]), lacking)
-                    self.shared_map[rid] = c["record"]
+                    self.cache[rid] = (c["rev"], c["record"], lacking)
             self.looked = body.get("at")   # only once everything listed is read; a cut look is listed again
             return {rid: rev for rid, (rev, _, _) in self.cache.items()}
 

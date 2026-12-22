@@ -314,3 +314,15 @@ def test_concurrent_small_reads_and_writes_stay_responsive_during_overlapping_fu
     assert health["record"] in (True, False)
     assert isinstance(summary, list)
     assert small_dt < 3.0, f"small reads + ordinary writes took {small_dt:.2f}s during overlapping full streams"
+
+
+def test_history_of_every_card_streams_like_the_records(hubbox, monkeypatch):
+    """A long history was built as one string: 42 MB of cards took about 200 MB, more than a 512 MB hub has left, and
+    the client asks again after each restart."""
+    records = [_unicode_card(i, pad=2000) for i in range(1, 5)]
+    monkeypatch.setattr(store, "local_history", lambda *a: records)
+    status, hdrs, raw = _raw_get(config.hub_url() + "/history?limit=5000", config.hub_token())
+    assert status == 200
+    assert (hdrs.get("Transfer-Encoding") or "").lower() == "chunked"
+    assert json.loads(raw) == {"records": records}
+    assert hub.Client().history(None, None, None, 5000, False) == records

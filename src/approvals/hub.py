@@ -498,8 +498,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, {"routes": store.decision_routes(items, from_record=True)})
             if method == "GET" and parts == ["history"]:
                 one = lambda k: q.get(k, [None])[0]
-                return self._send(200, {"records": store.local_history(one("agent"), one("type"), one("since"),
-                                                                        int(one("limit") or 20), bool(one("calls")))})
+                return self._send_records(store.local_history(one("agent"), one("type"), one("since"),
+                                                              int(one("limit") or 20), bool(one("calls"))))
             if method == "GET" and parts == ["names"]:
                 one = lambda k: q.get(k, [None])[0]
                 return self._send(200, {"names": store.local_names(int(one("days") or 3), channel=one("channel"),
