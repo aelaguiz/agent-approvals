@@ -1792,7 +1792,7 @@ class RefreshTiming:
             self.slack_seconds += monotonic() - started
 
 
-def prepare_compact_gallery(rec, *, marks=None):
+def prepare_compact_gallery(rec, *, marks=None, first_pair=False):
     """Save the comparison as a private Slack file. The thread keeps its original full-size images."""
     if not cards.compact_layout(rec) or mode_for(rec) != "open":
         return False
@@ -1803,6 +1803,8 @@ def prepare_compact_gallery(rec, *, marks=None):
     files = version.get("files") or {}
     media = version.get("media") or {}
     sources = [(f"gallery:{i}", entry) for i, entry in enumerate(gallery) if entry.get("image")]
+    if first_pair:
+        sources = sources[:2]
     if len(sources) < 2 or not all(key in files or key in media for key, _ in sources):
         return False
 
@@ -1828,6 +1830,8 @@ def prepare_compact_gallery(rec, *, marks=None):
                     and (latest.get("media") or {}) == media
                     and (current.get("compact_gallery") or {}).get("version") != latest["n"]):
                 current["compact_gallery"] = {"version": latest["n"], "file": file_id}
+                if first_pair:
+                    current["compact_gallery"]["first_pair"] = True
                 current["card_dirty"] = True
                 return True
             return False

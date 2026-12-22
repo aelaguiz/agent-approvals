@@ -1311,6 +1311,8 @@ def _compact_picture(version, comparison):
         return picture(ref, card.get("image_alt") or card["title"])
     if comparison.get("version") == version["n"] and (ref := comparison.get("file")):
         labels = [g["label"] for g in card.get("gallery") or [] if g.get("image")]
+        if comparison.get("first_pair"):
+            labels = labels[:2]
         return picture(ref, " / ".join(labels))
     for i, entry in enumerate(card.get("gallery") or []):
         if ref := files.get(f"gallery:{i}"):
