@@ -55,6 +55,11 @@ early plan was built to a security standard a private tool doesn't need
 ("don't make it NSA grade"). When you feel the pull to add a wait, a retry
 layer, a fallback path, a flag or a mode, ask what real failure it prevents.
 
+- **A change that can make someone else's work stop, wait or ask** gets one
+  reader who didn't write it, before it lands, with two questions: who does
+  this stop on an ordinary day, and when did its absence last hurt someone?
+  With no such day and no words of Amir's, leave it out. Taking a stop out
+  needs no reader.
 - Make the smallest change that solves the ask. No speculative options,
   wrappers or compatibility layers. Fail loud when something required is
   missing.

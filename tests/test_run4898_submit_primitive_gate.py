@@ -65,7 +65,7 @@ def test_submit_refuses_stub_or_short_primitive_check_answers(tmp_path, monkeypa
     assert "q2_missing_primitive" in capsys.readouterr().err
 
 
-def test_submit_requires_read_bound_to_exact_card_and_primitive_check_hash(tmp_path, monkeypatch, capsys):
+def test_submit_reminds_about_a_missing_or_outdated_read_and_goes_on(tmp_path, monkeypatch, capsys):
     prep_file = tmp_path / "prep_runs.json"
     monkeypatch.setenv("APPROVALS_PREP_FILE", str(prep_file))
     monkeypatch.setattr(cli, "_prep_seat", lambda explicit=None: explicit or "feature-lead")
@@ -73,34 +73,20 @@ def test_submit_requires_read_bound_to_exact_card_and_primitive_check_hash(tmp_p
     card = _make_card(primitive_check=_valid_primitive_check())
     args = types.SimpleNamespace(test=False, agent=None)
 
-    # Valid primitive_check but no approvals read yet -> blocked.
-    with pytest.raises(SystemExit) as exc:
+    def reminded(card):
         cli._enforce_submit_prep_gate(card, args)
-    assert exc.value.code == 1
-    assert "has not run `approvals read`" in capsys.readouterr().err
+        err = capsys.readouterr().err
+        assert err.count("\n") <= 1
+        return "Reminder: no clean `approvals read`" in err
 
-    # Recording a read on this exact (card + primitive_check) passes.
+    assert reminded(card)
     for key in cli._card_prep_keys(card):
         cli._record_local_prep("read", "Feature pod · lead", key)
-    cli._enforce_submit_prep_gate(card, args)
-    assert capsys.readouterr().err == ""
-
-    # Mutating primitive_check or approves after read invalidates the receipt!
-    edited_pc = {**card, "primitive_check": {**card["primitive_check"], "q1_base_today": "Edited answer after read without re-running approvals read."}}
-    with pytest.raises(SystemExit) as exc:
-        cli._enforce_submit_prep_gate(edited_pc, args)
-    assert exc.value.code == 1
-
-    edited_approves = {**card, "approves": "Expanded scope after read"}
-    with pytest.raises(SystemExit) as exc:
-        cli._enforce_submit_prep_gate(edited_approves, args)
-    assert exc.value.code == 1
-
-    # Fixing a small wording stop in why/facts preserves the receipt (no endless re-read loop).
-    capsys.readouterr()
-    edited_wording = {**card, "why": "Tightened wording after cold-reader stop"}
-    cli._enforce_submit_prep_gate(edited_wording, args)
-    assert capsys.readouterr().err == ""
+    assert not reminded(card)
+    assert not reminded({**card, "why": "Tightened wording after cold-reader stop"})
+    assert reminded({**card, "approves": "Expanded scope after read"})
+    prep_file.write_text(json.dumps({k: v - 2 * cli._PREP_TTL_SECONDS for k, v in json.loads(prep_file.read_text()).items()}))
+    assert reminded(card)
 
 
 @pytest.mark.parametrize("card_type", ["email", "reply", "budget", "purchase", "money", "account"])
@@ -111,7 +97,7 @@ def test_non_build_card_types_skip_primitive_check_gate(tmp_path, monkeypatch, c
     cli._enforce_submit_prep_gate(_make_card(card_type=card_type), types.SimpleNamespace(test=False, agent=None))
 
 
-def test_reader_auto_fallback_and_reader_unavailable_outage_escape(tmp_path, monkeypatch, capsys):
+def test_reader_auto_fallback(tmp_path, monkeypatch, capsys):
     prep_file = tmp_path / "prep_runs.json"
     monkeypatch.setenv("APPROVALS_PREP_FILE", str(prep_file))
     monkeypatch.setattr(cli, "_prep_seat", lambda explicit=None: explicit or "feature-lead")
@@ -135,18 +121,6 @@ def test_reader_auto_fallback_and_reader_unavailable_outage_escape(tmp_path, mon
     cli.cmd_read(types.SimpleNamespace(card=[str(card_path)], reader=None))
     assert seen_backends == ["claude", "codex"]
     assert cli._has_local_prep("Feature pod · lead", cli._card_prep_keys(card))
-
-    # --reader-unavailable bypasses only the read receipt (still validates primitive_check).
-    unread = _make_card(title="Urgent card during total outage", primitive_check=_valid_primitive_check())
-    cli._enforce_submit_prep_gate(
-        unread,
-        types.SimpleNamespace(test=False, agent=None, reader_unavailable="Both Claude and Codex backends returned 503"),
-    )
-    with pytest.raises(SystemExit):
-        cli._enforce_submit_prep_gate(
-            unread,
-            types.SimpleNamespace(test=False, agent=None, reader_unavailable="down"),
-        )
 
 
 def test_cmd_read_does_not_record_receipt_without_valid_primitive_check(tmp_path, monkeypatch):
@@ -177,7 +151,7 @@ def test_cmd_read_does_not_record_receipt_without_valid_primitive_check(tmp_path
     assert cli._has_local_prep("Feature pod · lead", cli._card_prep_keys(with_pc))
 
 
-def test_cmd_read_withholds_receipt_and_exits_nonzero_when_reader_flags_no(tmp_path, monkeypatch, capsys):
+def test_cmd_read_keeps_no_receipt_and_exits_nonzero_when_reader_flags_no(tmp_path, monkeypatch, capsys):
     prep_file = tmp_path / "prep_runs.json"
     monkeypatch.setenv("APPROVALS_PREP_FILE", str(prep_file))
     monkeypatch.setattr(cli, "_prep_seat", lambda explicit=None: explicit or "feature-lead")
@@ -202,7 +176,7 @@ def test_cmd_read_withholds_receipt_and_exits_nonzero_when_reader_flags_no(tmp_p
         cli.cmd_read(types.SimpleNamespace(card=[str(card_path)], reader="claude"))
     assert exc.value.code == 1
     assert not cli._has_local_prep("Feature pod · lead", cli._card_prep_keys(card))
-    assert "submit receipt withheld" in capsys.readouterr().err
+    assert "flagged 'SHOULD THIS CARD EXIST YET: no'" in capsys.readouterr().err
 
 
 def test_reader_brief_audits_primitive_check_without_changing_card_face():

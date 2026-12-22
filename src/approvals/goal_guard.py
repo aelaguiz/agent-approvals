@@ -1,10 +1,9 @@
-"""Deterministic submission guard for approval cards unlinked to any Pod Base goal or leadership ask (PL-46 / CJ-1906).
+"""Submission warning for approval cards unlinked to any Pod Base goal or leadership ask (PL-46 / CJ-1906).
 
 When a card either omits `about` / `part_of` or points at a Pod Base record whose `pd open` header prints
-"Missing: what it is for." (`line.top = None`), require a 1-line commercial, loss, or obligation rationale via
-`--unlinked-reason` (or top-level `"unlinked_reason"` in card JSON). Real P0 incidents (`INC-*`),
-goals (`G-*`), people (`PER-*`), and corrections (`C-*`) pass without friction, and Pod Base
-outages fail open so urgent escalations are never blocked.
+"Missing: what it is for." (`line.top = None`), submit prints a warning and posts the card. A 1-line rationale in
+`--unlinked-reason` (or top-level `"unlinked_reason"` in card JSON) is kept with the card. Incidents (`INC-*`),
+goals (`G-*`), people (`PER-*`), and corrections (`C-*`) get no warning, and neither does a Pod Base outage.
 """
 from __future__ import annotations
 
@@ -16,7 +15,6 @@ RECORD_ID = re.compile(r"\b([A-Z]+-[0-9]+)\b")
 # This checks filing only, never permission.
 TOP_OR_ESCALATION_PREFIXES = frozenset({"G", "INC", "PER", "C"})
 MISSING_FOR_MARKER = "Missing: what it is for."
-MIN_RATIONALE_CHARS = 10
 
 
 def _extract_record_id(value) -> str | None:
@@ -34,7 +32,7 @@ def _query_thing_missing_for(record_id: str) -> bool | None:
     """Best-effort live `pd open <id>` check for `Missing: what it is for.` (`line.top = None`).
 
     Returns True when the record explicitly lacks a goal/ask chain, False when linked or off-line,
-    and None when `pd` is unavailable or fails (fail-open so outages never block urgent cards).
+    and None when `pd` is unavailable or fails.
     """
     if not record_id or not shutil.which("pd"):
         return None
@@ -60,34 +58,16 @@ def check_card_goal_link(
     *,
     unlinked_reason: str | None = None,
     query_missing_for=None,
-) -> tuple[list[str], list[str]]:
-    """Return `(errors, warnings)` for a card's Pod Base goal/leadership-ask link."""
-    reason = str(unlinked_reason or card.get("unlinked_reason") or "").strip()
+) -> str | None:
+    """The warning for a card with no Pod Base goal or leadership ask behind it, or None."""
     target_id = _extract_record_id(card.get("about")) or _extract_record_id(card.get("part_of"))
-
-    if not target_id:
-        if len(reason) >= MIN_RATIONALE_CHARS:
-            return [], [f"Unlinked card rationale noted (no Pod Base `about` record): {reason}"]
-        return [
-            "Card has no Pod Base `about` record linking it to a revenue goal or leadership ask. "
-            'Set `"about": "<G-…|B-…|F-…|ST-…>"` on the card, or—for a genuine active loss, '
-            "legal/processor obligation, or P0 escalation with no goal yet—pass "
-            f'`--unlinked-reason "<1-line commercial or loss rationale>"` (at least {MIN_RATIONALE_CHARS} chars).'
-        ], []
-
-    if _prefix(target_id) in TOP_OR_ESCALATION_PREFIXES:
-        return [], []
-
-    checker = query_missing_for or _query_thing_missing_for
-    missing = checker(target_id)
-    if missing is True:
-        if len(reason) >= MIN_RATIONALE_CHARS:
-            return [], [f"Unlinked card rationale noted ({target_id} has no linked goal or leadership ask): {reason}"]
-        return [
-            f"`{target_id}` has no linked revenue goal or leadership ask in Pod Base "
-            f"(`{MISSING_FOR_MARKER}`). Link it first (`pd change {target_id} for <goal-or-parent-id> -`), "
-            "or—for a genuine active loss, legal/processor obligation, or P0 escalation—pass "
-            f'`--unlinked-reason "<1-line commercial or loss rationale>"` (at least {MIN_RATIONALE_CHARS} chars).'
-        ], []
-
-    return [], []
+    if target_id and (_prefix(target_id) in TOP_OR_ESCALATION_PREFIXES
+                      or not (query_missing_for or _query_thing_missing_for)(target_id)):
+        return None
+    gap = f"{target_id} has no linked goal or leadership ask" if target_id else "no Pod Base `about` record"
+    reason = str(unlinked_reason or card.get("unlinked_reason") or "").strip()
+    if reason:
+        return f"Unlinked card rationale noted ({gap}): {reason}"
+    fix = (f"Link it with `pd change {target_id} for <goal-or-parent-id> -`" if target_id
+           else 'Set `"about"` to the record it decides')
+    return f'Warning: {gap}. {fix}, or say why it matters with `--unlinked-reason "<why>"`.'
