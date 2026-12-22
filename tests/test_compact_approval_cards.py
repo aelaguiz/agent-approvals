@@ -93,6 +93,16 @@ def test_in_place_refresh_uses_full_size_sources_once_and_keeps_reply_and_versio
     assert after["compact_gallery"] == {"version": 1, "file": "FCOMPARISON"}
 
 
+def test_compact_card_keeps_a_custom_explanation_and_yes_consequence():
+    enable_compact_layout()
+    card = dict(SAMPLES["money"], facts=[["When", "On renewal day."],
+                                         ["If you start it", "Stop if orders fall."]])
+    rec = make_rec(card, target="first")
+    sections = [block["text"]["text"] for block in cards.card_blocks(rec, 1) if block["type"] == "section"]
+    assert "*How it works:* *When:* On renewal day." in sections
+    assert "*If you start it:* Stop if orders fall." in sections
+
+
 def test_optional_comparison_failure_does_not_hold_the_card(monkeypatch):
     enable_compact_layout()
     card = dict(SAMPLES["money"], gallery=[{"label": "Today", "image": "before.png"},

@@ -1346,20 +1346,31 @@ def _compact_open_blocks(rec, n):
         blocks.append(md(f"*Why:* {esc(why)}"))
 
     summaries = {name_key(section["title"]).rstrip(":?"): section for section in card.get("sections") or []}
+    facts = {}
     for label, value in card.get("facts") or []:
         label = str(label)
-        summaries.setdefault(name_key(label).rstrip(":?"), {"title": label, "lines": [str(value)]})
+        key = name_key(label).rstrip(":?")
+        fact = {"title": label, "lines": [str(value)]}
+        facts.setdefault(key, fact)
+        summaries.setdefault(key, fact)
+    yes = next((section for label, section in summaries.items()
+                if label in ("if you ship it", "if you build it", "if you say yes", "if approved")), None)
+    if not yes:
+        yes = next((section for label, section in summaries.items() if label.startswith("if you ")
+                    and label != "if you say no"), None)
     how_headings = ("how it works", "what changes", "what shoppers see", "what sellers see",
                     "what shoppers would see", "what each tap will do", "what they'll read",
                     "what i'd do", "the new words", "on phones", "what stops a third time")
     how = next((summaries[heading] for heading in how_headings if heading in summaries), None)
     if not how:
         how = next((section for heading, section in summaries.items() if heading.startswith("what changes ")), None)
+    if not how:
+        first = next(((fact["title"], fact["lines"][0]) for key, fact in facts.items()
+                      if key != "if approved" and not key.startswith("if you ")), None)
+        if first:
+            how = {"lines": [first]}
     if how:
         blocks.append(_section_block(dict(how, title="How it works"), inline=True))
-    yes = next((section for label, section in summaries.items()
-                if label in ("if you ship it", "if you build it", "if you say yes", "if approved")
-                or label.startswith("if you press ")), None)
     if yes:
         blocks.append(_section_block(yes, inline=True))
     elif card.get("approves"):
