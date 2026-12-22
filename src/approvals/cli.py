@@ -2263,10 +2263,10 @@ def cmd_call(a):
     if repair is not None:
         print(f"{a.id}: approved for {who} by {name} under {review['decision']}.")
         return
-    who = core.who(store.load(a.id))
     if what == "bounce":
         print(f"{a.id}: bounced back to {store.load(a.id)['agent']}.")
         return
+    who = core.who(store.load(a.id))
     if a.also is not None:
         rec = store.load(a.id)
         send = rec["also"][-1]
