@@ -110,7 +110,7 @@ One Slack workspace can send cards to several approvers through the same app and
 {"approvers": {"lead": {"approver": "UOTHER", "approver_name": "Team lead", "channel": "COTHER"}}}
 ```
 
-`approvals submit card.json --to lead` sends the card to that approver; for a set, the same `--to` applies to every card. An unknown name is refused with the workspace's available names. The agent's own repository says which decisions go to whom. Without `--to`, the default approver gets the card, as before.
+`approvals submit card.json --to lead` sends the card to that approver; for a set, the same `--to` applies to every card. An unknown name is refused with the workspace's available names. The agent's own repository says which decisions go to whom. A `"to": "lead"` line in the card file does the same. If it disagrees with `--to`, or the files in a set name different people, nothing is sent. With neither, the default approver gets the card.
 
 Each card keeps its approver's short name as `target`; old cards without it still use the default. Its posts, updates and thread use that approver's channel. On a card with a named target, only that approver's buttons, pop-ups and replies count when `team_answers_any` is off. Each approver gets a separate morning list; posting in their channel asks for their list. The deputy gets notices for the default approver only. A named approver can explicitly delegate a repair release through the record. That requires a [review of the exact release](skills/approvals/SKILL.md#answering-cards-for-the-approver). Removing a named approver from config while their cards still exist makes commands on those cards fail with an error rather than send them to the default.
 
