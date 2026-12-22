@@ -124,6 +124,7 @@ FINAL = store.SETTLED
 CLOSED = {"approved", "declined", "done", "withdrawn"}   # a reply now is about a settled request
 REPLIES = {"feedback", "answer", "comment"}
 SKIP_ON_DONE = {"decision", "again", "handed", "expired"}  # never suppresses new human REPLIES
+INBOX_NOTICES = {"taken_back", "expired", "bounced", "again", "handed"}
 
 
 def one_line(s):
@@ -1805,8 +1806,9 @@ def due(item):
     # to its retry time, the answers behind it waited too. On AP-6202 (Dec 10, 2026) the agent acknowledged both of
     # Amir's 5:13 am answers at 5:27 from a new session, while the first's retry, backed off for a usage limit, sat at
     # 6:22, so the second wasn't typed and raised an alarm at 5:42.
+    retry = item.get("next_try")
     return not item.get("delivered_at") and (bool(item.get("acked_at") or item.get("seen_by_agent"))
-                                             or datetime.fromisoformat(item["next_try"]) <= store.now())
+                                             or bool(retry and store.parse(retry) <= store.now()))
 
 
 # ---------- which machine delivers what ----------
@@ -1881,6 +1883,10 @@ def return_receipt(reach):
     return {key: reach.get(key) for key in ("machine", "runtime", "session_id")}
 
 
+def reviewer_offered(item):
+    return item.get("to") == "reviewer" and bool(item.get("sent_at") or item.get("typed_at"))
+
+
 def suppressed(rec, item):
     to = item.get("to")
     if to == "deputy" and item["kind"] == "posted":
@@ -1899,6 +1905,7 @@ def _held_for_role(rec, item, to):
     return (item.get("to") == to
             and not item.get("delivered_at") and not item.get("seen_by_agent") and not item.get("acked_at")
             and not item.get("inbox_only") and not item.get("job_decision_obsolete_at")
+            and not reviewer_offered(item)
             and not just_typed(item) and not suppressed(rec, item)
             and (not due(item) or (item.get("attempts") or 0) > 0))
 
@@ -1930,7 +1937,8 @@ def next_item(rec, to=None):
     asker's, the reviewer's and the deputy's messages never wait on each other."""
     return next((i for i in rec.get("outbox", []) if i.get("to") == to and not i.get("delivered_at")
                  and not i.get("inbox_only") and not i.get("job_decision_obsolete_at")
-                 and "return_receipt" not in i and not just_typed(i)
+                 and "return_receipt" not in i and not reviewer_offered(i) and not in_role_inbox(rec, i)
+                 and not just_typed(i)
                  and not suppressed(rec, i)), None)
 
 
@@ -1968,7 +1976,7 @@ def overdue(records, now, decision_routes=None):
             route = decision_routes.get(f"{rec['id']}:{item['ref']}")
             if (route or {}).get("obsolete"):
                 continue
-            if (item.get("to") or replies_in_record(rec, item) and not item.get("job_decision_target")
+            if (item.get("to") or in_role_inbox(rec, item) or replies_in_record(rec, item) and not item.get("job_decision_target")
                     or needs_job_route(rec, item) and process_owns_route(route)
                     or item.get("delivered_at") or item.get("seen_by_agent") or item.get("acked_at")
                     or item.get("waiting_for_agent") or item.get("alarmed_at") or item.get("job_decision_obsolete_at")
@@ -2007,6 +2015,13 @@ def alarm_decision_scope(rec, item, route):
     if not isinstance(recipient, str) or not re.fullmatch(r"M-[1-9][0-9]*", recipient):
         return {}
     return {"version": version, "decision_event": index, "decision_recipient": recipient}
+
+
+def in_role_inbox(rec, item):
+    """A notice Pod Base reminds the card's asker of: whoever is in the role that asked, or the one agent that did.
+    It waits in `approvals inbox` for them, so nobody types it into the session the card was posted from."""
+    return bool((rec.get("asker") or (rec.get("owner") or {}).get("id")) and not item.get("to")
+                and item["kind"] in INBOX_NOTICES and not (rec.get("reach") or {}).get("record_only"))
 
 
 def needs_job_route(rec, item):
@@ -2096,7 +2111,7 @@ def needs_deputy_for_delivery(records):
     )
 
 
-def to_deliver(records, machine, reviewer=None, deputy=None, decision_routes=None):
+def to_deliver(records, machine, reviewer=None, deputy=None, decision_routes=None, *, inbox_wakes=True):
     """What one machine delivers now: [request id, ref] of each request's next message that is due, for sessions
     on that machine, and its next message for the reviewer (and
     for the deputy) when that session is on that machine; and [request id, ref, reach] of strays, messages the machine
@@ -2129,7 +2144,8 @@ def to_deliver(records, machine, reviewer=None, deputy=None, decision_routes=Non
                 destination = machine if one_machine else machine_of(rec)
             if destination == machine:
                 due_now.append([rec["id"], item["ref"]])
-        for to, role in (("reviewer", reviewer), ("deputy", deputy if rec.get("target") is None else None)):
+        for to, role in (("reviewer", reviewer if inbox_wakes else None),
+                         ("deputy", deputy if rec.get("target") is None else None)):
             if not role:
                 continue
             item = next_item(rec, to)

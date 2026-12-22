@@ -1017,6 +1017,9 @@ class Record:
         if path == "/api/pod/cards/decision-routes":
             req.add_unredirected_header("X-Registered-Approval-Askers", "1")
             req.add_unredirected_header("X-Retired-Approval-Owners", "1")
+        if path == "/api/pod/cards/process-notices":
+            # Older records require the exact legacy request body.
+            req.add_unredirected_header("X-Approval-Seat-Inbox", "1")
         if proof := ASKER_PROOF.get():
             if (method == "POST" and path == "/api/pod/cards") or (method == "PUT" and path.startswith("/api/pod/cards/")):
                 req.add_unredirected_header(ASKER_HEADER, proof)
@@ -1107,7 +1110,9 @@ class Record:
         return self.came_from(body), body["rev"]
 
     def decision_routes(self, items, *, warnings=False):
-        payload = {"items": items, **({"warnings": True} if warnings else {})}
+        payload = {"items": items, "seat_inbox": True}
+        if warnings:
+            payload["warnings"] = True
         status, body = self.call("POST", "/api/pod/cards/decision-routes", payload, timeout=15)
         if status != 200 or not isinstance(body.get("routes"), dict):
             raise StoreError(f"the record did not provide approval decision routes ({status})")

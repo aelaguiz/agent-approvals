@@ -273,6 +273,38 @@ def test_confirm_decision_route_through_the_same_delivery_endpoint(hubbox, monke
         client.decision_routes(candidates)
 
 
+def test_dispatch_leaves_a_registered_seat_notice_for_the_records_delivery_queue(monkeypatch):
+    record = store.Record("http://127.0.0.1", "test")
+    rec = make_rec(SAMPLES["reply"], reach={"session_id": "old", "machine": "old-host"}, asker="M-3")
+    ref = core.enqueue(rec, "decision", "An answer that stays in the approvals inbox.")
+    candidates = [{"card": rec["id"], "ref": ref}]
+    routes = {f"{rec['id']}:{ref}": {"registered_asker": True, "member": "M-3", "seat": "area-finance"}}
+    payloads = []
+
+    def request(method, path, body, **kwargs):
+        assert (method, path) == ("POST", "/api/pod/cards/decision-routes")
+        payloads.append(body)
+        return 200, {"routes": routes}
+
+    monkeypatch.setattr(record, "call", request)
+    monkeypatch.setattr(config, "settings", lambda: {"hub": "hubbox"})
+    monkeypatch.setattr(store, "record", lambda: record)
+    monkeypatch.setattr(store, "hub_client", lambda: None)
+    monkeypatch.setattr(store, "all_records", lambda **kw: [rec])
+    monkeypatch.setattr(store, "submit_process_notices", lambda items: {})
+    worker = listener.Listener()
+
+    assert store.decision_routes(candidates) == routes
+    worker.deliver_due()
+    assert payloads == [
+        {"items": candidates, "seat_inbox": True},
+        {"items": candidates, "seat_inbox": True},
+    ]
+    assert worker.due_routes([rec]) == routes
+    assert worker.deliveries.empty()
+    assert not rec["outbox"][0].get("sent_at")
+
+
 def test_the_reviewer_is_kept_on_the_hub_and_hears_on_its_own_machine(hubbox):
     """The CFO reviews from the laptop; a money card asked from the hub machine is answered to its asker there."""
     store.set_reviewer({"types": ["money"], "reach": {"runtime": "claude", "session_id": "sid-cfo", "machine": "laptop"}})
@@ -282,6 +314,7 @@ def test_the_reviewer_is_kept_on_the_hub_and_hears_on_its_own_machine(hubbox):
     review = store.load(rid)["outbox"][-1]
     client = store.hub_client()
     assert review["to"] == "reviewer" and client.due("laptop")[0] == [[rid, review["ref"]]]
+    assert client.call("GET", "/due?machine=laptop") == (200, {"due": [], "strays": []})
     assert [x[1] for x in client.due("hubbox")[0]] == [store.load(rid)["outbox"][0]["ref"]]
 
 

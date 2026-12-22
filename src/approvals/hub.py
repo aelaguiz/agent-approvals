@@ -269,7 +269,8 @@ class Client:
         self.call("DELETE", f"/records/{rid}")
 
     def due(self, machine):
-        body = self.call("GET", f"/due?machine={machine}")[1]
+        query = urlencode({"machine": machine, "inbox_wakes": "1"})
+        body = self.call("GET", f"/due?{query}")[1]
         return body["due"], body["strays"]
 
     def decision_routes(self, items):
@@ -486,7 +487,9 @@ class Handler(BaseHTTPRequestHandler):
                 else:
                     routes = self.server.due_routes(recs)
                 deputy = store.local_deputy() if core.needs_deputy_for_delivery(recs) else None
-                due, strays = core.to_deliver(recs, machine, store.local_reviewer(), deputy, routes)
+                # Older listeners would type card content instead of an inbox notice.
+                due, strays = core.to_deliver(recs, machine, store.local_reviewer(), deputy, routes,
+                                             inbox_wakes=q.get("inbox_wakes") == ["1"])
                 return self._send(200, {"due": due, "strays": strays})
             if method == "POST" and parts == ["due"]:
                 items = self._body().get("items")
