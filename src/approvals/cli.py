@@ -2451,7 +2451,7 @@ def cmd_call(a):
             if catch_up:
                 if not rec.get("deadline") or store.parse(rec["deadline"]) <= store.now():
                     return "it closed with no answer by its deadline"
-                if any(call["version"] == reviewed_version for call in (rec.get("calls") or ())):
+                if any(call["version"] == reviewed_version and call["call"] != "his" for call in (rec.get("calls") or ())):
                     return "that version already has a deputy call"
             return core.call(
                 rec, what, why, name, live, a.also, urgent=a.urgent,
@@ -2468,7 +2468,7 @@ def cmd_call(a):
         return
     who = config.settings()["approver_name"]
     if what == "bounce":
-        print(f"{a.id}: bounced back to {store.load(a.id)['agent']} (never sent to {who}).")
+        print(f"{a.id}: bounced back to {store.load(a.id)['agent']}.")
         return
     if a.also is not None:
         rec = store.load(a.id)
