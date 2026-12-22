@@ -60,7 +60,7 @@ def test_bounce_to_maker_sets_bounced_and_enqueues_maker_outbox(monkeypatch):
     assert len(rec["outbox"]) == 1
     assert rec["outbox"][0]["kind"] == "bounced"
     assert rec["outbox"][0]["needs_ack"] is True
-    assert "never sent to Founder" in rec["outbox"][0]["text"]
+    assert "Bounced back by" in rec["outbox"][0]["text"]
 
     # Idempotency key: duplicate bounce is a clean no-op with zero duplicate events/outbox.
     res2 = core.call(rec, "bounce", "Missing rollback plan and live metrics.", by="Deputy", live=True,

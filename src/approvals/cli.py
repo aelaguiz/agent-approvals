@@ -322,6 +322,14 @@ def _prep_check_lines(card_type, *, card=None):
             "User voice check (PROC-232): check user-facing copy against `pd open PROC-232 steps` before sending "
             "(skip for internal/team or non-user-facing messages)."
         )
+    if card_type == "email" and card is not None and [r.get("place") for r in card.get("recipients") or ()] == ["email"]:
+        facts = dict(card.get("facts") or ())
+        shown = facts.get("Subject") or any(str(q.get("label", "")).startswith("Subject") for q in card.get("quotes") or ())
+        if not shown or "@" not in str(facts.get("From") or card.get("from") or ""):
+            lines.append(
+                "New email check: a new email goes out with the Subject and From address its card shows, so give both as "
+                "facts, From as the address itself. A reply takes them from its thread."
+            )
     if card_type == "experiment" and (card is None or not reader.is_experiment_stop_or_ending(card)):
         lines.append(
             "Experiment model check (PROC-191 Step 2): for new experiment-start/build cards, attach the live "
@@ -2204,7 +2212,7 @@ def cmd_call(a):
             if catch_up:
                 if not rec.get("deadline") or store.parse(rec["deadline"]) <= store.now():
                     return "it closed with no answer by its deadline"
-                if any(call["version"] == reviewed_version for call in (rec.get("calls") or ())):
+                if any(call["version"] == reviewed_version and call["call"] != "his" for call in (rec.get("calls") or ())):
                     return "that version already has a deputy call"
             return core.call(
                 rec, what, why, name, live, a.also, urgent=a.urgent,
@@ -2221,7 +2229,7 @@ def cmd_call(a):
         return
     who = config.settings()["approver_name"]
     if what == "bounce":
-        print(f"{a.id}: bounced back to {store.load(a.id)['agent']} (never sent to {who}).")
+        print(f"{a.id}: bounced back to {store.load(a.id)['agent']}.")
         return
     if a.also is not None:
         rec = store.load(a.id)

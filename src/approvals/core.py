@@ -1341,8 +1341,10 @@ def _call(rec, what, why, by, live, also=None, urgent=False, *, pol_id=None, pol
     # One call a version, except that a dry-run call can be made again once auto-approval is on: a dry run approved
     # nothing, so the card would otherwise wait on the approver for a call that was only ever shown. The new call
     # stands as the call on that version; the dry-run one stays in the events. A call that also sends the card
-    # already took effect in either mode, so it stands.
-    if prior and (prior["live"] or not live or prior.get("also") is not None or prior.get("call") == "bounce"):
+    # already took effect in either mode, so it stands. A card left for the approver can still be approved or bounced
+    # while nobody else has it: a new policy often covers one that is already waiting.
+    left = prior and prior["call"] == "his" and what != "his" and cards.also_on(rec, n) is None
+    if prior and not left and (prior["live"] or not live or prior.get("also") is not None or prior.get("call") == "bounce"):
         return f"v{n} already has your call"
     c = card(rec)
     open_rows = cards.open_rows(rec)
@@ -1384,7 +1386,7 @@ def _call(rec, what, why, by, live, also=None, urgent=False, *, pol_id=None, pol
         enqueue(
             rec,
             "bounced",
-            f'{head(rec)} Bounced back by {by} (deputy, never sent to {who(rec)}): "{why}" '
+            f'{head(rec)} Bounced back by {by} (deputy): "{why}" '
             f'Fix the missing items and resubmit with `approvals revise {rec["id"]} <card.json>`.',
         )
         return "ok"
