@@ -2101,7 +2101,7 @@ def cmd_deputy(a):
         for rec in store.all_records(shared=True, open_only=True):
             n = len(rec["versions"])
             if (not n or rec["status"] not in ("pending", "question") or not (rec.get("thread_ts") or rec.get("held"))
-                    or rec.get("target") is not None or bool(rec.get("test")) != bool(d.get("test"))
+                    or not core.deputy_reads(rec) or bool(rec.get("test")) != bool(d.get("test"))
                     or (core.deputy_asked(d, rec) if core.appointed_deputy(d)
                         else (rec.get("reach") or {}).get("session_id") == me["session_id"])
                     or not rec.get("deadline") or store.parse(rec["deadline"]) <= store.now()
