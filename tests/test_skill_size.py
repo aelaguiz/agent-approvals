@@ -4,8 +4,8 @@ from pathlib import Path
 
 SKILL = Path(__file__).parents[1] / "skills/approvals/SKILL.md"
 # Claude Code cuts a restored skill at 60,000 characters, without saying so. It drops the front matter
-# and adds the skill's folder path at the top, so leave 200 characters for that.
-LIMIT = 60_000 - 200
+# and adds the skill's folder path at the top, which took 228 characters on a real agent, so leave 300.
+LIMIT = 60_000 - 300
 
 
 def test_skill_survives_compaction_whole():
