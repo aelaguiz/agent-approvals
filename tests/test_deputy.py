@@ -789,7 +789,7 @@ def test_ensure_submitted_idempotent_and_hub_put_reconciles_deputy(hubbox):
 
 
 def test_record_shared_all_avoids_full_unmarshal_on_single_card_change(monkeypatch):
-    """Record.all(shared=True) reuses shared_map for unchanged cards instead of unmarshaling every card on each write."""
+    """Record.all(shared=True) reuses the kept cards that did not change instead of copying every card on each write."""
     import marshal
     rec_store = store.Record("http://127.0.0.1:9", "tok")
     cards_db = {

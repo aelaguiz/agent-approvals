@@ -82,7 +82,7 @@ def test_local_create_uses_single_fresh_read_only_snapshot_and_preserves_cross_c
     assert len(get_all_calls) == 1, f"Expected exactly 1 GET /api/pod/cards, got {calls}"
     assert ("A", "POST", "/api/pod/cards") in calls
     # Shared snapshot object for AP-0099 remained completely unmutated by both checks.
-    assert rec_a.shared_map["AP-0099"] == before_shared_snap
+    assert rec_a.cache["AP-0099"][1] == before_shared_snap
 
     # Cross-cache duplicate on B (which still held a warm empty 2s cache) must still fail closed.
     with mock.patch.object(store, "record", return_value=rec_b):
