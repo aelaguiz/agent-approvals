@@ -183,7 +183,7 @@ def test_any_session_of_the_reviewers_signed_seat_claims_a_notice_once(monkeypat
     me.update(CFO, cwd="/x")
     signed.update(seat)
     cli.cmd_review(SimpleNamespace(types="budget,purchase,money", agent="Someone else", off=False))
-    assert (store.reviewer()["member"], store.reviewer()["actor"]) == ("M-30", "area-cfo")
+    assert store.reviewer()["member"] == "M-30"
     # The role's registration has since moved to a session on another machine.
     rv = store.reviewer()
     store.set_reviewer(dict(rv, reach=dict(rv["reach"], machine="replacement", session_id="sid-cfo-new")))
@@ -238,7 +238,7 @@ def test_replaced_reviewer_cannot_claim_or_retype_an_old_offer(kind, monkeypatch
     checks = []
     monkeypatch.setattr(listener.transcripts, "transcript", lambda runtime, sid: sid)
     monkeypatch.setattr(listener.transcripts, "typed", lambda path, ref: checks.append(path) or False)
-    store.update(rid, lambda r: L._sending(r, ref, None))
+    store.update(rid, lambda r: L._sending(r, ref))
     store.update(rid, lambda r: L._after(r, ref, router.Result("sent")))
 
     # An older listener did not record the recipient, so a new session cannot prove receipt.

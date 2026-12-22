@@ -11,21 +11,18 @@ from test_handoff import hand
 from test_team import NOW, latest, reply
 
 
-def ordinary_card(*, thread=True, transferred=False):
+def ordinary_card(*, thread=True, asker="writer"):
     rec = card()
-    rec["reach"] = where("writer")
+    rec["reach"] = where(asker)
     rec["versions"][-1]["card"].pop("about", None)
     if not thread:
         rec["thread_ts"] = rec["last_seen"] = None
         rec["versions"][-1].pop("ts", None)
-    if transferred:
-        cli._assign(rec, where("editor"), "Carry this request.")
     store.save(rec)
 
 
-@pytest.mark.parametrize("transferred", [False, True])
-def test_dashboard_comment_without_slack_post_reaches_current_asker(hub, record, slack, monkeypatch, transferred):
-    ordinary_card(thread=False, transferred=transferred)
+def test_dashboard_comment_without_slack_post_reaches_current_asker(hub, record, slack, monkeypatch):
+    ordinary_card(thread=False)
     sent = []
 
     def deliver(reach, text, ref, **kw):
@@ -41,16 +38,15 @@ def test_dashboard_comment_without_slack_post_reaches_current_asker(hub, record,
     assert (event["answer"], event["actor"], event["via"]) == (1, APPROVER, "dashboard")
     assert record.rows[0]["carried"] and "pd picture chart.png" in notice["text"]
     assert not notice["react_ts"] and not event.get("ts")
-    assert now.get("owner_revision", 0) == int(transferred)
     hub.deliver_due()
     assert (RID, notice["ref"]) in hub.in_flight
     hub.deliver_one(RID, notice["ref"])
-    assert sent == [("sid-editor" if transferred else "sid-writer", notice["ref"])]
+    assert sent == [("sid-writer", notice["ref"])]
     assert not slack.notes and not slack.posts and not slack.updates
 
 
 def test_signalled_old_thread_only_uses_its_current_asker(hub, record, slack):
-    ordinary_card(transferred=True)
+    ordinary_card(asker="editor")
     other = card("AP-0002")
     old = store.iso(store.now() - timedelta(days=listener.WATCH_DAYS + 1))
 
@@ -71,31 +67,7 @@ def test_signalled_old_thread_only_uses_its_current_asker(hub, record, slack):
     rec = store.load(RID)
     [notice] = [i for i in rec["outbox"] if not i.get("to")]
     assert notice["react_ts"] == "10.1" and rec["reach"]["session_id"] == "sid-editor"
-    assert (rec["owner_revision"], rec["last_seen"]) == (1, "10.1")
-
-
-@pytest.mark.parametrize("confirm", ["prior", "listener", "inbox"])
-def test_confirmed_reply_keeps_actual_recipient_through_two_transfers(hub, record, slack, monkeypatch, confirm):
-    ordinary_card()
-    monkeypatch.setattr(slackapi, "react", lambda *a, **kw: None)
-    store.update(RID, lambda r: core.take_replies(r, [("12.1", "Check the terms.")]))
-    ref = next(i["ref"] for i in store.load(RID)["outbox"] if not i.get("to"))
-    assert store.update(RID, lambda r: hub._sending(r, ref, 0))
-    if confirm == "prior":
-        hub.record(RID, ref, router.Result("delivered"), 0)
-    store.update(RID, lambda r: cli._assign(r, where("editor"), "Continue."))
-    if confirm == "listener":
-        hub.record(RID, ref, router.Result("delivered"), 0)
-    if confirm == "inbox":
-        monkeypatch.setattr(cli.transcripts, "transcript", lambda runtime, sid: sid)
-        monkeypatch.setattr(cli.transcripts, "typed", lambda sid, key: (sid, key) == ("sid-writer", ref))
-        cli._reconcile_inbox_return(RID)
-    store.update(RID, lambda r: cli._assign(r, where("analyst"), "Continue."))
-    doc = store.load(RID)
-    item = next(i for i in doc["outbox"] if i["ref"] == ref)
-    assert doc["owner_revision"] == 2 and item["delivered_owner_revision"] == 0
-    assert item["delivered_at"] and "return_owner_revision" not in item
-    assert core.next_item(doc) is None
+    assert rec["last_seen"] == "10.1"
 
 
 def signal_direct_thread(hub, send):
@@ -165,7 +137,7 @@ def test_delegation_ending_during_a_late_read_preserves_the_card(team, slack, mo
 
 @pytest.mark.parametrize("command", ["ack", "answer"])
 def test_current_asker_can_reply_without_posting_outside_a_missing_thread(hub, record, slack, monkeypatch, command):
-    ordinary_card(thread=False, transferred=True)
+    ordinary_card(thread=False, asker="editor")
     assert carried(hub, record, "comment", words="Which sample?") is None
     monkeypatch.setattr(cli.reach, "capture", lambda *args: where("editor"))
     cli.main([command, RID, "All of this week's checks."])
@@ -176,59 +148,3 @@ def test_current_asker_can_reply_without_posting_outside_a_missing_thread(hub, r
     assert not slack.notes and not slack.posts and not slack.updates
 
 
-@pytest.mark.parametrize("initially_online", [True, False])
-@pytest.mark.parametrize("first", [None, "bounced", "expired", "approved"])
-def test_registry_transfer_reaches_current_session(hub, record, slack, monkeypatch, initially_online, first):
-    ordinary_card(thread=False)
-    handle = "pod-1226-job-eng" if initially_online else "area-growth"
-    monkeypatch.setattr(cli.pods, "registry_member", lambda name: {"member": "M-4"})
-    rec = store.load(RID)
-    if first:
-        rec["status"] = first
-        core.enqueue(rec, first, "Prior notice")
-        assert cli._transferable(rec)
-    cli._assign(rec, cli._destination(handle, {}, rec), "Carry this request.")
-    store.save(rec)
-    routes = {}
-
-    def lookup(batch):
-        keys = {f"{item['card']}:{item['ref']}" for item in batch}
-        return {key: routes[key] for key in keys if key in routes}
-
-    monkeypatch.setattr(record, "decision_routes", lookup, raising=False)
-    assert carried(hub, record, "comment", words="Check the chart.") is None
-    notice = next(i for i in store.load(RID)["outbox"] if not i.get("to"))
-    target = dict(registered_transfer=True, owner_revision=rec["owner_revision"], machine=hub.me,
-                  member="M-4", seat=handle, terminal="term-1", provider_session="sid-recipient", pane="w5:p1")
-    sent = []
-
-    class Terminal:
-        def __init__(self, server):
-            self.server = server
-
-        def call(self, namespace, action, pane, *args, **kwargs):
-            agent = dict(name=handle, pane_id=pane, agent="codex", agent_session={"value": "sid-recipient"},
-                         terminal_id="term-1" if self.server == "pods" else "another-terminal")
-            if action == "prompt":
-                sent.append((self.server, pane, args[0]))
-            return {"result": {"type": "agent_prompted", "agent": agent}}
-
-    monkeypatch.setattr(router, "Herdr", Terminal)
-    monkeypatch.setattr(router, "herdr_sessions", lambda: ["default", "pods"])
-    if not initially_online:
-        hub.deliver_one(RID, notice["ref"])
-        assert not sent
-    notices = [i for i in store.load(RID)["outbox"] if not i.get("to")]
-    assert len(notices) == (2 if first else 1)
-    for item in notices:
-        routes[f"{RID}:{item['ref']}"] = target
-    waiting = store.load(RID)
-    assert core.to_deliver([waiting], hub.me, decision_routes=routes, inbox_wakes=False) == ([], [])
-    for item in notices:
-        hub.deliver_due()
-        assert (RID, item["ref"]) in hub.in_flight
-        hub.deliver_one(RID, item["ref"])
-    assert sent == [("pods", "w5:p1", "[Approvals] An answer is waiting. Run `approvals inbox` to read it.")
-                    for _ in notices]
-    assert all(not item.get("delivered_at") and not item.get("job_decision_target")
-               for item in store.load(RID)["outbox"] if not item.get("to"))

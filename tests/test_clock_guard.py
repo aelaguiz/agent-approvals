@@ -145,7 +145,6 @@ def test_cli_revise_refuses_future_stamp_and_allow_future_time_bypasses(tmp_path
         "thread_ts": None,
     }
     monkeypatch.setattr(store, "read", lambda cid: (rec, 1))
-    monkeypatch.setattr(cli, "_check_owner", lambda r, me: None)
     monkeypatch.setattr(cli, "_check_revision", lambda r, prev=None: False)
 
     rev_card = _base_card(

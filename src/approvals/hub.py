@@ -202,7 +202,7 @@ class Client:
 
     def put(self, rec, rev=None, media=None):
         """True when written; False when the record changed since it was read at rev."""
-        doc = {k: v for k, v in rec.items() if k not in ("sender_evidence", "retired_asker", "continuing_owner")}
+        doc = {k: v for k, v in rec.items() if k != "sender_evidence"}
         body = {"record": doc, "rev": rev, **({"media": media} if media else {})}
         code, reply = self.call("PUT", f"/records/{rec['id']}", body)
         if code == 200:
@@ -276,7 +276,7 @@ class Client:
     def decision_routes(self, items):
         # Listeners reach the authenticated delivery endpoint. New URL paths
         # go to a browser sign-in page on hosted hubs.
-        status, body = self.call("POST", "/due?inbox_wakes=1", {"items": items}, timeout=20)
+        status, body = self.call("POST", "/due", {"items": items}, timeout=20)
         if status != 200 or not isinstance(body.get("routes"), dict):
             raise store.StoreError(f"the approvals hub did not provide decision routes ({status})")
         return body["routes"]
@@ -495,12 +495,7 @@ class Handler(BaseHTTPRequestHandler):
                 items = self._body().get("items")
                 if not isinstance(items, list) or len(items) > 200:
                     return self._send(400, {"error": "Expected up to 200 card decisions"})
-                routes = store.decision_routes(items, from_record=True)
-                if q.get("inbox_wakes") != ["1"]:
-                    # An older listener may still be holding an item queued before the hub upgraded.
-                    routes = {key: {} if (route or {}).get("registered_transfer") else route
-                              for key, route in routes.items()}
-                return self._send(200, {"routes": routes})
+                return self._send(200, {"routes": store.decision_routes(items, from_record=True)})
             if method == "GET" and parts == ["history"]:
                 one = lambda k: q.get(k, [None])[0]
                 return self._send(200, {"records": store.local_history(one("agent"), one("type"), one("since"),

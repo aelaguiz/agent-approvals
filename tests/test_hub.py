@@ -305,23 +305,6 @@ def test_dispatch_leaves_a_registered_seat_notice_for_the_records_delivery_queue
     assert not rec["outbox"][0].get("sent_at")
 
 
-def test_only_listeners_that_support_inbox_wakes_get_the_transferred_route(hubbox, monkeypatch):
-    client = store.hub_client()
-    rec = make_rec(SAMPLES["reply"], transferred_from="previous", owner_revision=1,
-                   reach={"seat": {"pod": "area", "copy": "editor", "registry_member": "M-2"}})
-    ref = core.enqueue(rec, "decision", "Approved")
-    candidates = [{"card": rec["id"], "ref": ref}]
-    key = f"{rec['id']}:{ref}"
-    route = {"registered_transfer": True, "owner_revision": 1, "member": "M-2", "seat": "area-editor",
-             "machine": "laptop", "terminal": "terminal", "pane": "pane", "provider_session": "current"}
-    monkeypatch.setattr(store, "local_all", lambda **kw: [rec])
-    monkeypatch.setattr(store, "decision_routes", lambda items, **kw: {key: route} if items == candidates else {})
-    assert client.call("GET", "/due?machine=laptop") == (200, {"due": [], "strays": []})
-    assert client.call("POST", "/due", {"items": candidates}) == (200, {"routes": {key: {}}})
-    assert client.due("laptop") == ([[rec["id"], ref]], [])
-    assert client.decision_routes(candidates) == {key: route}
-
-
 def test_the_reviewer_is_kept_on_the_hub_and_hears_on_its_own_machine(hubbox):
     """The CFO reviews from the laptop; a money card asked from the hub machine is answered to its asker there."""
     store.set_reviewer({"types": ["money"], "reach": {"runtime": "claude", "session_id": "sid-cfo", "machine": "laptop"}})

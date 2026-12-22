@@ -1333,21 +1333,9 @@ class Listener:
                 return
             if item.get("acked_at") or item.get("seen_by_agent") or transcripts.typed(
                     transcripts.transcript(session["runtime"], session["session_id"]), ref):
-                self.record(rid, ref, router.Result("delivered", "confirmed by the original session"),
-                            item.get("return_owner_revision"))
+                self.record(rid, ref, router.Result("delivered", "confirmed by the original session"))
             return
         if core.needs_job_route(rec, item) and not item.get("delivered_at"):
-            if (route or {}).get("registered_asker") and not item.get("job_decision_target"):
-                if (item.get("acked_at") or item.get("seen_by_agent")
-                        or item.get("sent_at") and router.already_delivered(rec.get("reach") or {}, ref)):
-                    self.record(rid, ref, router.Result("delivered", "confirmed on the original route"))
-                else:
-                    self.wake_registered_asker(rec, item, route)
-                return
-            if (core.registered_transfer_notice(rec, item) and not item.get("job_decision_target")
-                    and (not route or route.get("registered_transfer"))):
-                self.wake_registered_asker(rec, item, route)
-                return
             if route is not None or item.get("job_decision_target") or item.get("job_decision_obsolete_at"):
                 self.deliver_job_decision(rec, item, route or {})
                 return
@@ -1363,11 +1351,10 @@ class Listener:
             self.record(rid, ref, router.Result("delivered", "the agent acknowledged it"))
             return
         if (item.get("delivered_at") or item.get("acked_at") or item.get("seen_by_agent")
-                or core.just_typed(item) or item.get("inbox_only") or core.reviewer_offered(item)
+                or core.just_typed(item) or item.get("inbox_only") or core.reviewer_offered(item) or core.in_role_inbox(rec, item)
                 or core.suppressed(rec, item)):
             return
         to = item.get("to")
-        owner = None if to else rec.get("owner_revision", 0)
         role = {"reviewer": store.reviewer, "deputy": store.deputy}[to]() if to else None
         if to == "reviewer":
             self.wake_reviewer(rec, item, role)
@@ -1376,15 +1363,13 @@ class Listener:
             self.deliver_deputy_notice(rec, item, role)
             return
         reach = ((role or {}).get("reach") if to else rec.get("reach")) or {}
-        if owner and (not reach.get("session_id") or core.machine_of(rec) != self.me and config.settings().get("hub")):
-            return
         if item.get("sent_at") and transcripts.typed(transcripts.transcript(reach.get("runtime"), reach.get("session_id")), ref):
             # Typed on an earlier pass and taken in after that pass's check had given up: Antigravity takes a message
             # typed during a turn in only when the turn ends. Typing it again would hand the agent a second copy.
-            self.record(rid, ref, router.Result("delivered", "seen in the transcript"), owner)
+            self.record(rid, ref, router.Result("delivered", "seen in the transcript"))
             return
         start = time.monotonic()
-        attempt = store.update(rid, lambda r: self._sending(r, ref, owner))
+        attempt = store.update(rid, lambda r: self._sending(r, ref))
         if not attempt:
             return
         _, first_send = attempt
@@ -1407,9 +1392,9 @@ class Listener:
                 # The role's member runs in a new session in its tab now, so the role is that session's.
                 store.set_deputy(dict(now, reach={**reach, **res.reach}))
             res.reach, res.moves = {}, []   # a deputy's session does not change the asker's
-        self.record(rid, ref, res, owner, attempt=attempt)
+        self.record(rid, ref, res, attempt=attempt)
         if res.status == "sent":
-            self.awaiting[(rid, ref)] = (reach.get("runtime"), sid, time.monotonic(), owner)
+            self.awaiting[(rid, ref)] = (reach.get("runtime"), sid, time.monotonic())
         if res.status in ("sent", "delivered"):
             # The approver's next answer on this card is typed right behind it, not on the next pass, so the agent
             # takes both in at once.
@@ -1454,7 +1439,7 @@ class Listener:
             return
         sender, runtime = endpoint
         receipt = core.return_receipt({"machine": self.me, "runtime": runtime, "session_id": sid})
-        attempt = store.update(rid, lambda r: self._sending(r, ref, None, receipt=receipt))
+        attempt = store.update(rid, lambda r: self._sending(r, ref, receipt=receipt))
         if not attempt:
             return
 
@@ -1472,7 +1457,7 @@ class Listener:
                                                 before_typing=True), attempt=attempt)
             return
         self.record(rid, ref, router.Result("sent", "waiting for the registered deputy's transcript"), attempt=attempt)
-        self.awaiting[(rid, ref)] = (runtime, sid, time.monotonic(), None)
+        self.awaiting[(rid, ref)] = (runtime, sid, time.monotonic())
         nxt = core.next_item(store.load(rid), "deputy")
         if nxt and core.due(nxt):
             self.queue([[rid, nxt["ref"]]])
@@ -1480,37 +1465,6 @@ class Listener:
     @staticmethod
     def job_decision_route(rid, ref):
         return store.decision_routes([{"card": rid, "ref": ref}]).get(f"{rid}:{ref}")
-
-    def wake_registered_asker(self, rec, item, route):
-        rid, ref = rec["id"], item["ref"]
-        target = core.registered_destination(rec, item, route)
-        if not target or target["machine"] != self.me or item.get("registered_asker_wake") == target:
-            return
-        sender = router.job_decision_sender(target)
-        if not sender:
-            return
-
-        def current(doc):
-            return next((row for row in doc["outbox"] if row["ref"] == ref), None)
-
-        def authorized():
-            fresh = self.job_decision_route(rid, ref)
-            doc = store.load(rid)
-            row = current(doc)
-            return (row is not None and row.get("registered_asker_wake") != target
-                    and core.registered_destination(doc, row, fresh) == target)
-
-        def mark_prompted(doc):
-            row = current(doc)
-            if row is not None and core.registered_destination(doc, row, route) == target:
-                row["registered_asker_wake"] = target
-
-        prompt = "[Approvals] An answer is waiting. Run `approvals inbox` to read it."
-        if sender(prompt, authorized):
-            # The same listener already serializes this ref. If a prompt was sent
-            # just before a crash, a second prompt is safer than a missed wake.
-            store.update(rid, mark_prompted)
-            log.info("%s %s: prompted the current registered asker to check approvals inbox", rid, ref)
 
     def deliver_job_decision(self, rec, item, route):
         rid, ref = rec["id"], item["ref"]
@@ -1527,8 +1481,6 @@ class Listener:
             return
         pinned = item.get("job_decision_target")
         target = job_destination(pinned or route)
-        if target.get("registered_transfer") and not pinned and target["owner_revision"] != rec.get("owner_revision"):
-            return
         if target.get("machine") != self.me:
             return
         if pinned:
@@ -1548,8 +1500,6 @@ class Listener:
             if (not current or current["ref"] != ref or current.get("sent_at") or current.get("job_decision_target")
                     or current.get("seen_by_agent")):
                 return False
-            if target.get("registered_transfer") and doc.get("owner_revision") != target["owner_revision"]:
-                return False
             current.update(job_decision_target=target, sent_at=store.iso())
             if "process_notice" in route and not current.get("process_route"):
                 current["process_notice_pending"] = True
@@ -1564,7 +1514,7 @@ class Listener:
                 current.pop("job_decision_target")
                 current.pop("sent_at")
 
-        text = item["text"] if target.get("registered_transfer") else self.job_decision_prompt(rec, item, target)
+        text = self.job_decision_prompt(rec, item, target)
         try:
             sent = sender(text, lambda: job_destination(self.job_decision_route(rid, ref)) == target)
         except store.StoreError:
@@ -1612,7 +1562,7 @@ class Listener:
         answer is typed in there on the next pass of the machine it is on. True when this card moved; False leaves
         the answer waiting for an agent that really is stopped."""
         records = store.all_records(shared=True)
-        new = core.successor(rec, records) or core.pod_lead_fallback(rec, records)
+        new = core.successor(rec, records)
         if not new:
             return False
         old = rec["reach"]["session_id"]
@@ -1622,7 +1572,7 @@ class Listener:
                 return False
             for i in r.get("outbox", []):
                 if i["ref"] == ref:
-                    core.requeue_return(i)   # nothing was typed
+                    core.requeue(i)   # nothing was typed
             return True
         moved = [r["id"] for r in records if (r["id"] == rec["id"] or r["status"] in store.OPEN)
                  and (r.get("reach") or {}).get("session_id") == old and store.update(r["id"], move)]
@@ -1633,7 +1583,7 @@ class Listener:
     def confirm_typed(self):
         """A message typed into a session is delivered once it shows up in the session's transcript, which is when
         the agent takes it in. One that doesn't within TYPED_SECONDS is tried again later, as a failed one is."""
-        for key, (runtime, sid, at, *owner) in list(self.awaiting.items()):
+        for key, (runtime, sid, at) in list(self.awaiting.items()):
             if transcripts.typed(transcripts.transcript(runtime, sid), key[1]):
                 res = router.Result("delivered", "seen in the transcript")
             elif time.monotonic() - at >= core.TYPED_SECONDS:
@@ -1641,12 +1591,12 @@ class Listener:
             else:
                 continue
             log.info("%s %s: %s (%s)", *key, res.status, res.reason)
-            self.record(*key, res, *owner)
+            self.record(*key, res)
             self.awaiting.pop(key, None)
 
-    def record(self, rid, ref, res, owner=None, *, attempt=None):
+    def record(self, rid, ref, res, *, attempt=None):
         """Save what happened to one message, then 📨 it if it landed, or post the note a failure calls for."""
-        saved, note = store.update(rid, lambda r: self._return_result(r, ref, res, owner, attempt))
+        saved, note = store.update(rid, lambda r: self._return_result(r, ref, res, attempt))
         if not saved:
             return
         rec = store.load(rid)
@@ -1663,11 +1613,9 @@ class Listener:
                 log.warning("failure note failed: %s", e)
 
     @staticmethod
-    def _sending(r, ref, owner, *, receipt=None):
-        if owner is not None and r.get("owner_revision", 0) != owner:
-            return False
+    def _sending(r, ref, *, receipt=None):
         item = next(i for i in r["outbox"] if i["ref"] == ref)
-        if ("return_owner_revision" in item or item.get("job_decision_obsolete_at") or core.reviewer_offered(item)
+        if ("return_receipt" in item or item.get("job_decision_obsolete_at") or core.reviewer_offered(item)
                 or item.get("delivered_at") or item.get("seen_by_agent") or item.get("acked_at")):
             return False
         first_send = not (item.get("sent_at") or item.get("typed_at"))
@@ -1676,51 +1624,21 @@ class Listener:
         item["sent_at"] = store.iso()
         if receipt:
             # The existing receipt stamp keeps issued notices out of the hub's due list for a new destination.
-            item["return_owner_revision"] = r.get("owner_revision", 0)
             item["return_receipt"] = receipt
-        elif owner is not None and r.get("transferred_from"):
-            item["return_owner_revision"] = owner
-            item["return_receipt"] = core.return_receipt(r.get("reach") or {})
         return item["sent_at"], first_send
 
-    def _return_result(self, r, ref, res, owner, attempt):
+    def _return_result(self, r, ref, res, attempt):
         item = next(i for i in r["outbox"] if i["ref"] == ref)
         if item.get("delivered_at") or item.get("job_decision_obsolete_at"):
             return False, None
         # A failed retry says nothing about an earlier send whose receipt is still missing.
         untouched = ((res.before_typing or res.status in ("waiting", "inbox"))
                      and (attempt is None or attempt == (item.get("sent_at"), True)))
-        if item.get("to") == "deputy" and item.get("return_receipt"):
+        if item.get("return_receipt"):
             if res.status == "delivered" or untouched:
-                del item["return_owner_revision"]
                 del item["return_receipt"]
             elif res.status != "sent":
                 return False, None
-        elif item.get("return_owner_revision") == owner and "return_owner_revision" in item:
-            previous = r.get("owner_revision", 0) != owner
-            if res.status == "sent":
-                item["typed_at"] = store.iso()
-                item["return_receipt"] = core.return_receipt({**item["return_receipt"], **res.reach})
-                if previous:
-                    return False, None
-            elif res.status == "delivered":
-                del item["return_owner_revision"]
-                item.pop("return_receipt", None)
-                if previous:
-                    item["delivered_owner_revision"] = owner
-                    res = router.Result("delivered", res.reason)
-            elif untouched:
-                if previous:
-                    core.requeue_return(item)
-                    return False, None
-                del item["return_owner_revision"]
-                item.pop("return_receipt", None)
-                item.pop("sent_at", None)
-            else:
-                # A transcript check that timed out cannot prove the prompt was never typed.
-                return False, None
-        elif owner is not None and r.get("owner_revision", 0) != owner:
-            return False, None
         return True, self._after(r, ref, res, untouched=untouched)
 
     @staticmethod
@@ -2379,22 +2297,13 @@ class Listener:
                 continue
             rid, ref = rec["id"], item["ref"]
             key = f"{rid}:{ref}"
-            delivery_route = routes.get(key) or {}
-            route = decisions.get(key) or delivery_route
+            route = decisions.get(key) or routes.get(key)
             if (route or {}).get("obsolete"):
                 continue
-            held = delivery_route.get("reply_contact_needs_correction") is True
 
             def mark(r):
                 i = next(i for i in r["outbox"] if i["ref"] == ref)
-                if held:
-                    if not core.waiting_for_reply_contact(r, i, delivery_route):
-                        return None
-                elif (route or {}).get("registered_asker"):
-                    target = core.registered_asker_destination(r, i, route)
-                    if i.get("alarmed_at") or not target or i.get("registered_asker_wake") == target:
-                        return None
-                elif (i.get("alarmed_at") or i.get("delivered_at") or i.get("seen_by_agent")
+                if (i.get("alarmed_at") or i.get("delivered_at") or i.get("seen_by_agent")
                         or i.get("acked_at") or i.get("waiting_for_agent")
                         or (not i.get("last_error") and not i.get("inbox_only")
                             and (i.get("sent_at") or i.get("typed_at")))):
@@ -2407,8 +2316,7 @@ class Listener:
                 continue
             r, i = marked
             age = int((now - store.parse(i["created"])).total_seconds())
-            target = core.registered_asker_destination(r, i, route)
-            machine = target["machine"] if target else core.machine_of(r)
+            machine = core.machine_of(r)
             name = i.get("answerer") or core.who(r)
             line = lambda: (f"🚨 {name}'s answer on {rid} ({core.one_line(r['title'])}) hasn't reached "
                             f"{core.one_line(r['agent'])} after {age} seconds: {core.one_line(reason)}."
@@ -2420,12 +2328,7 @@ class Listener:
                          f"The answer is safe on the hub and will be typed in as soon as delivery works, "
                          f"or handed over when the agent runs `approvals inbox`. "
                          f"Look at {machine}'s ~/.approvals/logs/listener.log.")
-            if held:
-                paragraph = (f"{name}'s answer on {rid} ({core.one_line(r['title'])}) is waiting. "
-                             f"The card's saved reply contact needs correcting before the answer can reach "
-                             f"{core.one_line(r['agent'])}.")
-            scope = {} if held else core.alarm_decision_scope(r, i, route)
-            failure = self.say_alarm(alarm, rid, ref, line, paragraph, machine, scope)
+            failure = self.say_alarm(alarm, rid, ref, line, paragraph, machine, core.alarm_decision_scope(r, i, route))
             if record_failure is None:
                 record_failure = failure
         if record_failure is not None:

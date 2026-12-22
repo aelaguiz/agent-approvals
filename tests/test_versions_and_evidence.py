@@ -364,9 +364,10 @@ def test_an_older_copy_points_to_the_top_when_the_new_version_has_no_copy_below(
 def test_managed_deputy_notices_cannot_call_a_replacement(tmp_path, slack, monkeypatch, capsys, keeps_answers, outcome):
     rec = saved()
     rid = rec["id"]
-    deputy = {"actor": "area-approver", "live": True, "reach": {"agent": "Deputy", "session_id": "current-deputy"}}
+    deputy = {"actor": "area-approver", "member": "M-9", "live": True, "reach": {"agent": "Deputy", "session_id": "current-deputy"}}
     monkeypatch.setattr(store, "deputy", lambda: deputy)
     monkeypatch.setattr(store, "keeps_answers", lambda: keeps_answers)
+    monkeypatch.setattr(cli, "_appointed_deputy_proof", lambda *_: "signed-current-tab")
     monkeypatch.setattr(core, "tell_reviewer", lambda *_, **__: None)
 
     def require_current(payload):

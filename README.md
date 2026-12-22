@@ -110,7 +110,7 @@ One Slack workspace can send cards to several approvers through the same app and
 {"approvers": {"lead": {"approver": "UOTHER", "approver_name": "Team lead", "channel": "COTHER"}}}
 ```
 
-`approvals submit card.json --to lead` sends the card to that approver; for a set, the same `--to` applies to every card. An unknown name is refused with the workspace's available names. The agent's own repository says which decisions go to whom. Without `--to`, the default approver gets the card, as before.
+`approvals submit card.json --to lead` sends the card to that approver; for a set, the same `--to` applies to every card. An unknown name is refused with the workspace's available names. The agent's own repository says which decisions go to whom. A `"to": "lead"` line in the card file does the same. If it disagrees with `--to`, or the files in a set name different people, nothing is sent. With neither, the default approver gets the card.
 
 Each card keeps its approver's short name as `target`; old cards without it still use the default. Its posts, updates and thread use that approver's channel. On a card with a named target, only that approver's buttons, pop-ups and replies count when `team_answers_any` is off. Each approver gets a separate morning list; posting in their channel asks for their list. The deputy gets notices for the default approver only. A named approver can explicitly delegate a repair release through the record. That requires a [review of the exact release](skills/approvals/SKILL.md#answering-cards-for-the-approver). Removing a named approver from config while their cards still exist makes commands on those cards fail with an error rather than send them to the default.
 
@@ -162,7 +162,6 @@ approvals submit card.json --thread 'https://example.slack.com/archives/CEXAMPLE
 approvals ask AP-0001 "Mexico at MX$899 or MX$999?"
 approvals revise AP-0001 card-v2.json          # next version, in the same thread
 approvals revise AP-0001 card-v2.json --answer "No. The new look picker dropped the ask; it goes back in this build."   # after his reply: the answer, then one line saying the card changed
-approvals transfer AP-0001 --to-agent pricing-lead --reason "Pricing is taking over"
 approvals reopen AP-0001 --reason "The store confirmed the price is available"   # bring a settled card back, then revise in place
 approvals ack AP-0001 "Got it: setting both prices now"   # the agent's own acknowledgement, in the thread
 approvals withdraw AP-0001 "We are no longer proposing a price change"   # take down a proposal the agent no longer stands behind
@@ -206,9 +205,9 @@ The dashboard record supplies the card's **Owner** line for every version. A sea
 
 If a revision times out after saving, rerun the original `approvals revise` command from the same machine, with the original draft and media. It resumes publication of that saved version using the receipts of any completed Slack posts. If a Slack upload or post itself timed out without a receipt, the command reports the uncertain step and stops. Check the existing thread. A changed draft or another authorized author can still create a subsequent version normally. To deliberately create another version with the same draft after checking the thread (including from a different machine), use `approvals revise --new-version`.
 
-When an open card already asks the same question, revise it or transfer it to the seat taking over. A different question about the same record is its own card and needs no override. Submitting the very same card again shows the card already open instead of posting a second.
+When an open card already asks the same question, revise it. A different question about the same record is its own card and needs no override. Submitting the very same card again shows the card already open instead of posting a second.
 
-If a settled card already exists about the same record, reopen it and revise it in its original thread instead of opening a duplicate card. When a card's original asking seat has retired, the continuing owner of that work can transfer the card to itself or another active registered seat, or reopen it directly, while seats with no claim on the work are refused. A distinct ask about the same record is its own card and needs no override.
+If a settled card already exists about the same record, reopen it and revise it in its original thread instead of opening a duplicate card. A card asked from a role in the pod dashboard belongs to that role: whoever is in it now reads the answers, revises the card and reopens it, with nothing to hand over. A distinct ask about the same record is its own card and needs no override.
 
 Whatever creates a fork registers it in the workspace's folder and registers each later session id with `--same-as` when it moves or continues. A registered fork cannot collect or redirect answers belonging to an unregistered session or another fork family, even when their histories and agent names match. Within one family, the usual copy and continuation checks still apply; two unregistered sessions behave as before. Registry reads are cached for 15 seconds. `inbox --peek --session` asks the hub for a count without collecting answers; an operator's `inbox --all` still collects all waiting asker answers.
 

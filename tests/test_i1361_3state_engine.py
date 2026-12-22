@@ -151,18 +151,6 @@ def test_undo_auto_approval_demotes_synchronously_before_mutation(monkeypatch):
     assert any("demoted_paused" in item["text"] for item in rec["outbox"])
 
 
-def test_pod_lead_fallback_routes_stopped_specialist_to_pod_lead():
-    specialist = _make_rec("AP-9010", pod="growth", copy="analyst", session="sess-dead")
-    lead_card = _make_rec("AP-9011", pod="growth", copy="lead", session="sess-lead-live")
-    other_pod_lead = _make_rec("AP-9012", pod="system", copy="lead", session="sess-other-lead")
-
-    fallback = core.pod_lead_fallback(specialist, [specialist, lead_card, other_pod_lead])
-    assert fallback is not None
-    assert fallback["session_id"] == "sess-lead-live"
-    # A lead card itself does not fall back to itself.
-    assert core.pod_lead_fallback(lead_card, [specialist, lead_card]) is None
-
-
 def test_record_answer_blocks_deputy_side_door():
     rec = _make_rec()
     res = core.record_answer(rec, "approved", "looks fine", "deputy")
@@ -172,14 +160,14 @@ def test_record_answer_blocks_deputy_side_door():
 
 def test_confirm_typed_keeps_awaiting_when_record_raises_on_502(monkeypatch):
     L = listener.Listener.__new__(listener.Listener)
-    L.awaiting = {("AP-5677", "cdb3e9"): ("agy", "sess-1", 0.0, 0)}
+    L.awaiting = {("AP-5677", "cdb3e9"): ("agy", "sess-1", 0.0)}
 
     monkeypatch.setattr(listener.transcripts, "transcript", lambda runtime, sid: "path")
     monkeypatch.setattr(listener.transcripts, "typed", lambda path, ref: True)
 
     calls = []
 
-    def flaky_record(rid, ref, res, owner=None):
+    def flaky_record(rid, ref, res):
         calls.append((rid, ref, res.status))
         if len(calls) == 1:
             raise store.StoreError("502 Bad Gateway")
@@ -261,7 +249,7 @@ def test_standing_deputy_appointment_keeps_only_label_and_does_not_write_on_a_mo
     cli.cmd_deputy(args)
     appointment, = writes
     assert appointment["actor"] == "area-approver"
-    assert appointment["reach"] == {"agent": "Standing Approver"}
+    assert appointment["reach"]["agent"] == "Standing Approver"
     assert (appointment["live"], appointment["live_since"], appointment["test"]) == (True, "2026-01-01T00:00:00Z", False)
 
     saved.update(appointment, member="M-3")
@@ -387,8 +375,6 @@ def test_standing_deputy_notice_keeps_the_original_transcript_until_confirmed(mo
         assert core.next_item(rec, "deputy") is None
         assert core.to_deliver([rec], "new-host", deputy=deputy)[0] == []
         assert item["return_receipt"] == {"machine": "old-host", "runtime": "codex", "session_id": "old-session"}
-        assert item["return_owner_revision"] == 0
-        rec["owner_revision"] = 1
         monkeypatch.setattr(listener.transcripts, "transcript", lambda runtime, session: (runtime, session))
         monkeypatch.setattr(listener.transcripts, "typed", lambda path, marker: path == ("codex", "old-session"))
         service.me = "new-host"
@@ -400,7 +386,6 @@ def test_standing_deputy_notice_keeps_the_original_transcript_until_confirmed(mo
         assert prompts == ["old-session"]
     else:
         assert "return_receipt" not in item
-        assert "return_owner_revision" not in item
         assert "sent_at" not in item
         assert item["attempts"] == 1
         assert core.next_item(rec, "deputy") is item
@@ -502,26 +487,13 @@ def test_listener_refuses_stale_deputy_call_when_newer_version_exists(monkeypatc
     assert len(refused) == 1 and refused[0][0] == 105
 
 
-def test_pod_lead_fallback_reads_the_pod_list_once_for_many_seatless_reaches(monkeypatch):
-    """Mini 4, Dec 12, 2026: one `pod list` per seatless reach held the delivery worker for hours."""
-    from approvals import pods
-    calls = []
-    monkeypatch.setattr(pods, "command", lambda cwd: ("/x/pod", "sys", "/x/pod-homes/sys/architect") if cwd else None)
-    monkeypatch.setattr(pods, "listed", lambda cmd, hs=None: calls.append((cmd, hs)) or {})
-    stopped = {"id": "AP-1", "reach": {"seat": {"pod": "sys", "copy": "architect"}, "session_id": "s0"}}
-    old = [{"id": f"AP-{n}", "reach": {"cwd": "/x/pod-homes/sys/lead", "herdr_session": "pods",
-                                       "herdr_pane": f"w:p{n}", "session_id": f"s{n}", "machine": "m"}}
-           for n in range(2, 60)]
-    assert core.pod_lead_fallback(stopped, [stopped] + old) is None
-    assert calls == [("/x/pod", "pods")]
-
-
 @pytest.mark.parametrize("policy", [[], ["--pol", "POL-12"], ["--pol-version", "3"]])
 def test_managed_live_approval_requires_policy_id_and_version(monkeypatch, capsys, policy):
     monkeypatch.delenv("PD_OWNER_SEAT", raising=False)
     monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "deputy-session")
+    monkeypatch.setattr(cli, "_appointed_deputy_proof", lambda *_: "signed-current-tab")
     monkeypatch.setattr(store, "deputy", lambda: {
-        "actor": "area-approver", "live": True, "reach": {"agent": "Deputy", "session_id": "deputy-session"},
+        "actor": "area-approver", "member": "M-9", "live": True, "reach": {"agent": "Deputy", "session_id": "deputy-session"},
     })
 
     with pytest.raises(SystemExit):
@@ -532,8 +504,9 @@ def test_managed_live_approval_requires_policy_id_and_version(monkeypatch, capsy
 @pytest.mark.parametrize("prefix", ["AP", "CJ"])
 def test_local_hub_needs_policy_confirmation_for_live_approval_and_undo(hubbox, monkeypatch, capsys, prefix):
     session = {"agent": "Deputy", "session_id": "deputy-session", "machine": "hubbox"}
-    store.set_deputy({"actor": "area-approver", "live": True, "reach": session})
+    store.set_deputy({"actor": "area-approver", "member": "M-9", "live": True, "reach": session})
     monkeypatch.setattr(reach, "capture", lambda: session)
+    monkeypatch.setattr(cli, "_appointed_deputy_proof", lambda *_: "signed-current-tab")
     monkeypatch.setattr(core, "refresh_and_clear", lambda _: None)
 
     def approve(rid):
