@@ -179,7 +179,7 @@ approvals repoint <old session> <new session>   # hands a fresh session the old 
 approvals list --open
 approvals doctor
 approvals review --types budget,purchase,money --agent "CFO"   # this session reviews those cards; again from a new session moves it there; --off ends it
-approvals note AP-0001 --file read.md          # the reviewer's read, in the card's thread
+approvals note AP-0001 --file read.md          # any agent's note, in the card's thread under its name
 approvals deputy --agent "Approver"            # take the appointment from this session
 approvals deputy --pending                     # read missed reviews from the standing deputy's registered tab
 approvals deputy --live                        # auto-approval on: the deputy's approve is the approver's yes (--dry-run pauses it; --off ends the role; alone, says who holds it). With the record keeping the cards, only the approver switches it, from the morning summary

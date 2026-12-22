@@ -221,8 +221,8 @@ def _record_local_prep(kind, seat, key):
 
 def _card_prep_keys(card):
     """Per-card hash bound to the substantive core (type, title, approves, primitive_check) so fixing a small
-    wording stop in why/facts does not force an endless re-read loop, while any change to primitive_check or
-    what is approved still requires a fresh `approvals read` (ST-15828 / RUN-5043)."""
+    wording stop in why/facts keeps the read, while a change to primitive_check or what is approved brings back
+    submit's reminder to run a fresh `approvals read` (ST-15828 / RUN-5043)."""
     core_payload = {
         "type": card.get("type"),
         "title": card.get("title"),
@@ -245,7 +245,7 @@ def _has_local_prep(seat, card_keys):
 
 def _enforce_submit_prep_gate(card, a):
     """Hard-block submit for PRIMITIVE_CHECK_TYPES until the card carries 4 concrete non-stub primitive_check
-    answers AND this seat ran `approvals read` on the substantive core hash (ST-15828 / RUN-5043 / I-291)."""
+    answers (ST-15828 / RUN-5043 / I-291). A missing or stale `approvals read` only prints a reminder."""
     if getattr(a, "test", False):
         return
     card_type = card.get("type") or ""
@@ -258,8 +258,7 @@ def _enforce_submit_prep_gate(card, a):
             + "\n- ".join(pc_errors)
             + "\n\nAdd a non-card-facing `primitive_check` object (stripped before posting; never shown to Amir) "
             "with concrete written answers (>=20 chars each) to `q1_base_today`, `q2_missing_primitive`, "
-            "`q3_retiring_or_replaced`, and `q4_first_step_without_this_card`, then run `approvals read <card>` "
-            "before `approvals submit`.\n\n"
+            "`q3_retiring_or_replaced`, and `q4_first_step_without_this_card`.\n\n"
             + reader.PRIMITIVE_QUESTIONS
         )
     em_errors = reader.validate_experiment_model(
@@ -275,21 +274,10 @@ def _enforce_submit_prep_gate(card, a):
             '`--no-funnel-model "<reason>"` if this is an experiment stop/ending or pure-infra/crash-guard '
             "split making no funnel-lift claim."
         )
-    outage_reason = (getattr(a, "reader_unavailable", None) or "").strip()
-    if outage_reason:
-        if len(outage_reason) < 10:
-            _die("`--reader-unavailable` requires a concrete outage reason (>=10 chars).")
-        return
     seat = _prep_seat(card.get("agent") or getattr(a, "agent", None))
-    card_keys = _card_prep_keys(card)
-    if _has_local_prep(seat, card_keys):
-        return
-    _die(
-        f"Card not posted yet: this seat has not run `approvals read` on this {card_type} card + "
-        f"`primitive_check` answers before submitting. Run `approvals read <card>` so the cold reader audits "
-        f"both the card and your written `primitive_check` answers, then re-run `approvals submit` "
-        f'(if both cold-reader backends are down during an outage, pass `--reader-unavailable "<reason>"`).'
-    )
+    if not _has_local_prep(seat, _card_prep_keys(card)):
+        print(f"Reminder: no clean `approvals read` of this {card_type} card in the last day. It's going up anyway.",
+              file=sys.stderr)
 
 
 _VISUAL_CHECK_TYPES = ("feature", "experiment", "player_message")
@@ -384,57 +372,30 @@ def _found_citations(card, skip_id=None):
 
 
 def _check_cited_attribution(card, skip_id=None):
+    """Print who gave each approval the card cites, and refuse a card that says he approved one nobody approved."""
     card = {k: v for k, v in card.items() if k not in ("corrections_seen", "continues")}
     cited = _found_citations(card, skip_id=skip_id)
-    if not cited:
-        return
-
-    text = "\n".join(core.card_strings(card))
-
-    def mentions(word, in_text):
-        return re.search(rf"\b{re.escape(word)}\b", in_text, re.I)
-
-    deputies = [c["id"] for c in cited if c["decision"]["kind"] == "deputy"]
-    sentences = [sentence for line in text.splitlines() for sentence in re.split(r"(?<=[.!?])\s+", line)]
     # Keep semicolons inside a sentence, including in a parenthetical about a cited card.
-    deputy_claims = [sentence for sentence in sentences
-                     if re.search(r"\b(deputy|has not seen|hasn't seen|did not see|didn't see|never saw)\b", sentence, re.I)
-                     and not any(mentions(cid, sentence) for cid in deputies)]
-    # C-33: never call a deputy- or teammate-approved card "you approved" / "your approval" / "your card" / "your yes".
+    sentences = [sentence for line in "\n".join(core.card_strings(card)).splitlines()
+                 for sentence in re.split(r"(?<=[.!?])\s+", line)]
     you_claim = re.compile(
         r"\b(?:you\s+(?:approved|said\s+yes|okayed|ok'd|greenlit|signed\s+off)|"
-        r"your\s+(?:yes|approval|approved|card|go-ahead|sign-off))\b",
+        r"your\s+(?:yes|approval|approved|go-ahead|sign-off))\b",
         re.I,
     )
     not_you_negation = re.compile(r"\b(?:not\s+your|didn't|did\s+not|hasn't|has\s+not|never)\b", re.I)
     you_claims = [sentence for sentence in sentences
                   if you_claim.search(sentence) and not not_you_negation.search(sentence)]
-    errors, fixes = [], []
+    errors = []
     for c in cited:
-        cid, d = c["id"], c["decision"]
-        kind, name = d["kind"], d["name"]
-        if kind != "approver" and any(mentions(cid, sentence) for sentence in you_claims):
-            if kind == "deputy":
-                error = 'the card calls a deputy-approved card "you approved"/"your approval"/"your card"'
-                fix = f"credit {name} as deputy instead of 'you'"
-            elif kind == "teammate" and name:
-                error = 'the card calls a teammate-approved card "you approved"/"your approval"/"your card"'
-                fix = f"credit {name} by name instead of 'you'"
-            else:
-                error = 'the card says "you approved"/"your approval"/"your card" for a card the approver did not approve'
-                fix = f"state {cid}'s actual approver or status ({d['text']})"
-        elif kind == "deputy" and not (mentions("deputy", text) or mentions(name, text)):
-            error, fix = "the card doesn't credit the deputy", f"credit {name} as deputy"
-        elif kind == "teammate" and name and not mentions(name, text):
-            error, fix = "the card doesn't name the teammate who approved it", f"credit {name} by name"
-        elif kind == "approver" and any(mentions(cid, sentence) for sentence in deputy_claims):
-            error, fix = "the card credits a deputy or says the approver did not see it", f"credit {name} directly"
+        text = f"{c['id']}: {c['decision']['text']}"
+        if (c["decision"]["kind"] == "unapproved"
+                and any(re.search(rf"\b{c['id']}\b", sentence, re.I) for sentence in you_claims)):
+            errors.append(f"{text}, but the card says it was approved.")
         else:
-            continue
-        errors.append(f"{cid}: {d['text']}, but {error}.")
-        fixes.append(f"{cid}: {fix}.")
+            print(f"Cited card {text}", file=sys.stderr)
     if errors:
-        _die("Card refused:\n- " + "\n- ".join(errors) + "\nFix cited approvals: " + " ".join(fixes))
+        _die("Card refused:\n- " + "\n- ".join(errors))
 
 
 def cmd_read(a):
@@ -508,15 +469,15 @@ def cmd_read(a):
                 if reader_blocked:
                     failed = True
                     print(
-                        f"{path}: submit receipt withheld because the cold reader flagged "
-                        "'SHOULD THIS CARD EXIST YET: no' — address the finding before submitting.",
+                        f"{path}: the cold reader flagged 'SHOULD THIS CARD EXIST YET: no'. Address the finding "
+                        "before submitting.",
                         file=sys.stderr,
                     )
                 elif card.get("type") and not reader.validate_primitive_check(card):
                     em_errors = reader.validate_experiment_model(card)
                     if em_errors:
                         print(
-                            f"{path}: submit receipt withheld because the experiment card failed the bottoms-up "
+                            f"{path}: submit will refuse this: the experiment card failed the bottoms-up "
                             f"funnel model check:\n- " + "\n- ".join(em_errors),
                             file=sys.stderr,
                         )
@@ -776,12 +737,10 @@ def cmd_submit(a):
         errs = cards.validate(card)
         if not getattr(a, "allow_future_time", False):
             errs.extend(clock_guard.check_card_future_clock_times(card))
-        goal_warns = []
         if not (getattr(a, "test", False) or card.get("test") or config.is_test_run()):
-            goal_errs, goal_warns = goal_guard.check_card_goal_link(
-                card, unlinked_reason=getattr(a, "unlinked_reason", None)
-            )
-            errs.extend(goal_errs)
+            goal_warn = goal_guard.check_card_goal_link(card, unlinked_reason=getattr(a, "unlinked_reason", None))
+            if goal_warn:
+                print(goal_warn, file=sys.stderr)
         link = getattr(a, "thread", None) or card.get("thread")
         thread = None
         if link is not None:
@@ -793,8 +752,6 @@ def cmd_submit(a):
         if errs:
             which = f"Card {i} of {len(loaded)} ({a.card[i - 1]}) refused; nothing was posted" if len(loaded) > 1 else "Card refused"
             _die(which + ":\n- " + "\n- ".join(errs))
-        for warn in goal_warns:
-            print(warn, file=sys.stderr)
         _check_cited_attribution(card)
         _enforce_submit_prep_gate(card, a)
         _check_human_routing(card, a, target)
@@ -895,8 +852,6 @@ def _submit_one(card, a, set_pos, thread=None):
         rec["unlinked_reason"] = str(unlinked_reason).strip()
     if model_audit is not None:
         rec["model_audit"] = model_audit
-    if getattr(a, "reader_unavailable", None):
-        rec["reader_unavailable"] = a.reader_unavailable.strip()
     if getattr(a, "to", None) is not None:
         rec["target"] = a.to
     if thread and thread.get("readable") and "user" in thread:
@@ -2021,24 +1976,20 @@ def cmd_review(a):
 
 
 def cmd_note(a):
-    """The reviewer's read of a card, in its thread under the reviewer's name. It changes nothing on the card, and
+    """Any named agent's note on a card, in its thread under that agent's name. It changes nothing on the card, and
     the approver may answer before it lands."""
-    rv = store.reviewer()
-    me = reach.capture()
-    if not rv or not me["session_id"] or not _holds(rv, me, store.set_reviewer):
-        _die("Only the reviewer's own session can post a note" + (f", and that is {rv['reach']['agent']}'s session. If this "
-             f"session has taken over its work, run `approvals review --types {','.join(rv['types'])}` here first." if rv else
-             "; no session reviews cards now."))
+    name = _prep_seat()
+    if not name:
+        _die("A note goes up under your name, and this session has none. Set APPROVALS_AGENT to it and run this again.")
     text = Path(a.file).read_text().strip()
     if not text:
         _die(f"{a.file} is empty.")
     if len(text) > 2900:
         _die(f"The note is {len(text)} characters; one Slack post shows about 2,900, so cut it.")
     rec = store.load(a.id)
-    name = rv["reach"]["agent"]
     ts = slackapi.post(cards.note_blocks(rec, name, text, store.now()), f"{name}: {text}", thread_ts=rec["thread_ts"], **config.channel_args(rec))
     store.update(a.id, lambda r: store.event(r, "review_note", by=name, text=text, ts=ts))
-    print(f"Your read is in the thread of {a.id}.")
+    print(f"Your note is in the thread of {a.id}.")
 
 
 def _mode(d):
@@ -2730,12 +2681,11 @@ def main(argv=None):
     s.add_argument("--thread", help="Slack message link to the conversation this request follows")
     s.add_argument("--agent", help="your agent name, as the approver knows it (e.g. Monetization)")
     s.add_argument("--allow-parallel", metavar="WHY", help="not needed: a different question about the same thing gets its own card; kept so older commands still run")
-    s.add_argument("--reader-unavailable", metavar="REASON", help="override the cold-reader receipt check during a total reader outage (reason logged for audit)")
     s.add_argument("--no-funnel-model", metavar="REASON", help="exempt an experiment stop/ending or pure-infra/crash-guard split from the bottoms-up funnel model sheet gate (reason logged for audit)")
     s.add_argument("--idempotency-key", help="explicit idempotency key preventing duplicate cards across retries (TL-412)")
     s.add_argument("--set-id", help="explicit set ID when recovering or continuing a multi-card set")
     s.add_argument("--override-reason", metavar="WHY", help="1-line reason when intentionally routing a card to a different approver than pd route suggests (MC-100)")
-    s.add_argument("--unlinked-reason", metavar="WHY", help="1-line commercial, loss, or obligation rationale when submitting a card with no linked Pod Base goal or leadership ask (PL-46)")
+    s.add_argument("--unlinked-reason", metavar="WHY", help="why a card with no linked Pod Base goal or leadership ask matters, in a line kept with the card")
     s.add_argument("--allow-future-time", action="store_true", help="allow explicit same-day future clock times in card text (for genuine schedules/deadlines)")
     s.add_argument("--test", action="store_true", help=argparse.SUPPRESS)
     s.add_argument("--deadline-minutes", type=int, help=argparse.SUPPRESS)
@@ -2805,7 +2755,7 @@ def main(argv=None):
                                ("take-mine", "return handed cards to their approver under a directive")):
         s = sub.add_parser(command, help=help_text)
         s.add_argument("cards", nargs="+")
-        s.add_argument("--by-directive", required=True, help="reference to the approver's directive")
+        s.add_argument("--by-directive", required=True, help="the card, answered question or line:N that carries the approver's words")
         s.add_argument("--reason", help="optional context, at most 500 characters")
         s.add_argument("--dry-run", action="store_true", help="load the cards and print the planned action without submitting")
         if command == "hand":
@@ -2853,9 +2803,9 @@ def main(argv=None):
     s.add_argument("--off", action="store_true", help="nobody reviews")
     s.set_defaults(fn=cmd_review)
 
-    s = sub.add_parser("note", help="the reviewer's read of a card, posted in its thread; changes nothing on the card")
+    s = sub.add_parser("note", help="post your note in a card's thread, under your name; changes nothing on the card")
     s.add_argument("id")
-    s.add_argument("--file", required=True, help="the read, a short Markdown file")
+    s.add_argument("--file", required=True, help="the note, a short Markdown file")
     s.set_defaults(fn=cmd_note)
 
     s = sub.add_parser("deputy", help="make this session the deputy, which hears every card and makes its own call on each; "

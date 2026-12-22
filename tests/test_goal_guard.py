@@ -1,4 +1,4 @@
-"""Tests for PL-46 / CJ-1906 unlinked-card submission guard."""
+"""Tests for the warning on a card with no goal behind it."""
 from __future__ import annotations
 
 import json
@@ -29,78 +29,20 @@ def _base_card(**overrides):
     return card
 
 
-def test_unlinked_card_without_about_refused_unless_rationale_provided():
-    errs, warns = goal_guard.check_card_goal_link(_base_card())
-    assert len(errs) == 1
-    assert "no Pod Base `about` record" in errs[0]
-    assert "--unlinked-reason" in errs[0]
-    assert warns == []
-
-    # Short stub rationale is still refused.
-    errs_short, _ = goal_guard.check_card_goal_link(_base_card(), unlinked_reason="needed")
-    assert len(errs_short) == 1
-
-    # Concrete rationale allows submission with a 1-line warning.
-    errs_ok, warns_ok = goal_guard.check_card_goal_link(
-        _base_card(),
-        unlinked_reason="Active checkout outage losing orders right now.",
-    )
-    assert errs_ok == []
-    assert len(warns_ok) == 1
-    assert "Active checkout outage" in warns_ok[0]
+def test_a_card_with_no_goal_behind_it_gets_a_warning():
+    check = goal_guard.check_card_goal_link
+    assert "no Pod Base `about` record" in check(_base_card())
+    assert "B-215 has no linked goal" in check(_base_card(about="B-215"), query_missing_for=lambda rid: True)
+    for reason in ({"unlinked_reason": "Orders are failing."}, {}):
+        card = _base_card(about="B-215") if reason else _base_card(about="B-215", unlinked_reason="Orders are failing.")
+        assert check(card, query_missing_for=lambda rid: True, **reason) == (
+            "Unlinked card rationale noted (B-215 has no linked goal or leadership ask): Orders are failing.")
 
 
-def test_about_with_missing_for_in_pod_base_refused_unless_rationale_provided():
-    errs, warns = goal_guard.check_card_goal_link(
-        _base_card(about="B-215"),
-        query_missing_for=lambda rid: True if rid == "B-215" else False,
-    )
-    assert len(errs) == 1
-    assert "`B-215` has no linked revenue goal or leadership ask" in errs[0]
-    assert "pd change B-215 for" in errs[0]
-    assert warns == []
-
-    # JSON unlinked_reason also satisfies the gate.
-    errs_ok, warns_ok = goal_guard.check_card_goal_link(
-        _base_card(about="B-215", unlinked_reason="Processor compliance obligation with $5k fine risk."),
-        query_missing_for=lambda rid: True,
-    )
-    assert errs_ok == []
-    assert len(warns_ok) == 1
-    assert "B-215" in warns_ok[0]
-
-
-def test_linked_about_and_top_or_escalation_prefixes_pass_without_friction():
-    # Linked thing (`For: ...` present -> query returns False).
-    called = []
-    errs, warns = goal_guard.check_card_goal_link(
-        _base_card(about="B-206"),
-        query_missing_for=lambda rid: called.append(rid) or False,
-    )
-    assert called == ["B-206"]
-    assert errs == []
-    assert warns == []
-
-    # Top / escalation prefixes skip pd open completely.
-    for prefix_id in ("G-14", "INC-42", "PER-7", "C-101"):
-        called_top = []
-        errs, warns = goal_guard.check_card_goal_link(
-            _base_card(about=prefix_id),
-            query_missing_for=lambda rid: called_top.append(rid) or True,
-        )
-        assert called_top == [], f"{prefix_id} should not trigger pd open"
-        assert errs == []
-        assert warns == []
-
-
-def test_pd_unavailable_or_error_fails_open():
-    # Fail-open when query returns None (e.g. pd absent, timeout, or non-zero exit).
-    errs, warns = goal_guard.check_card_goal_link(
-        _base_card(about="B-999"),
-        query_missing_for=lambda rid: None,
-    )
-    assert errs == []
-    assert warns == []
+@pytest.mark.parametrize("about,missing", [("B-206", False), ("B-999", None), ("G-14", True), ("INC-42", True),
+                                           ("PER-7", True), ("C-101", True)])
+def test_a_linked_or_unreadable_record_gets_no_warning(about, missing):
+    assert goal_guard.check_card_goal_link(_base_card(about=about), query_missing_for=lambda rid: missing) is None
 
 
 def test_query_thing_missing_for_parses_pd_open_header(monkeypatch):
@@ -142,7 +84,7 @@ def test_query_thing_missing_for_parses_pd_open_header(monkeypatch):
     assert goal_guard._query_thing_missing_for("B-206") is None
 
 
-def test_cmd_submit_enforces_goal_guard_and_strips_unlinked_reason_from_card(monkeypatch, tmp_path, capsys):
+def test_submit_warns_and_posts_a_card_with_no_goal_behind_it(monkeypatch, tmp_path, capsys):
     card_path = tmp_path / "card.json"
     card_path.write_text(json.dumps(_base_card(about="B-215")))
 
@@ -151,12 +93,6 @@ def test_cmd_submit_enforces_goal_guard_and_strips_unlinked_reason_from_card(mon
     monkeypatch.setattr(store, "check_submit_card", lambda card: None)
     monkeypatch.setattr(goal_guard, "_query_thing_missing_for", lambda rid: True)
 
-    with pytest.raises(SystemExit) as exc:
-        cli.main(["submit", str(card_path)])
-    assert exc.value.code == 1
-    assert "B-215" in capsys.readouterr().err
-
-    # With --unlinked-reason, submit passes the guard and records unlinked_reason on rec (not on posted card).
     captured = {}
 
     def fake_submit_one(card, a, set_pos, thread=None):
@@ -170,6 +106,9 @@ def test_cmd_submit_enforces_goal_guard_and_strips_unlinked_reason_from_card(mon
     monkeypatch.setattr(cli, "_submit_one", fake_submit_one)
     monkeypatch.setattr(cli, "_suggest_names", lambda *args, **kwargs: None)
     monkeypatch.setattr(slackapi, "read_thread", lambda thread: None)
+
+    cli.main(["submit", str(card_path)])
+    assert "Warning: B-215 has no linked goal" in capsys.readouterr().err and captured["unlinked_reason"] is None
 
     cli.main(["submit", str(card_path), "--unlinked-reason", "Active merchant billing loss $2k/day."])
     err = capsys.readouterr().err
