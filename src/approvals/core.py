@@ -2114,7 +2114,7 @@ def needs_deputy_for_delivery(records):
     """A possibly deliverable deputy notice needs the current role, even if its retry time is in the future."""
     return any(
         item.get("to") == "deputy" and not item.get("delivered_at") and not suppressed(rec, item)
-        for rec in records if rec.get("target") is None for item in rec.get("outbox", ())
+        for rec in records if deputy_reads(rec) for item in rec.get("outbox", ())
     )
 
 

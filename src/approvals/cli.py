@@ -2263,7 +2263,7 @@ def cmd_call(a):
     if repair is not None:
         print(f"{a.id}: approved for {who} by {name} under {review['decision']}.")
         return
-    who = config.settings()["approver_name"]
+    who = core.who(store.load(a.id))
     if what == "bounce":
         print(f"{a.id}: bounced back to {store.load(a.id)['agent']}.")
         return

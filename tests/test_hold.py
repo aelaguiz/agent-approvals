@@ -235,6 +235,7 @@ def to_lee():
 def test_a_named_approvers_card_waits_for_the_deputy_too(held):
     rec = held(args=to_lee())
     assert rec["held"] and rec["deputy_reads"] and to(RID, "deputy")[0]["kind"] == "posted"
+    assert core.needs_deputy_for_delivery([rec])
     call(RID, "--his", "--version", "1", "--why", "New to sellers.")
     held.hub.release_held()
     assert store.load(RID)["thread_ts"] and {p["channel"] for p in held.sent["posts"]} == {"CLEE"}
