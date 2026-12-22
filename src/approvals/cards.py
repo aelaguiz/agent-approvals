@@ -1423,7 +1423,7 @@ def _card_blocks(rec, n, mode, compact=False, origin_quote=True, deputy=True):
                 blocks.append(ctx(f"↩️ {name} handed it back, {at}.{note}"))
             elif send.get("returned_at") and not send.get("returned_by"):
                 due = when(datetime.fromisoformat(send["return_at"]))
-                blocks.append(ctx(f"↩️ {name} hadn't answered by {due}, so it's back with you."))
+                blocks.append(ctx("↩️ " + timed_out(rec, name, due)))
     if mode == "final" and auto_approved(rec):
         blocks.append(take_back_row(rec, n))
     elif deputy and (call_on(rec, n) or {}).get("call") == "his" and rec.get("status") in ("pending", "approved", "done"):
@@ -2064,6 +2064,15 @@ def open_rows(rec, card=None):
     card = card or rec["versions"][-1]["card"]
     answers = rec.get("answers") or {}
     return [(j, p) for j, p in enumerate(card.get("parts") or [], 1) if part_id(p, j) not in answers]
+
+
+def timed_out(rec, name, due):
+    """What the person this was handed to didn't answer in time. On a part-answered card that is only the rows left."""
+    parts, left = rec["versions"][-1]["card"].get("parts") or [], open_rows(rec)
+    if not 0 < len(left) < len(parts):
+        return f"{name} hadn't answered by {due}, so it's back with you."
+    names = " and ".join(f"“{esc(p['title'])}”" for _, p in left)
+    return f"The rest of this is answered. {name} hadn't answered {names} by {due}, so that's back with you."
 
 
 def approve_all_rows(rec):
