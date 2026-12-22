@@ -67,6 +67,7 @@ DEFAULTS = {
     "page_share_command": None,    # a command that publishes a folder and prints "URL: <url>"
     "page_slug_flag": None,        # e.g. "--slug"; the publisher keeps the group page at the same URL
     "test_approver": None,         # a Slack user id whose "[test reply]" posts count, on TEST cards only
+    "hold_minutes": None,          # on the hub: how long a new card waits for the deputy's call before the approver sees it; None: not at all
     "alarm": None,                 # channel and command for delivery failures
     "sweep_seconds": 30,
     "id_prefix": "AP",             # request numbers, AP-0001; each workspace needs its own

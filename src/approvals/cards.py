@@ -2476,6 +2476,35 @@ def question_blocks(rec, question):
     return blocks
 
 
+def posted_ids(root):
+    """The approval card IDs in a Slack post's blocks (never free-text mentions)."""
+    ids = set()
+    for block in root.get("blocks") or []:
+        if not isinstance(block, dict):
+            continue
+        bid = str(block.get("block_id") or "")
+        if m := re.match(r"^ap\|([A-Z]+-\d+)\|", bid):
+            ids.add(m.group(1))
+        if block.get("type") == "actions":
+            for el in block.get("elements") or []:
+                if not isinstance(el, dict):
+                    continue
+                for field in (el.get("action_id"), el.get("value")):
+                    if m := re.match(r"^([A-Z]+-\d+)\|\d+\|", str(field or "")):
+                        ids.add(m.group(1))
+                for opt in el.get("options") or []:
+                    if isinstance(opt, dict):
+                        if m := re.match(r"^([A-Z]+-\d+)\|\d+\|", str(opt.get("value") or "")):
+                            ids.add(m.group(1))
+        elif block.get("type") == "context":
+            for el in block.get("elements") or []:
+                if isinstance(el, dict):
+                    txt = str(el.get("text") or "").strip()
+                    if m := re.match(r"^(?:<[^|>]+\|)?([A-Z]+-\d+)(?:>)?\s*·\s*v\d+\b", txt):
+                        ids.add(m.group(1))
+    return ids
+
+
 def card_text(rec, n):
     """The message's own text: the one line an iPhone notification shows."""
     card = rec["versions"][n - 1]["card"]

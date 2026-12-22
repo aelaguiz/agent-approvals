@@ -29,7 +29,7 @@ from datetime import datetime, timedelta, timezone
 from slack_sdk.socket_mode import SocketModeClient
 from slack_sdk.socket_mode.response import SocketModeResponse
 
-from . import cards, config, core, digest, groups, pods, policy_training, router, slackapi, store, transcripts
+from . import cards, config, core, digest, groups, hold, pods, policy_training, router, slackapi, store, transcripts
 from . import reach as reach_of
 from .record_outage import RecordOutage
 
@@ -165,6 +165,7 @@ class Listener:
         self.deliveries = queue.Queue()
         self.in_flight = set()
         self.awaiting = {}                # (request id, ref) -> (runtime, session id, monotonic time typed)
+        self.post_after = {}              # card id -> monotonic time a failed post of it is tried again
         self.next_poll = {}               # thread_ts -> monotonic time it is next due
         self.watched_snapshot = (None, [])  # shared snapshot, sorted thread activity
         self.stop = threading.Event()
@@ -647,7 +648,9 @@ class Listener:
         if words and (what in ("edit", "note") or what.endswith("change")):
             self.copy_to_source(rec, words, key, store.now(), who)
         try:
-            if what == "note":
+            if not rec.get("thread_ts"):
+                pass   # answered on the dashboard before it was in Slack; the record has the words
+            elif what == "note":
                 slackapi.note(rec["thread_ts"], f"💬 {cards.esc(who)} replied on the card:\n{cards.quoted(words)}", **config.channel_args(rec))
             elif what == "edit":
                 slackapi.note(rec["thread_ts"], f"✍️ {who} approved it with these words:\n{cards.quoted(words)}", **config.channel_args(rec))
@@ -957,7 +960,7 @@ class Listener:
         records = list(store.all_records(shared=True))
         warnings = collections.defaultdict(list)
         for i, rec in enumerate(records):
-            if not rec.get("thread_ts"):
+            if not rec.get("thread_ts") and not hold.unposted(rec):
                 continue
             if rec.get("status") == "pending" and not rec.get("events"):
                 if store.update(rec["id"], core.ensure_submitted):
@@ -974,7 +977,7 @@ class Listener:
                     log.info("%s expired", rec["id"])
                 rec = store.load(rec["id"])
             send = cards.also_on(rec, len(rec["versions"]))
-            if (send and not rec.get("reopened") and not any(send.get(k) for k in ("sent_at", "handed_back_at", "skipped"))
+            if (send and rec.get("thread_ts") and not rec.get("reopened") and not any(send.get(k) for k in ("sent_at", "handed_back_at", "skipped"))
                     and (not send.get("send_after") or store.parse(send["send_after"]) <= store.now())):
                 self.send_also(rec, send)
                 rec = store.load(rec["id"])
@@ -1006,6 +1009,24 @@ class Listener:
         if config.is_hub():
             for rid in groups.refresh(records):
                 self.try_refresh(rid, background=True)
+
+    def release_held(self):
+        """Let held cards go to the approver, and post them. A post Slack didn't take is tried again each minute, and
+        alarm_unposted says so."""
+        for rec in store.all_records(shared=True):
+            rid = rec["id"]
+            if rec.get("held") and hold.due(rec):
+                if reason := store.update(rid, hold.let_go):
+                    log.info("%s goes to %s: %s", rid, core.who(rec), reason)
+                rec = store.load(rid)
+            if not hold.ready(rec) or self.post_after.get(rid, 0) > time.monotonic():
+                continue
+            try:
+                hold.publish(rid)
+                self.post_after.pop(rid, None)
+            except Exception:
+                log.exception("posting %s failed, will retry", rid)
+                self.post_after[rid] = time.monotonic() + 60
 
     def send_also(self, rec, send):
         rid, n = rec["id"], send["version"]
@@ -1287,8 +1308,9 @@ class Listener:
         whose = "your " if names == {None} else f"{late[0]['answerer']}'s " if len(names) == 1 else "the "
         what = whose + ("answer" if len(late) == 1 else f"last {len(late)} answers")
         try:
-            slackapi.note(rec["thread_ts"], f"⚠️ {cards.signed(rec)} received {what} at {cards.when(first)} (📨) but hasn't acknowledged "
-                                            f"in {ACK_MINUTES} minutes, so nothing confirms it was understood or acted on.", **config.channel_args(rec))
+            if rec.get("thread_ts"):
+                slackapi.note(rec["thread_ts"], f"⚠️ {cards.signed(rec)} received {what} at {cards.when(first)} (📨) but hasn't acknowledged "
+                                                f"in {ACK_MINUTES} minutes, so nothing confirms it was understood or acted on.", **config.channel_args(rec))
         except Exception as e:
             log.warning("ack warning for %s failed: %s", rec["id"], e)
         log.info("%s: no acknowledgement for %s", rec["id"], ", ".join(sorted(refs)))
@@ -2342,8 +2364,9 @@ class Listener:
         cutoff = now - timedelta(minutes=UNPOSTED_ALARM_MINUTES)
         for r in records:
             rid = r["id"]
-            if (r["status"] != "pending" or r.get("thread_ts") or r.get("test") or rid in self.unposted_alarmed
-                    or not r.get("created") or store.parse(r["created"]) > cutoff):
+            since = (r.get("to_post") or {}).get("at") or r.get("created")   # a held card is only late once let go
+            if (r["status"] != "pending" or r.get("thread_ts") or r.get("held") or r.get("test")
+                    or rid in self.unposted_alarmed or not since or store.parse(since) > cutoff):
                 continue
             self.unposted_alarmed.add(rid)
             minutes = int((now - store.parse(r["created"])).total_seconds() // 60)
@@ -2437,6 +2460,7 @@ class Listener:
             threading.Thread(target=self.loop, args=(1, self.retry_redraws), daemon=True),
             *(threading.Thread(target=self.redraw_worker, daemon=True) for _ in range(REDRAW_WORKERS)),
             threading.Thread(target=self.loop, args=(self.s["sweep_seconds"], self.sweep), daemon=True),
+            threading.Thread(target=self.loop, args=(5, self.release_held), daemon=True),
             threading.Thread(target=self.loop, args=(5, self.deliver_due), daemon=True),
             threading.Thread(target=self.loop, args=(30, self.alarm), daemon=True),
             threading.Thread(target=self.loop, args=(5, self.lists), daemon=True),   # answers an ask within seconds
