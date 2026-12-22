@@ -87,10 +87,13 @@ install_launchd:
 	@# refused from some agent sessions, which left a workspace's service down after an install.
 	@for home in $(HOMES); do \
 		label=$$($(call label_for,$$home)); plist="$(HOME)/Library/LaunchAgents/$$label.plist"; dom=$$($(call domain_for,$$label)); \
-		if ! $(call served,$$home); then launchctl bootout $$dom/$$label 2>/dev/null || true; rm -f "$$plist"; continue; fi; \
+		if ! $(call served,$$home); then launchctl bootout gui/$(UID)/$$label 2>/dev/null || true; launchctl bootout user/$(UID)/$$label 2>/dev/null || true; rm -f "$$plist"; continue; fi; \
 		mkdir -p "$$home/logs"; \
 		new=$$(sed -e "s|@LABEL@|$$label|g" -e 's|@BIN@|$(BIN)|g' -e 's|@HOME@|$(HOME)|g' \
 		    -e "s|@APPROVALS_HOME@|$$home|g" -e 's|@PATH@|$(SERVICE_PATH)|g' launchd/listener.plist.in); \
+		if [ "$$(cat "$(HOME)/.config/launch-agents/session-type" 2>/dev/null)" = Background ]; then \
+			sh launchd/background.sh "$$label" "$$plist" "$$new" || exit 1; continue; \
+		fi; \
 		if launchctl print $$dom/$$label >/dev/null 2>&1 && [ "$$new" = "$$(cat "$$plist" 2>/dev/null)" ]; then \
 			launchctl kickstart -k $$dom/$$label || { echo "FAIL: service $$label did not restart"; exit 1; }; \
 			echo "service $$label restarted"; continue; \
@@ -124,7 +127,9 @@ verify_install:
 		$(call served,$$home) || continue; \
 		label=$$($(call label_for,$$home)); unit=$$($(call unit_for,$$home)); \
 		if [ "$$(uname)" = "Darwin" ]; then \
-			launchctl print $$($(call domain_for,$$label))/$$label 2>/dev/null | grep -q 'state = running' || { echo "FAIL: service $$label is not running"; exit 1; }; \
+			domain=$$($(call domain_for,$$label)); \
+			[ "$$(cat "$(HOME)/.config/launch-agents/session-type" 2>/dev/null)" = Background ] && domain=user/$(UID); \
+			launchctl print $$domain/$$label 2>/dev/null | grep -q 'state = running' || { echo "FAIL: service $$label is not running in $$domain"; exit 1; }; \
 		else \
 			systemctl --user is-active --quiet $$unit || { echo "FAIL: service $$unit is not running"; exit 1; }; \
 		fi; \
@@ -136,7 +141,8 @@ uninstall:
 	@for home in $(HOMES); do \
 		label=$$($(call label_for,$$home)); unit=$$($(call unit_for,$$home)); \
 		if [ "$$(uname)" = "Darwin" ]; then \
-			launchctl bootout $$($(call domain_for,$$label))/$$label 2>/dev/null || true; rm -f "$(HOME)/Library/LaunchAgents/$$label.plist"; \
+			launchctl bootout gui/$(UID)/$$label 2>/dev/null || true; launchctl bootout user/$(UID)/$$label 2>/dev/null || true; \
+			rm -f "$(HOME)/Library/LaunchAgents/$$label.plist"; \
 		else \
 			systemctl --user disable --now $$unit 2>/dev/null || true; rm -f "$(SYSTEMD_DIR)/$$unit.service"; \
 		fi; \
