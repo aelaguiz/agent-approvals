@@ -9,15 +9,15 @@ from samples import SAMPLES
 from test_cards_store import make_rec
 from test_router_listener import FakeHerdr, run, world  # noqa: F401  (fixture)
 
-# What `./pod list` prints, as it stands (psbrain's list_members): the second copy runs without its pod name.
-LIST = """\
-content pod: runs on Mini 3; ./pod list content shows it there
-b2 pod: "b2 pod agents" open (w1), 2 of 3 running
-  writer    writer  opus xhigh  first "Take your next piece, then say "running in w9:p9, on x, session no, ok"."  running in w1:p1, on pro3, session SID-1, idle
-  writer-2  writer  opus xhigh  running in w1:p2, without its pod name, on pro4, session sid-2, working
-  editor    editor  sonnet high   not running
-  thread-ab  "a fork"  open in w1:p4, on pro5, session sid-4, idle
-"""
+def listing(pod, workspace, *tabs):
+    """What `./pod list --json` prints for one pod: a tab is (label, pane, session id), or (label,) with nothing in it."""
+    return json.dumps({pod: {"workspace": workspace, "others": [], "copies": {
+        f"{pod}-{label}": {"label": label, "tab": f"{workspace}:t{n}",
+                           "session": {"agent": "claude", "pane_id": rest[0], "usage_session": rest[1]} if rest else None}
+        for n, (label, *rest) in enumerate(tabs)}}})
+
+
+LIST = listing("b2", "w1", ("writer", "w1:p1", "SID-1"), ("writer-2", "w1:p2", "sid-2"), ("editor",))
 
 
 @pytest.fixture
@@ -131,11 +131,7 @@ def test_a_command_from_the_session_in_the_tab_takes_the_card_and_a_chat_in_its_
     assert rec["events"][-1]["kind"] == "taken_over"
 
 
-SINGLE_LIST = """\
-alpha pod: "alpha pod agents" open (w2), 2 of 2 running
-  lead          lead          opus xhigh  running in w2:p9, on pro1, session sid-new, working
-  lead-designer lead-designer opus xhigh  running in w2:p8, on pro2, session sid-other, idle
-"""
+SINGLE_LIST = listing("alpha", "w2", ("lead", "w2:p9", "sid-new"), ("lead-designer", "w2:p8", "sid-other"))
 
 
 @pytest.fixture

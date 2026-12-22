@@ -2,12 +2,13 @@
 session running in its folder. Whatever starts it again (its pod, the agent watcher's move to another account, Amir by
 hand, a fresh session typed into the tab), the session in that tab is the member, so its answers go there. Its session
 id and its name prove nothing: a chat opened in the member's folder somewhere else is not the member, and two copies of
-one role share a folder and a name. The rule is the pods' own `./pod` (its copy_tabs), read here from `./pod list`, so
+one role share a folder and a name. The rule is the pods' own `./pod` (its places), read here from `./pod list --json`, so
 it is kept in one place; nothing here decides who a member is.
 
 A seat is how a card, a role or a sent email names the member: {"pod_command", "herdr_session", "pod", "copy"}, the
 copy being the tab's label (writer, writer-2)."""
 import functools
+import json
 import os
 import re
 import subprocess
@@ -15,10 +16,6 @@ import tomllib
 from pathlib import Path
 
 from . import config, transcripts
-
-POD = re.compile(r"(\S+) pod: ")
-# `./pod list`'s line for a copy running in its tab: "  writer  ...  running in w1:p2, ..., on pro3, session <id>, idle"
-RUNNING = re.compile(r"  (\S+)\s.*\brunning in ([^\s,]+).*, session ([^\s,]+), ")
 
 
 class Unreadable(RuntimeError):
@@ -241,24 +238,29 @@ def command(folder):
 
 
 def listed(pod_command, herdr_session=None):
-    """{(pod, copy): (session id or None, pane)} for every copy `./pod list` shows running on this machine, in roster
-    order. Raises Unreadable when it can't read them."""
+    """{(pod, copy): (session id or None, pane)} for every tab `./pod list` finds a session running in on this machine.
+    Raises Unreadable when it can't read them."""
     env = dict(os.environ, POD_HERDR_SESSION=herdr_session) if herdr_session else None
     try:
         # `pod list` asks herdr about every running pane; on a Mac at three to four times its cores in load it has
         # taken more than a minute, and each timeout cost a delivery its next retry, minutes later.
-        r = subprocess.run([pod_command, "list"], capture_output=True, text=True, timeout=180, env=env)
+        r = subprocess.run([pod_command, "list", "--json"], capture_output=True, text=True, timeout=180, env=env)
     except (OSError, subprocess.SubprocessError) as e:
         raise Unreadable(str(e)) from e
     if r.returncode:
         raise Unreadable((r.stderr or r.stdout).strip()[-300:])
-    out, pod = {}, None
-    for line in r.stdout.splitlines():
-        if m := POD.match(line):
-            pod = m.group(1)
-        elif pod and (m := RUNNING.match(line)):
-            sid = m.group(3).lower()
-            out[(pod, m.group(1))] = (None if sid == "unknown" else sid, m.group(2))
+    try:
+        groups = json.loads(r.stdout)
+    except ValueError as e:
+        raise Unreadable(f"./pod list --json gave no JSON: {e}") from e
+    out = {}
+    for pod, group in groups.items():
+        for tab in group["copies"].values():
+            # Pod Base delivers to a session its process host started; it has a pane of its own but no place in a pod.
+            if tab["session"] and not tab.get("managed_process_owner"):
+                sid = tab["session"].get("usage_session")
+                # Codex sessions are listed by their rollout file's name, which ends in the session id.
+                out[(pod, tab["label"])] = (sid[-36:].lower() if sid else None, tab["session"]["pane_id"])
     return out
 
 
