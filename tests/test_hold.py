@@ -288,3 +288,24 @@ def test_the_list_says_who_put_a_card_off(held, capsys):
     assert json.loads(capsys.readouterr().out)["put_off"].startswith("put off by Lee")
     for change in ({"sleep": {"until": store.iso(store.now() - timedelta(hours=1))}}, {"sleep": None}, {"status": "approved"}):
         assert core.put_off(dict(store.load(RID), **change)) is None
+
+
+@pytest.mark.parametrize("holds", [True, False])
+def test_a_named_approver_hears_each_morning_what_was_approved_for_them(held, monkeypatch, holds):
+    held(args=to_lee())
+    start = store.now().replace(hour=9, minute=0)
+    monkeypatch.setattr(store, "now", lambda: start)
+    call(RID, "--approve", "--version", "1", "--why", "A tested repair.")
+    if not holds:
+        config.CONFIG.write_text(json.dumps(dict(json.loads(config.CONFIG.read_text()), hold_minutes=None)))
+    monkeypatch.setattr(slackapi, "message_url", lambda ts, **kw: "https://slack.test/list")
+    posts = held.sent["posts"]
+    posts.clear()
+    digest.tick(start.replace(hour=8, minute=1) + timedelta(days=1), target="lee")
+    assert {p["channel"] for p in posts} == {"CLEE"} and len(posts) == (2 if holds else 1)
+    if holds:
+        assert posts[1]["text"] == "🤖 1 card was approved for you since yesterday morning"
+        assert "A tested repair." in json.dumps(posts[1]["blocks"]) and "deputy|0|" not in json.dumps(posts[1]["blocks"])
+    posts.clear()
+    digest.tick(start.replace(hour=8, minute=1) + timedelta(days=2), target="lee")
+    assert len(posts) == 1   # nothing approved since, so only the list

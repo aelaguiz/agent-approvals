@@ -347,12 +347,13 @@ def _tick(now, asked, target=None):
                  len(new["listed"]), len(new["closed"]))
         if st:
             _retire(st, new, **kw)
-        if morning and target is None:
+        # A named approver gets one where the deputy reads their new cards first (hold.py).
+        if morning and (target is None or config.file_settings()["hold_minutes"]):
             try:
                 summary_records = [r for r in all_records if _in_workspace(r) and r.get("target") == target]
-                rendered = summary(store.deputy(), eight - timedelta(days=1), summary_records, until=eight)
+                rendered = summary(store.deputy(), eight - timedelta(days=1), summary_records, until=eight, named=target is not None)
                 if rendered:
-                    slackapi.post(*rendered, sender=sender) if sender else slackapi.post(*rendered)
+                    slackapi.post(*rendered, sender=sender, **kw) if sender else slackapi.post(*rendered, **kw)
                     log.info("the deputy's summary posted")
             except Exception as e:
                 log.warning("the deputy's summary wasn't posted: %s", e)
@@ -484,11 +485,13 @@ def _summary_sections(chunks, room):
     return body, len(chunks) - shown
 
 
-def summary(d, since, records, until=None):
+def summary(d, since, records, until=None, named=False):
     """The deputy's calls since yesterday morning, posted right after the morning list as a snapshot, not kept
     current: (blocks, text), or None when there's no deputy or it made no call. With auto-approval on, every card it
     approved; in a dry run, every card it would have approved and what the approver did instead. Only facts from the
-    records, grouped by card owner. When `until` is given, only calls/sends in `[since, until)` are counted."""
+    records, grouped by card owner. When `until` is given, only calls/sends in `[since, until)` are counted.
+    A named approver's comes only when the deputy approved something for them, and without the switch and policy
+    undo buttons, which are the default approver's."""
     if not d:
         return None
     latest = {}
@@ -507,6 +510,8 @@ def summary(d, since, records, until=None):
     if not latest and not team:
         return None
     yeses = [(r, c) for r, c in latest.values() if c["call"] == "approve" and bool(c["live"]) == live]
+    if named and not (live and yeses):
+        return None
     groups, counts = {}, {"A": 0, "B": 0, "C": 0}
     for r, c in sorted(yeses, key=lambda x: x[0]["id"]):
         link = _card_ref(r)
@@ -566,7 +571,7 @@ def summary(d, since, records, until=None):
     if more:
         body.append(cards.ctx(f"…and {more} more"))
     # PL-1500 Step 3.1: 1-tap Undo buttons on the live morning digest for auto-approved cards with a stamped POL-*.
-    if live:
+    if live and not named:
         undo_elems = []
         for r, c in sorted(yeses, key=lambda x: x[0]["id"]):
             pol_id = (r.get("decision") or {}).get("pol_id")
@@ -576,4 +581,4 @@ def summary(d, since, records, until=None):
                     break
         if undo_elems:
             body.append({"type": "actions", "block_id": "deputy-undo", "elements": undo_elems})
-    return top + body + [_switch(live)], headline.replace("*", "")
+    return top + body + ([] if named else [_switch(live)]), headline.replace("*", "")
