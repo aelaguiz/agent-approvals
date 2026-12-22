@@ -7,7 +7,8 @@ import types
 
 import pytest
 
-from approvals import cli, config, reader
+from approvals import cli, config, reader, slackapi, store
+from samples import SAMPLES
 
 
 @pytest.fixture(autouse=True)
@@ -87,6 +88,42 @@ def test_submit_reminds_about_a_missing_or_outdated_read_and_goes_on(tmp_path, m
     assert reminded({**card, "approves": "Expanded scope after read"})
     prep_file.write_text(json.dumps({k: v - 2 * cli._PREP_TTL_SECONDS for k, v in json.loads(prep_file.read_text()).items()}))
     assert reminded(card)
+
+
+@pytest.mark.parametrize("card_agent, flag, env_name", [
+    (None, "Flag seat", None),
+    ("Card seat", "Flag seat", None),
+    (None, "Flag seat", "APPROVALS_FROM"),
+    (None, None, "APPROVALS_AGENT"),
+])
+def test_read_uses_the_same_seat_as_submit(tmp_path, monkeypatch, capsys, card_agent, flag, env_name):
+    monkeypatch.setenv("APPROVALS_PREP_FILE", str(tmp_path / "prep_runs.json"))
+    monkeypatch.setenv("CODEX_THREAD_ID", "test-session")
+    if env_name:
+        monkeypatch.setenv(env_name, "Environment seat")
+    seat = "Environment seat" if env_name else card_agent or flag
+    monkeypatch.setattr(
+        reader, "run",
+        lambda *args: subprocess.CompletedProcess(args, 0, stdout="SHOULD THIS CARD EXIST YET: yes\n"),
+    )
+    prep_runs = []
+    monkeypatch.setattr(store, "record_prep_run", lambda *args, **kw: prep_runs.append(args))
+    monkeypatch.setattr(slackapi, "post", lambda *args, **kw: "1.0")
+    monkeypatch.setattr(slackapi, "permalink", lambda ts: "https://slack.test/request")
+    card = dict(SAMPLES["content"], primitive_check=_valid_primitive_check())
+    if card_agent:
+        card["agent"] = card_agent
+    path = tmp_path / "request.json"
+    path.write_text(json.dumps(card))
+    agent_args = ["--agent", flag] if flag else []
+    cli.main(["read", str(path), "--with", "claude", *agent_args])
+
+    assert prep_runs == [("read", "content", seat)]
+    assert cli._has_local_prep(seat, cli._card_prep_keys(card))
+    cli.main(["submit", str(path), *agent_args])
+    [posted] = store.all_records()
+    assert posted["reach"]["agent"] == seat
+    assert "no clean `approvals read`" not in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("card_type", ["email", "reply", "budget", "purchase", "money", "account"])

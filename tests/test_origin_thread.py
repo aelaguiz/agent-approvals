@@ -367,6 +367,7 @@ def test_cli_thread_posts_take_current_callers_sender(tmp_path, monkeypatch):
 def test_reviewer_posts_under_own_folder_sender_without_changing_asker(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("CODEX_THREAD_ID", "test-session")
+    monkeypatch.setenv("APPROVALS_AGENT", "Reviewer")
     (tmp_path / ".approvals.json").write_text(json.dumps({"post_as": SENDER}))
     posted = []
     class Client:

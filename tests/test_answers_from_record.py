@@ -14,6 +14,7 @@ import pytest
 
 from approvals import cli, config, core, digest, listener, slackapi, store
 from test_deputy import DEPUTY, to
+from test_hub import hubbox
 from test_kinds import press_payload, run, submit_payload
 from test_team import DM, NOW, RID, USER, card, click, latest, slack, team
 
@@ -30,7 +31,7 @@ class FakeRecord:
         self.cards, self.rows, self.refused_words, self.changed = {}, [], {}, []
         self.deputy = store._read_role(config.DEPUTY)
 
-    def read(self, rid):
+    def read(self, rid, *, proxy_timeout=None):
         if rid not in self.cards:
             raise FileNotFoundError(rid)
         rev, doc = self.cards[rid]
@@ -806,6 +807,46 @@ def test_giving_an_answer_carries_only_its_cards_waiting_answers(hub, record):
     assert [answer["id"] for answer in record.answers()] == [waiting_elsewhere]
     hub.carry_waiting()
     assert not record.answers()
+
+
+def test_slow_deputy_answer_is_saved_and_applied_by_the_next_pass(hub, hubbox, record, monkeypatch, capsys):
+    card()
+    hubbox.carrier = hub.give
+
+    def time_out(rec, rev=None, media=None):
+        assert rec["events"][-1]["answer"] == record.rows[-1]["id"]
+        assert store.ANSWER_RECORD_TIMEOUT.get() == listener.CARRY_RECORD_TIMEOUT
+        raise store.StoreError("The card update timed out.")
+
+    with monkeypatch.context() as slow:
+        slow.setattr(record, "put", time_out)
+        cli.main(["call", RID, "--approve", "--why", "The check passed."])
+    assert "Answer saved and being applied." in capsys.readouterr().out
+    assert hub.answers_waiting.is_set()
+    [answer] = record.answers()
+    assert store.load(RID)["status"] == "pending"
+
+    hub.carry_waiting()
+    assert store.load(RID)["status"] == "approved"
+    assert record.answer_status(answer["id"])[1]["carried_at"]
+
+
+def test_deputy_answer_still_fails_when_the_record_cannot_save_it(hub, hubbox, record, monkeypatch, capsys):
+    card()
+    hubbox.carrier = hub.give
+
+    def unavailable(answer):
+        raise store.StoreError("The record is unavailable.")
+
+    monkeypatch.setattr(record, "take", unavailable)
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["call", RID, "--approve", "--why", "The check passed."])
+    assert exc.value.code == 1
+    output = capsys.readouterr()
+    assert output.out == ""
+    assert "500" in output.err and "The record is unavailable." in output.err
+    assert not record.rows
+    assert not hub.answers_waiting.is_set()
 
 
 def test_slow_card_does_not_block_another_card_or_reorder_its_own_rows(hub, record, monkeypatch):

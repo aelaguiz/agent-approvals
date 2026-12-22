@@ -215,6 +215,6 @@ def test_cmd_read_withholds_receipt_when_experiment_model_missing(tmp_path, monk
 
     cli.cmd_read(types.SimpleNamespace(card=[str(card_path)], reader="claude"))
     err = capsys.readouterr().err
-    assert "submit receipt withheld" in err
+    assert "submit will refuse this" in err
     assert "bottoms-up funnel model check" in err
     assert not cli._has_local_prep(cli._prep_seat(card["agent"]), cli._card_prep_keys(card))

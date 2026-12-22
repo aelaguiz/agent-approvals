@@ -505,9 +505,13 @@ def keeps_answers():
     return bool(h.health().get("record")) if h else bool(record())
 
 
+ANSWER_BEING_APPLIED = "Answer saved and being applied."
+
+
 def give(answer):
     """Give the record an answer through the hub. A directive returns the intake receipt for polling.
-    Other answers wait to be carried out. Refused carries the record's or hub's words."""
+    Other answers return "ok" when applied or ANSWER_BEING_APPLIED once saved and still awaiting confirmation.
+    Refused carries the record's or hub's words."""
     from . import hub
     return hub.Client().give(answer)
 
