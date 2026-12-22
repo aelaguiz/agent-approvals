@@ -1797,7 +1797,7 @@ def prepare_compact_gallery(rec, *, marks=None):
     if not cards.compact_layout(rec) or mode_for(rec) != "open":
         return False
     version = rec["versions"][-1]
-    if version.get("compact_gallery_file_id") or version.get("image_file_id"):
+    if (rec.get("compact_gallery") or {}).get("version") == version["n"] or version.get("image_file_id"):
         return False
     gallery = version["card"].get("gallery") or []
     files = version.get("files") or {}
@@ -1821,20 +1821,21 @@ def prepare_compact_gallery(rec, *, marks=None):
             output = Path(folder) / "comparison.jpg"
             pictures.gallery_comparison(entries, output)
             file_id = slackapi.upload_private_picture(output.read_bytes(), output.name, version["card"]["title"])
+
+        def save(current):
+            latest = current["versions"][-1]
+            if (latest["n"] == version["n"] and (latest.get("files") or {}) == files
+                    and (latest.get("media") or {}) == media
+                    and (current.get("compact_gallery") or {}).get("version") != latest["n"]):
+                current["compact_gallery"] = {"version": latest["n"], "file": file_id}
+                current["card_dirty"] = True
+                return True
+            return False
+
+        return store.update(rid, save)
     except Exception:
         logging.getLogger(__name__).exception("Could not prepare a comparison for %s", rid)
         return False
-
-    def save(current):
-        latest = current["versions"][-1]
-        if (latest["n"] == version["n"] and (latest.get("files") or {}) == files
-                and (latest.get("media") or {}) == media
-                and not latest.get("compact_gallery_file_id")):
-            latest["compact_gallery_file_id"] = file_id
-            current["card_dirty"] = True
-
-    store.update(rid, save)
-    return True
 
 
 def refresh_and_clear(rid, *, only_dirty=False, update=None, timing=None):
@@ -1856,7 +1857,7 @@ def refresh_and_clear(rid, *, only_dirty=False, update=None, timing=None):
         def clear(r):
             # A stale Slack write can land last. A row answer changes the buttons even while the card stays pending.
             changed = any(r.get(key) != rec.get(key) for key in (
-                "group", "status", "versions", "decision", "answers", "calls", "offer_answer",
+                "group", "status", "versions", "decision", "answers", "calls", "offer_answer", "compact_gallery",
             ))
             r["card_dirty"] = changed or bool(r.get("also") and r != rec)
             return r["card_dirty"]

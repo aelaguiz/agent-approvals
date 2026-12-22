@@ -33,7 +33,7 @@ def test_compact_card_reorders_proposal_and_preserves_buttons_and_full_view():
     rec = make_rec(card, events=[{"kind": "feedback", "text": "Please confirm the date."}])
     rec["versions"][0]["files"] = {"gallery:0": {"id": "F1", "url": "https://slack.test/F1"},
                                   "gallery:1": {"id": "F2", "url": "https://slack.test/F2"}}
-    rec["versions"][0]["compact_gallery_file_id"] = "FCOMPARISON"
+    rec["compact_gallery"] = {"version": 1, "file": "FCOMPARISON"}
     enable_compact_layout()
     default = cards.card_blocks(rec, 1)
     assert cards.card_blocks(dict(rec, target="second"), 1) == default
@@ -89,7 +89,8 @@ def test_in_place_refresh_uses_full_size_sources_once_and_keeps_reply_and_versio
         assert blocks[1]["slack_file"] == {"id": "FCOMPARISON"}
     after = store.load(rec["id"])
     assert after["events"] == before["events"]
-    assert after["versions"] == [dict(before["versions"][0], compact_gallery_file_id="FCOMPARISON")]
+    assert after["versions"] == before["versions"]
+    assert after["compact_gallery"] == {"version": 1, "file": "FCOMPARISON"}
 
 
 def test_optional_comparison_failure_does_not_hold_the_card(monkeypatch):
@@ -130,7 +131,7 @@ def test_redraw_can_use_archived_full_size_pictures(monkeypatch, tmp_path):
     monkeypatch.setattr(slackapi, "upload_private_picture", lambda *_: "FCOMPARISON")
     assert core.prepare_compact_gallery(rec)
     assert reads == ["before.png", "after.png"]
-    assert store.load(rec["id"])["versions"][0]["compact_gallery_file_id"] == "FCOMPARISON"
+    assert store.load(rec["id"])["compact_gallery"] == {"version": 1, "file": "FCOMPARISON"}
 
 
 def test_record_backed_hub_exposes_the_opt_in_only_for_the_configured_identity(monkeypatch):

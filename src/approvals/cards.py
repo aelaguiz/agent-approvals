@@ -1304,12 +1304,12 @@ def compact_layout(rec):
     return rec.get("target") is not None and config.card_target(rec).get("compact_layout") is True
 
 
-def _compact_picture(version):
+def _compact_picture(version, comparison):
     card = version["card"]
     files = version.get("files") or {}
     if ref := version.get("image_file_id"):
         return picture(ref, card.get("image_alt") or card["title"])
-    if ref := version.get("compact_gallery_file_id"):
+    if comparison.get("version") == version["n"] and (ref := comparison.get("file")):
         labels = [g["label"] for g in card.get("gallery") or [] if g.get("image")]
         return picture(ref, " / ".join(labels))
     for i, entry in enumerate(card.get("gallery") or []):
@@ -1338,7 +1338,7 @@ def _compact_open_blocks(rec, n):
     version = rec["versions"][n - 1]
     card = version["card"]
     blocks = [header(card["title"])]
-    if image := _compact_picture(version):
+    if image := _compact_picture(version, rec.get("compact_gallery") or {}):
         blocks.append(image)
     if rec.get("test"):
         blocks.append(test_tag())
