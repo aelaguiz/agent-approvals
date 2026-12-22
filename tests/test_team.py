@@ -100,6 +100,24 @@ def test_call_records_the_person_and_the_why_and_leaves_sending_to_the_sweep(tea
     assert WHY in txt(cards.call_line(rec, 1)) and "Also goes to Riley" in txt(cards.call_line(rec, 1))
 
 
+def test_a_card_already_left_for_the_approver_can_go_to_one_more_person_once(team, slack, capsys):
+    card()
+    call(RID, "--his", "--why", "New spend.")
+    leave()
+    listener.Listener().sweep()
+    listener.Listener().sweep()
+    rec, send = latest()
+    assert rec["status"] == "pending" and [c.get("also") for c in rec["calls"]] == [None, "riley"]
+    assert len(rec["also"]) == 1 and slack.opens == [USER] and len(slack.posts) == 1 and send["sent_at"]
+    # Once it has been sent, or that send has closed, it does not go to a second person.
+    for closed in {}, {"closed_at": store.iso(NOW)}:
+        store.update(RID, lambda r: r["also"][0].update(closed))
+        with pytest.raises(SystemExit):
+            leave(name="morgan")
+        assert len(store.load(RID)["also"]) == 1
+    assert "v1 already has your call" in capsys.readouterr().err
+
+
 @pytest.mark.parametrize("flag,name,target", [("--approve", "riley", None), ("--his", "unknown", None),
                                             ("--his", "riley", "lead")])
 def test_unavailable_also_is_refused_with_the_configured_names(team, slack, capsys, flag, name, target):
