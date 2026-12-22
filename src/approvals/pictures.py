@@ -4,7 +4,7 @@ video's first frame. The approver reads cards on a phone, where a small change i
 import tempfile
 from pathlib import Path
 
-from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageOps, ImageStat
+from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont, ImageOps, ImageStat
 
 YELLOW = (255, 214, 10)
 
@@ -226,3 +226,46 @@ def card_frame(path, mark=None, size=(1200, 900)):
     out = Path(tempfile.mkdtemp(prefix="approvals-")) / (Path(path).stem + "-card.jpg")
     frame.save(out, quality=90)
     return out
+
+
+def gallery_comparison(entries, destination):
+    """Lay out the author's before/after pairs in order. Crop around a marked change when supplied."""
+    width, gap, pad = 1280, 16, 16
+    tile_width = (width - 2 * pad - gap) // 2
+    font = ImageFont.load_default(size=42)
+    tiles = []
+    for path, label, mark in entries:
+        with Image.open(path) as raw:
+            img = ImageOps.exif_transpose(raw).convert("RGB")
+        if mark:
+            x, y, w, h = mark
+            margin = max(12, round(min(img.size) * .08))
+            box = (max(0, x - margin), max(0, y - margin),
+                   min(img.width, x + w + margin), min(img.height, y + h + margin))
+            if box[0] < box[2] and box[1] < box[3]:
+                img = img.crop(box)
+        img.thumbnail((tile_width, tile_width * 2), Image.Resampling.LANCZOS)
+        lines = [""]
+        for word in label.split():
+            line = f"{lines[-1]} {word}".strip()
+            if lines[-1] and font.getlength(line) > tile_width:
+                lines.append(word)
+            else:
+                lines[-1] = line
+        tiles.append((img, lines))
+
+    rows = [tiles[i:i + 2] for i in range(0, len(tiles), 2)]
+    line_height = 50
+    row_sizes = [(max(len(lines) for _, lines in row) * line_height,
+                  max(img.height for img, _ in row)) for row in rows]
+    canvas = Image.new("RGB", (width, 2 * pad + sum(a + b + gap for a, b in row_sizes) - gap), "white")
+    draw = ImageDraw.Draw(canvas)
+    top = pad
+    for row, (label_height, image_height) in zip(rows, row_sizes):
+        for col, (img, lines) in enumerate(row):
+            left = pad + col * (tile_width + gap)
+            for i, line in enumerate(lines):
+                draw.text((left, top + i * line_height), line, font=font, fill="#222222")
+            canvas.paste(img, (left + (tile_width - img.width) // 2, top + label_height))
+        top += label_height + image_height + gap
+    canvas.save(destination, quality=90)

@@ -5,6 +5,7 @@ answered one way: a yes or no, a pick among `options`, a yes per row of `parts`,
 Pictures, sections, links and the rest can go on any card.
 """
 import re
+import textwrap
 from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -1277,6 +1278,10 @@ def card_blocks(rec, n, mode="open"):
         return _final_blocks(rec, n)
     if mode == "replaced":
         return _replaced_blocks(rec, n)
+    if mode == "open" and compact_layout(rec):
+        blocks = _compact_open_blocks(rec, n)
+        if len(blocks) <= _block_limit(card):
+            return blocks
     limit = _block_limit(card)
     blocks = _card_blocks(rec, n, mode)
     # Each fact gets a block of its own, for room between them; a card that would pass Slack's limit that way keeps
@@ -1292,6 +1297,106 @@ def card_blocks(rec, n, mode="open"):
         blocks = [b for b in blocks if b["type"] != "divider"]
     if len(blocks) > limit:
         blocks = _fold_adjacent_context(blocks, limit)
+    return blocks
+
+
+def compact_layout(rec):
+    return rec.get("target") is not None and config.card_target(rec).get("compact_layout") is True
+
+
+def _compact_picture(version):
+    card = version["card"]
+    files = version.get("files") or {}
+    if ref := version.get("image_file_id"):
+        return picture(ref, card.get("image_alt") or card["title"])
+    if ref := version.get("compact_gallery_file_id"):
+        labels = [g["label"] for g in card.get("gallery") or [] if g.get("image")]
+        return picture(ref, " / ".join(labels))
+    for i, entry in enumerate(card.get("gallery") or []):
+        if ref := files.get(f"gallery:{i}"):
+            return dict(picture(ref, entry["label"]), title=plain(entry["label"], LABEL_MAX))
+    for key, ref in files.items():
+        if key.startswith("journey:") and key.endswith(":map"):
+            return picture(ref, card["title"])
+
+
+def _section_block(section, *, inline=False):
+    lines = [f"*{esc(section['title'])}*"]
+    for line in section["lines"]:
+        if isinstance(line, str):
+            lines.append(esc(line))
+        elif isinstance(line, dict):
+            lines.append(esc(line["text"]) + (f"  ·  _{esc(line['tag'])}_" if line.get("tag") else ""))
+        else:
+            lines.append(f"*{esc(line[0])}:* {esc(line[1])}")
+    if inline and len(lines) > 1:
+        lines[:2] = [f"{lines[0][:-1]}:* {lines[1]}"]
+    return md("\n".join(lines))
+
+
+def _compact_open_blocks(rec, n):
+    version = rec["versions"][n - 1]
+    card = version["card"]
+    blocks = [header(card["title"])]
+    if image := _compact_picture(version):
+        blocks.append(image)
+    if rec.get("test"):
+        blocks.append(test_tag())
+    if why := card.get("why"):
+        blocks.append(md(f"*Why:* {esc(why)}"))
+
+    summaries = {name_key(section["title"]).rstrip(":?"): section for section in card.get("sections") or []}
+    for label, value in card.get("facts") or []:
+        summaries.setdefault(name_key(label).rstrip(":?"), {"title": label, "lines": [str(value)]})
+    how = next((summaries[label] for label in ("how it works", "what changes", "what shoppers see",
+                "what sellers see", "what shoppers would see", "what each tap will do") if label in summaries), None)
+    if how:
+        blocks.append(_section_block(how, inline=True))
+    yes = next((section for label, section in summaries.items()
+                if label in ("if you ship it", "if you build it", "if you say yes", "if approved")
+                or label.startswith("if you press ")), None)
+    if yes:
+        blocks.append(_section_block(yes, inline=True))
+    elif card.get("approves"):
+        blocks.append(md(f"*If you say yes:* {esc(card['approves'])}"))
+
+    if card.get("items"):
+        blocks += _items(card)
+    if card.get("parts"):
+        blocks += _rows(rec, n, "open", compact=True)
+    if opts := card.get("options"):
+        if any(o.get("image") or o.get("video") for o in opts):
+            blocks += _option_cards(rec, n, "open")
+        elif any(o.get("title") for o in opts):
+            blocks.append(option_lines(opts, card.get("pick")))
+    if waits := waiting_on(rec):
+        blocks.append(md(status_line(waits)))
+    if reply := last_reply(rec):
+        note = textwrap.shorten(reply.get("text") or "", width=150, placeholder="…")
+        if note:
+            name = teammate(rec, reply)
+            label = f"{esc(name)}'s note" if name else "Your note"
+            blocks.append(ctx(f"*{label}:* {esc(note)}"))
+    elif call := call_line(rec, n):
+        note = " ".join(call["elements"][0]["text"].split())
+        blocks.append(ctx(textwrap.shorten(note, width=190, placeholder="…")))
+    row = _buttons(rec, n)
+    if len(row) < ACTIONS_MAX and not answers_late(rec) and (menu := hand_menu(rec, n)):
+        row.append(menu)
+    if row:
+        blocks.append({"type": "actions", "block_id": f"ap|{rec['id']}|{n}", "elements": row})
+    if (call_on(rec, n) or {}).get("call") == "his" and rec.get("status") in ("pending", "approved", "done"):
+        blocks.append(needs_human_train_row(rec, n))
+
+    footer = _footer(rec, n, "open")
+    if link := review_link(rec):
+        footer["elements"][0]["text"] += f" · {link}"
+    else:
+        # A workspace without the dashboard link can still open the complete card.
+        blocks.append({"type": "actions", "block_id": "details", "elements": [
+            button("See full card", f"{rec['id']}|{n}|see"),
+        ]})
+    blocks.append(footer)
     return blocks
 
 
@@ -1787,16 +1892,7 @@ def _proposal(rec, n, mode, compact=False):
             blocks.append(quote_block(q))
     if card.get("table"):
         blocks.append(table_block(card["table"]))
-    for s in card.get("sections") or []:
-        lines = [f"*{esc(s['title'])}*"]
-        for line in s["lines"]:
-            if isinstance(line, str):
-                lines.append(esc(line))
-            elif isinstance(line, dict):
-                lines.append(esc(line["text"]) + (f"  ·  _{esc(line['tag'])}_" if line.get("tag") else ""))
-            else:
-                lines.append(f"*{esc(line[0])}:* {esc(line[1])}")
-        blocks.append(md("\n".join(lines)))
+    blocks.extend(_section_block(section) for section in card.get("sections") or [])
     if opts := card.get("options"):
         if any(o.get("image") or o.get("video") for o in opts):
             blocks += _option_cards(rec, n, mode)

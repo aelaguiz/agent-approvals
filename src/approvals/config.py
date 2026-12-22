@@ -147,7 +147,12 @@ def lists():
             if record:
                 held = record.who()
                 held["team"] = {k: record_hours(p) for k, p in held["team"].items()}
-                for name, local in (file_settings().get("team") or {}).items():
+                settings_file = file_settings()
+                for name, person in (held.get("approvers") or {}).items():
+                    local = (settings_file.get("approvers") or {}).get(name) or {}
+                    if local.get("approver") == person["approver"] and local.get("compact_layout") is True:
+                        person["compact_layout"] = True
+                for name, local in (settings_file.get("team") or {}).items():
                     person = held["team"].get(name)
                     if person and local.get("user") == person["user"] and "remind_open" in local:
                         person["remind_open"] = local["remind_open"]

@@ -4,13 +4,15 @@ import json
 import logging
 import re
 import secrets
+import tempfile
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta, timezone
 from functools import partial
+from pathlib import Path
 from time import monotonic
 from zoneinfo import ZoneInfo
 
-from . import cards, config, pods, slackapi, store
+from . import cards, config, pictures, pods, slackapi, store
 
 
 # Where the answer being handled was given: Slack, or the pod dashboard (`approvals press`). The record is the same
@@ -1790,6 +1792,44 @@ class RefreshTiming:
             self.slack_seconds += monotonic() - started
 
 
+def prepare_compact_gallery(rec):
+    """Save the comparison as a private Slack file. The thread keeps its original full-size images."""
+    if not cards.compact_layout(rec) or mode_for(rec) != "open":
+        return False
+    version = rec["versions"][-1]
+    if version.get("compact_gallery_file_id") or version.get("image_file_id"):
+        return False
+    gallery = version["card"].get("gallery") or []
+    files = version.get("files") or {}
+    sources = [(files.get(f"gallery:{i}"), entry) for i, entry in enumerate(gallery) if entry.get("image")]
+    if len(sources) < 2 or not all(ref for ref, _ in sources):
+        return False
+
+    rid = rec["id"]
+    try:
+        with tempfile.TemporaryDirectory(prefix="approval-comparison-") as folder:
+            entries = []
+            for i, (ref, entry) in enumerate(sources):
+                path = slackapi.download(ref["id"] if isinstance(ref, dict) else ref, folder, str(i))
+                entries.append((path, entry["label"], entry.get("mark")))
+            output = Path(folder) / "comparison.jpg"
+            pictures.gallery_comparison(entries, output)
+            file_id = slackapi.upload_private_picture(output.read_bytes(), output.name, version["card"]["title"])
+    except Exception:
+        logging.getLogger(__name__).exception("Could not prepare a comparison for %s", rid)
+        return False
+
+    def save(current):
+        latest = current["versions"][-1]
+        if (latest["n"] == version["n"] and latest.get("files") == files
+                and not latest.get("compact_gallery_file_id")):
+            latest["compact_gallery_file_id"] = file_id
+            current["card_dirty"] = True
+
+    store.update(rid, save)
+    return True
+
+
 def refresh_and_clear(rid, *, only_dirty=False, update=None, timing=None):
     read, save = store.read, store.update
     if timing is not None:
@@ -1801,6 +1841,8 @@ def refresh_and_clear(rid, *, only_dirty=False, update=None, timing=None):
         rec, revision = read(rid)
         if only_dirty and not rec.get("card_dirty"):
             break
+        if prepare_compact_gallery(rec):
+            rec, revision = read(rid)
         refresh_cards(rec, update=update)
         refreshed = True
 

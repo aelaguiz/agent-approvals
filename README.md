@@ -115,6 +115,10 @@ One Slack workspace can send cards to several approvers through the same app and
 
 Each card keeps its approver's short name as `target`; old cards without it still use the default. Its posts, updates and thread use that approver's channel. On a card with a named target, only that approver's buttons, pop-ups and replies count when `team_answers_any` is off. Each approver gets a separate morning list; posting in their channel asks for their list. The deputy gets notices for the default approver only. A named approver can explicitly delegate a repair release through the record. That requires a [review of the exact release](skills/approvals/SKILL.md#answering-cards-for-the-approver). Removing a named approver from config while their cards still exist makes commands on those cards fail with an error rather than send them to the default.
 
+Set `"compact_layout": true` on a named approver in the hub's `approvers` configuration to show a single picture
+above the proposal summary in Slack. Original gallery images stay in the thread, and the full card remains available
+from the dashboard link. This applies to open cards and travels with the hub's approver list.
+
 ### A card sent to the approver's team
 
 With `team_answers_any` on, the default approver and anyone in `team` can use the buttons and pop-ups or reply in the channel thread on any card, even when it went to someone else. Only the card's own approver can remove it, take back a deputy approval, use **Back to me** or **Hand to**, switch the deputy on or off, or ask for a fresh list in the channel.
