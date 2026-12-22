@@ -31,3 +31,12 @@ def test_prep_checks_i331_user_voice_scoped_to_player_facing_types():
     for card_type in ("budget", "purchase", "money", "account", "price", "meta_action"):
         assert cli._prep_check_lines(card_type) == []
         assert cli._prep_check_lines(card_type, card={"type": card_type, "image": "/tmp/x.png"}) == []
+
+
+def test_a_new_email_is_told_what_its_card_must_show():
+    card = {"type": "email", "facts": [["From", "you@company.example"], ["Subject", "Last year's records"]],
+            "recipients": [{"place": "email", "handle": "records@example.com"}]}
+    assert not any("New email check" in line for line in cli._prep_check_lines("email", card=card))
+    assert any("New email check" in line for line in cli._prep_check_lines("email", card={**card, "facts": [["From", "your mailbox"]]}))
+    thread = {**card, "facts": [], "recipients": [{"place": "email thread", "handle": "19a8c4f2"}]}
+    assert not any("New email check" in line for line in cli._prep_check_lines("email", card=thread))

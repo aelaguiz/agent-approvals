@@ -322,6 +322,14 @@ def _prep_check_lines(card_type, *, card=None):
             "User voice check (PROC-232): check user-facing copy against `pd open PROC-232 steps` before sending "
             "(skip for internal/team or non-user-facing messages)."
         )
+    if card_type == "email" and card is not None and [r.get("place") for r in card.get("recipients") or ()] == ["email"]:
+        facts = dict(card.get("facts") or ())
+        shown = facts.get("Subject") or any(str(q.get("label", "")).startswith("Subject") for q in card.get("quotes") or ())
+        if not shown or "@" not in str(facts.get("From") or card.get("from") or ""):
+            lines.append(
+                "New email check: a new email goes out with the Subject and From address its card shows, so give both as "
+                "facts, From as the address itself. A reply takes them from its thread."
+            )
     if card_type == "experiment" and (card is None or not reader.is_experiment_stop_or_ending(card)):
         lines.append(
             "Experiment model check (PROC-191 Step 2): for new experiment-start/build cards, attach the live "
