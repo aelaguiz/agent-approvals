@@ -1,9 +1,10 @@
 import json
 from copy import deepcopy
+from types import SimpleNamespace
 
 from PIL import Image
 
-from approvals import cards, config, core, slackapi, store
+from approvals import cards, config, core, hub, slackapi, store
 from samples import SAMPLES
 from test_cards_store import make_rec
 
@@ -23,6 +24,7 @@ def enable_compact_layout():
 def test_compact_card_reorders_proposal_and_preserves_buttons_and_full_view():
     card = dict(SAMPLES["money"], gallery=[{"label": "Today", "image": "before.png"},
                                          {"label": "With the change", "image": "after.png"}],
+                facts=[[1, "One"]],
                 sections=[{"title": "Other background", "lines": ["Extra notes"]},
                           {"title": "How it works", "lines": ["What changes"]},
                           {"title": "If you ship it", "lines": ["What happens"]}],
@@ -107,3 +109,51 @@ def test_optional_comparison_failure_does_not_hold_the_card(monkeypatch):
     assert updates[1]["slack_file"] == {"id": "F1"}
     assert any(b.get("block_id") == "ap|AP-0001|1" for b in updates)
     assert store.load(rec["id"])["status"] == "pending"
+
+
+def test_redraw_can_use_archived_full_size_pictures(monkeypatch, tmp_path):
+    enable_compact_layout()
+    card = dict(SAMPLES["money"], gallery=[{"label": "Today", "image": "before.png"},
+                                          {"label": "With the change", "image": "after.png"}])
+    rec = make_rec(card, target="first")
+    rec["versions"][0]["media"] = {"gallery:0": "before.png", "gallery:1": "after.png"}
+    store.save(rec)
+    original = tmp_path / "photo.png"
+    Image.new("RGB", (100, 100), "blue").save(original)
+    reads = []
+
+    def get_media(name):
+        reads.append(name)
+        return original.read_bytes()
+
+    monkeypatch.setattr(store, "get_media", get_media)
+    monkeypatch.setattr(slackapi, "upload_private_picture", lambda *_: "FCOMPARISON")
+    assert core.prepare_compact_gallery(rec)
+    assert reads == ["before.png", "after.png"]
+    assert store.load(rec["id"])["versions"][0]["compact_gallery_file_id"] == "FCOMPARISON"
+
+
+def test_record_backed_hub_exposes_the_opt_in_only_for_the_configured_identity(monkeypatch):
+    enable_compact_layout()
+    settings = config.file_settings()
+    approvers = deepcopy(settings["approvers"])
+    for person in approvers.values():
+        person.pop("compact_layout", None)
+    held = {"approvers": approvers, "team": {}}
+    monkeypatch.setattr(store, "record", lambda: SimpleNamespace(who=lambda: deepcopy(held)))
+
+    config.forget_lists()
+    assert config.lists()["approvers"]["first"]["compact_layout"] is True
+    assert "compact_layout" not in config.lists()["approvers"]["second"]
+    held["approvers"]["first"]["approver"] = "UNEW"
+    config.forget_lists()
+    assert "compact_layout" not in config.lists()["approvers"]["first"]
+
+    held["approvers"]["first"]["approver"] = "UFIRST"
+    config.forget_lists()
+    remote = config.lists()
+    monkeypatch.setattr(store, "record", lambda: None)
+    monkeypatch.setattr(config, "is_hub", lambda: False)
+    monkeypatch.setattr(hub, "Client", lambda: SimpleNamespace(who=lambda: remote))
+    config.forget_lists()
+    assert config.lists() == remote

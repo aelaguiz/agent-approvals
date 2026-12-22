@@ -1347,11 +1347,12 @@ def _compact_open_blocks(rec, n):
 
     summaries = {name_key(section["title"]).rstrip(":?"): section for section in card.get("sections") or []}
     for label, value in card.get("facts") or []:
+        label = str(label)
         summaries.setdefault(name_key(label).rstrip(":?"), {"title": label, "lines": [str(value)]})
     how = next((summaries[label] for label in ("how it works", "what changes", "what shoppers see",
                 "what sellers see", "what shoppers would see", "what each tap will do") if label in summaries), None)
     if how:
-        blocks.append(_section_block(how, inline=True))
+        blocks.append(_section_block(dict(how, title="How it works"), inline=True))
     yes = next((section for label, section in summaries.items()
                 if label in ("if you ship it", "if you build it", "if you say yes", "if approved")
                 or label.startswith("if you press ")), None)

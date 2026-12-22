@@ -239,12 +239,15 @@ def gallery_comparison(entries, destination):
             img = ImageOps.exif_transpose(raw).convert("RGB")
         if mark:
             x, y, w, h = mark
-            margin = max(12, round(min(img.size) * .08))
+            margin = max(12, round(min(w, h) * .15))
             box = (max(0, x - margin), max(0, y - margin),
                    min(img.width, x + w + margin), min(img.height, y + h + margin))
             if box[0] < box[2] and box[1] < box[3]:
                 img = img.crop(box)
-        img.thumbnail((tile_width, tile_width * 2), Image.Resampling.LANCZOS)
+        img = ImageOps.contain(img, (tile_width, tile_width * 2), Image.Resampling.LANCZOS)
+        prefix, separator, _ = label.partition(":")
+        if separator and prefix.casefold() in ("before", "today", "after", "with the change"):
+            label = prefix
         lines = [""]
         for word in label.split():
             line = f"{lines[-1]} {word}".strip()
