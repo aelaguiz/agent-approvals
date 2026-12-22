@@ -149,6 +149,17 @@ def test_a_post_whose_receipt_was_lost_is_not_made_twice(held, monkeypatch):
     assert held.sent["posts"] == [] and store.load(RID)["thread_ts"] == "99.1"
 
 
+def test_a_card_withdrawn_before_its_post_is_not_posted(held, monkeypatch):
+    held()
+    call(RID, "--his", "--version", "1", "--why", "Yours.")
+    store.update(RID, hold.let_go)
+    as_session(monkeypatch, "sid-a", agent="Pricing")
+    cli.main(["withdraw", RID, "Not needed."])
+    held.hub.release_held()
+    rec = store.load(RID)
+    assert rec["status"] == "withdrawn" and rec["held"] and not hold.ready(rec) and held.sent["posts"] == []
+
+
 def test_recover_attaches_a_held_cards_post(held, monkeypatch):
     held()
     monkeypatch.setattr(cli, "_verify_slack_root_for_card", lambda rec, ts: None)

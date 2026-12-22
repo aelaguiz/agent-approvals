@@ -68,9 +68,9 @@ def let_go(rec, reason=None):
     reason = reason or due(rec)
     if not rec.get("held") or not reason:
         return None
-    rec.pop("held")
+    held = rec.pop("held")
     if not rec.get("thread_ts"):
-        rec["to_post"] = {"at": store.iso(), "reason": reason}
+        rec["to_post"] = {"at": store.iso(), "reason": reason, "held": held}
     return reason
 
 
@@ -84,6 +84,14 @@ def park(rec, pictures, evidence):
     """The newest version's pictures and evidence replace an earlier one's; lines people wrote stay."""
     posts = (rec.get("parked") or {}).get("posts") or []
     rec["parked"] = {"version": len(rec["versions"]), "pictures": pictures, "evidence": evidence, "posts": posts}
+
+
+def take_back(rec):
+    """A card withdrawn after it was let go and before it was posted stays off his channel."""
+    if rec["status"] == "withdrawn" and rec.get("to_post") and not rec.get("thread_ts"):
+        rec["held"] = rec.pop("to_post")["held"]
+        return True
+    return False
 
 
 def ready(rec):
@@ -175,6 +183,8 @@ def _share(rec, folder):
 
 def publish(rid):
     """Post a card the hub let go: the card first, then its pictures, evidence and what was said on it."""
+    if store.update(rid, take_back):
+        return
     rec = store.load(rid)
     if rec.get("to_post"):
         _post_root(rec)
