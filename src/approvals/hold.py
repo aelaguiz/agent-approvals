@@ -1,7 +1,7 @@
 """A new card stays out of the approver's sight until his deputy has left it for him.
 
 Every card used to go in his channel as it was filed, and the deputy read it afterwards. On December 22, 2026 the deputy
-answered 7 of 10 cards alone, each in about a minute, and he had already been pinged for all 10. Where the hub's
+had settled 36 of that morning's 70 cards without him, and he had already been pinged for all 70. Where the hub's
 settings give `hold_minutes`, the hub marks a new card `held` as it is made: nothing is posted, and the pod dashboard
 leaves it off his waiting list. What its thread will need is uploaded privately and kept as `parked`.
 
