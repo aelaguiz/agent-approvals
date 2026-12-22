@@ -1343,8 +1343,10 @@ def _call(rec, what, why, by, live, also=None, urgent=False, *, pol_id=None, pol
     # nothing, so the card would otherwise wait on the approver for a call that was only ever shown. The new call
     # stands as the call on that version; the dry-run one stays in the events. A call that also sends the card
     # already took effect in either mode, so it stands. A card left for the approver can still be approved or bounced
-    # while nobody else has it: a new policy often covers one that is already waiting.
-    left = prior and prior["call"] == "his" and what != "his" and cards.also_on(rec, n) is None
+    # while nobody else has it: a new policy often covers one that is already waiting. It can also be sent to one more
+    # person, once: a card can turn urgent after the call.
+    left = (prior and prior["call"] == "his" and cards.also_on(rec, n) is None
+            and (what != "his" or also is not None and prior.get("also") is None))
     if prior and not left and (prior["live"] or not live or prior.get("also") is not None or prior.get("call") == "bounce"):
         return f"v{n} already has your call"
     c = card(rec)
