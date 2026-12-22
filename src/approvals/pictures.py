@@ -245,9 +245,6 @@ def gallery_comparison(entries, destination):
             if box[0] < box[2] and box[1] < box[3]:
                 img = img.crop(box)
         img = ImageOps.contain(img, (tile_width, tile_width * 2), Image.Resampling.LANCZOS)
-        prefix, separator, _ = label.partition(":")
-        if separator and prefix.casefold() in ("before", "today", "after", "with the change"):
-            label = prefix
         lines = [""]
         for word in label.split():
             line = f"{lines[-1]} {word}".strip()

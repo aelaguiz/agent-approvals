@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 from PIL import Image
 
-from approvals import cards, config, core, hub, slackapi, store
+from approvals import cards, config, core, hub, pictures, slackapi, store
 from samples import SAMPLES
 from test_cards_store import make_rec
 
@@ -26,7 +26,7 @@ def test_compact_card_reorders_proposal_and_preserves_buttons_and_full_view():
                                          {"label": "With the change", "image": "after.png"}],
                 facts=[[1, "One"]],
                 sections=[{"title": "Other background", "lines": ["Extra notes"]},
-                          {"title": "How it works", "lines": ["What changes"]},
+                          {"title": "What changes after the release", "lines": ["What changes"]},
                           {"title": "If you ship it", "lines": ["What happens"]}],
                 table={"columns": ["Example"], "rows": [["One"]]},
                 yes_label="Ship it", no_label="Not yet")
@@ -157,3 +157,19 @@ def test_record_backed_hub_exposes_the_opt_in_only_for_the_configured_identity(m
     monkeypatch.setattr(hub, "Client", lambda: SimpleNamespace(who=lambda: remote))
     config.forget_lists()
     assert config.lists() == remote
+
+
+def test_comparison_keeps_the_full_label_including_mock_disclosure(monkeypatch, tmp_path):
+    original = tmp_path / "photo.png"
+    Image.new("RGB", (100, 100), "blue").save(original)
+    drawn = []
+    draw_text = pictures.ImageDraw.ImageDraw.text
+
+    def record_text(draw, position, words, *args, **kwargs):
+        drawn.append(words)
+        return draw_text(draw, position, words, *args, **kwargs)
+
+    monkeypatch.setattr(pictures.ImageDraw.ImageDraw, "text", record_text)
+    pictures.gallery_comparison([(original, "Before: live site", None),
+                                 (original, "After: mock", None)], tmp_path / "comparison.jpg")
+    assert drawn == ["Before: live site", "After: mock"]
