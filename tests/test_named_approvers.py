@@ -57,6 +57,7 @@ def test_card_files_own_to_line_names_the_approver(named, monkeypatch, tmp_path,
     assert "different ones" in refused(*paths)
     say(paths[1], "nobody")
     assert "configured names: alex" in refused(paths[1])
+    say(paths[0], "Alex")
     cli.main(["submit", paths[0], "--agent", "Support · lead"])
     say(paths[1], default)
     cli.main(["submit", paths[1], "--agent", "Support · lead"])

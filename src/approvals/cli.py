@@ -727,6 +727,8 @@ def _addressee(loaded, flag):
         _die('"to" in a card file is one approver\'s short name, such as "to": "leo".')
     # An address is whom an email goes to, not who approves it.
     named = [name.strip() if name and "@" not in name else None for name in named]
+    keys = {key.casefold(): key for key in config.settings().get("approvers") or {}}
+    named = [keys.get(name.casefold(), name) if name else None for name in named]
     if flag is not None:
         other = next((name for name in named if name and name.casefold() != flag.casefold()), None)
         if other:
