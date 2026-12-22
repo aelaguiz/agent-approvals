@@ -69,9 +69,8 @@ def test_directive_uses_one_fresh_nonce_per_invocation(record_api):
 
 
 @pytest.mark.parametrize("command,options,planned", [("hand", HAND_TO, "bob"), ("take-mine", [], "mine")])
-def test_directive_dry_run_loads_cards_but_never_submits(record_api, capsys, monkeypatch, command, options, planned):
+def test_directive_dry_run_loads_cards_but_never_submits(record_api, capsys, command, options, planned):
     load, give, answer_status = record_api
-    monkeypatch.setattr(pods, "name", lambda seat: None)
 
     assert cli.main([command, RID, SECOND, *options, *DIRECTIVE, "--dry-run"]) is None
 
@@ -114,16 +113,29 @@ def test_take_mine_rejects_oversize_reason_and_handoff_options(record_api, optio
 
 
 @pytest.mark.parametrize("command,options", [("hand", HAND_TO), ("take-mine", [])])
-def test_directive_cannot_submit_without_a_pod_seat(record_api, monkeypatch, command, options):
+@pytest.mark.parametrize("dry_run", [[], ["--dry-run"]])
+def test_directive_needs_an_agent_even_on_dry_run(record_api, monkeypatch, command, options, dry_run):
     _, give, answer_status = record_api
     monkeypatch.setattr(pods, "name", lambda seat: None)
+    monkeypatch.setattr(cli, "_approval_asker", lambda **_: {})
 
     with pytest.raises(SystemExit) as exc:
-        cli.main([command, RID, *options, *DIRECTIVE])
+        cli.main([command, RID, *options, *DIRECTIVE, *dry_run])
 
     assert exc.value.code != 0
     give.assert_not_called()
     answer_status.assert_not_called()
+
+
+@pytest.mark.parametrize("command,options", [("hand", HAND_TO), ("take-mine", [])])
+def test_directive_accepts_an_agent_only_pod_base_knows(record_api, monkeypatch, command, options):
+    _, give, _ = record_api
+    monkeypatch.setattr(pods, "name", lambda seat: None)
+    monkeypatch.setattr(cli, "_approval_asker", lambda **_: {"actor": "system-lead"})
+
+    cli.main([command, RID, *options, *DIRECTIVE])
+
+    assert give.call_args.args[0]["detail"]["actor"] == "system-lead"
 
 
 def test_a_directive_still_waiting_to_be_carried_out_is_pending(record_api, capsys):

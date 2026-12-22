@@ -2627,8 +2627,9 @@ def directive_outcome(answer_id):
 
 
 def cmd_directive(a):
-    actor = store.ACTOR.get()
-    if not a.dry_run and not actor:
+    # Pod Base signs for an agent it started itself, which has no place in a pod's own list of tabs.
+    actor = store.ACTOR.get() or _approval_asker(terminal=True).get("actor")
+    if not actor:
         _die("Run this from an active agent seat.")
     what = f"hand:{a.to}" if a.cmd == "hand" else "mine"
     detail = {"where": a.by_directive, "actor": actor}
