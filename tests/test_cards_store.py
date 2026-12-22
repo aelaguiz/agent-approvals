@@ -208,3 +208,17 @@ def test_a_reader_takes_the_last_copy_while_a_slow_look_runs():
         assert got == [[{"id": "AP-1"}]]
     finally:
         r.looking.release()
+
+
+def test_the_record_holds_each_card_once_and_a_writers_copy_is_its_own(monkeypatch):
+    from approvals.store import Record
+    r = Record("http://record.invalid", "t")
+    card = {"id": "AP-0001", "title": "first", "versions": [{"n": 1, "views": {"x": 1}}]}
+    monkeypatch.setattr(r, "call", lambda method, path, body=None: (200, {"cards": [
+        {"id": "AP-0001", "rev": 1} if method == "GET" else {"rev": 1, "record": card}]}))
+    shared = r.all(shared=True)[0]
+    assert r.cache["AP-0001"][1] is shared and "views" not in shared["versions"][0]
+    own = r.all()[0]
+    own["title"] = "changed"
+    own["versions"][0]["n"] = 2
+    assert r.all(shared=True)[0] == {"id": "AP-0001", "title": "first", "versions": [{"n": 1}]}
