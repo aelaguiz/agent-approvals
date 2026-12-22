@@ -1140,7 +1140,7 @@ class Listener:
         if send:
             name = cards.esc(send["name"])
             if cards.ap_handoff(rec):
-                self.broadcast_return(rec, f"{name} hadn't answered by {cards.when(store.parse(send['return_at']))}, so it's back with you.")
+                self.broadcast_return(rec, cards.timed_out(rec, name, cards.when(store.parse(send["return_at"]))))
                 receipt = f"Sent back to {core.who(rec)} so work isn't blocked. No action needed unless you want to add context."
                 try:
                     slackapi.note(send["ts"], receipt, channel_id=send["channel"])

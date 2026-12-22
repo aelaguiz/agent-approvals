@@ -474,6 +474,29 @@ def test_the_sweep_returns_an_unanswered_card_once_at_its_return_time(team, slac
     assert BACK in txt(cards.also_blocks(rec, send)[-1])
 
 
+def test_a_part_answered_card_comes_back_naming_only_what_is_still_open(team, slack, monkeypatch):
+    """Two of three rows answered: the return names the third, never the whole card as unanswered."""
+    now = NOW
+    monkeypatch.setattr(store, "now", lambda: now)
+    rec = card(kind="set")
+    parts = rec["versions"][0]["card"]["parts"]
+    for j in range(1, len(parts)):
+        click(f"p{j}:approve", user=APPROVER, channel=CHANNEL)
+    now += timedelta(minutes=1)
+    hand("morgan")
+    L = listener.Listener()
+    L.sweep()
+    assert len(cards.open_rows(latest()[0])) == 1
+    now += timedelta(hours=2)
+    L.sweep()
+    now += timedelta(hours=1)
+    L.sweep()
+    said = f"The rest of this is answered. Morgan hadn't answered “{parts[-1]['title']}” by Mon 3:01 pm, so that's back with you."
+    rec = latest()[0]
+    assert broadcasts(slack) == [(f"↩️ <@UAPPROVER> {said}", rec["thread_ts"])]
+    assert f"↩️ {said}" in txt(cards.card_blocks(rec, 1, core.mode_for(rec)))
+
+
 def test_one_warning_batches_a_teammates_cards_due_within_five_minutes(team, slack, monkeypatch):
     now = NOW
     monkeypatch.setattr(store, "now", lambda: now)
