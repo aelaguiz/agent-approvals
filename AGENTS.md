@@ -87,6 +87,11 @@ layer, a fallback path, a flag or a mode, ask what real failure it prevents.
   what the hub runs is `main`: the installed tool's `direct_url.json` names
   the folder it was installed from.
 - [skills/approvals/](skills/approvals/) is what agents read to use this.
+  Keep `SKILL.md` under about 59,000 characters. When a session compacts,
+  Claude Code puts the skill back cut at 60,000, and on December 22, 2026 a
+  77,000-character version was losing its last quarter that way. Move text
+  that only some cards or roles need into `references/`, with a line near the
+  top of `SKILL.md` saying when to open it.
   Edit it with `$skill-authoring` and `$prompt-authoring`: teach agents why,
   with a few varied examples, rather than adding if-then rules. Keep
   `agents/openai.yaml` in line with `SKILL.md`, and never write tests that
