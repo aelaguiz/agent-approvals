@@ -1000,7 +1000,8 @@ def quote_block(q):
 
 def table_block(table):
     cols = table["columns"]
-    rows = [cols] + table["rows"]
+    # Slack refuses the whole card over an empty cell, and a table's corner heading is often left blank.
+    rows = [[str(c).strip() or "–" for c in cols]] + table["rows"]
     aligns = table.get("align") or (["left"] + ["right"] * (len(cols) - 1) if len(cols) > 2 else ["left"] * len(cols))
     return {
         "type": "table",
