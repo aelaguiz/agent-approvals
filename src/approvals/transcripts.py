@@ -47,8 +47,12 @@ def claude_transcript(session_id):
     """Newest file for a Claude session id across every account home."""
     hits = []
     for d in claude_config_dirs():
-        hits += glob.glob(str(d / "projects" / "*" / f"{session_id}.jsonl"))
-    return max(hits, key=os.path.getmtime) if hits else None
+        for path in glob.glob(str(d / "projects" / "*" / f"{session_id}.jsonl")):
+            try:
+                hits.append((os.path.getmtime(path), path))
+            except FileNotFoundError:
+                continue
+    return max(hits)[1] if hits else None
 
 
 def codex_transcript(thread_id):

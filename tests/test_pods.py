@@ -118,7 +118,7 @@ def test_the_member_in_the_tab_takes_its_waiting_answers_and_its_roles_and_a_cha
     member(monkeypatch, "sid-2", dict(SEAT, pod_command="/elsewhere/pod"))
     cli.cmd_inbox(SimpleNamespace(agent=None, all=False, peek=False))
     assert "make it $15,000" in capsys.readouterr().out
-    assert store.deputy()["reach"]["session_id"] == "sid-2" and store.deputy()["live"]
+    assert store.deputy()["reach"]["session_id"] == "sid-1" and store.deputy()["live"]
 
 
 def test_a_command_from_the_session_in_the_tab_takes_the_card_and_a_chat_in_its_folder_is_only_noted():

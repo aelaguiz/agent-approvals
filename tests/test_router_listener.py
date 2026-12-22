@@ -279,6 +279,25 @@ def test_already_delivered_is_not_sent_twice(reach, world):
     assert res.status == "delivered" and fake.calls == []
 
 
+def test_an_inbox_prompt_has_no_pane_run_fallback_after_an_ambiguous_error(reach, world):
+    world.pid_sid = {1: "sid-1"}
+
+    class SwappedPane(FakeHerdr):
+        def __call__(self, cmd, **kw):
+            if cmd[3:5] == ["agent", "prompt"]:
+                self.calls.append(cmd[3:])
+                world.pid_sid[1] = "replacement"
+                return SimpleNamespace(returncode=1, stdout="", stderr="agent_prompt_failed")
+            return super().__call__(cmd, **kw)
+
+    fake = SwappedPane(panes={"w1:p1": {}}, procs={"w1:p1": [{"pid": 1}]})
+    with pytest.raises(router.HerdrError, match="agent_prompt_failed"):
+        run(world, fake, reach, resume=False, prompt_only=True)
+    assert world.pid_sid[1] == "replacement"
+    assert len(fake.sent_to("w1:p1")) == 1
+    assert all(call[:2] != ["pane", "run"] for call in fake.calls)
+
+
 def test_other_machines_go_to_the_inbox(reach, world, monkeypatch):
     reach["host"] = "another-machine"
     monkeypatch.setattr(transcripts, "transcript", lambda runtime, sid: None)

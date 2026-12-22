@@ -1833,6 +1833,59 @@ def test_alarm_with_record_url_and_no_via_stays_on_local_subprocess_wake(monkeyp
     assert alarm_http_calls == []
 
 
+@pytest.mark.parametrize("route, changed, reason", [
+    ({"continuing": True, "state": "unresolved", "reply_contact_needs_correction": True},
+     False, "saved reply contact needs correcting"),
+    ({"registered_transfer": True, "reply_contact_needs_correction": True},
+     False, "saved reply contact needs correcting"),
+    ({"continuing": True, "state": "pending-owner"}, False, None),
+    ({"registered_transfer": True, "member": "M-12", "seat": "replacement"}, False, None),
+    ({"continuing": True, "state": "unresolved", "reply_contact_needs_correction": True}, True, None),
+    (None, False, "the answer can only be picked up from the agent's inbox"),
+    ({"registered_transfer": True}, False, "the answer can only be picked up from the agent's inbox"),
+])
+def test_transferred_answer_alarms_for_a_stale_reply_contact_but_not_an_offline_owner(
+        monkeypatch, route, changed, reason):
+    from samples import SAMPLES
+    from test_cards_store import make_rec
+
+    now = store.now()
+    rec = make_rec(SAMPLES["money"], id="AP-0101", agent="replacement", asker="M-12", thread_ts=None,
+                   transferred_from="former", owner_revision=2, reach={"machine": "old-machine"})
+    core.enqueue(rec, "decision" if (route or {}).get("continuing") else "bounced", "answer")
+    item = rec["outbox"][0]
+    item.update(created=store.iso(now - timedelta(seconds=90)), inbox_only=True)
+    if (route or {}).get("reply_contact_needs_correction"):
+        item["waiting_for_agent"] = True
+    if changed:
+        current = {**rec, "owner_revision": 3}
+    else:
+        current = rec
+    monkeypatch.setattr(store, "now", lambda: now)
+    monkeypatch.setattr(store, "all_records", lambda **kwargs: [rec])
+    monkeypatch.setattr(store, "update", lambda rid, mark: mark(current))
+    monkeypatch.setattr(store, "decision_routes", lambda *args, **kwargs: {})
+    L = listener.Listener()
+    L.s["alarm"] = {"channel": "COPS"}
+    L.swept_routes[f"{rec['id']}:{item['ref']}"] = None if route is None else {**route, "owner_revision": 2}
+    alarms = []
+    monkeypatch.setattr(L, "say_alarm", lambda alarm, rid, ref, line, paragraph, machine, scope:
+                        alarms.append((rid, line(), paragraph, scope)))
+
+    L.alarm()
+    L.alarm()
+
+    if reason:
+        (rid, line, paragraph, scope), = alarms
+        assert rid == "AP-0101"
+        assert all(rid in message and reason in message.lower() for message in (line, paragraph))
+        assert scope == {}
+        assert item["alarmed_at"] == store.iso(now)
+    else:
+        assert alarms == []
+        assert "alarmed_at" not in item
+
+
 def test_alarm_via_record_posts_to_record_and_raises_on_http_error(monkeypatch, caplog):
     """Opt-in alarm.via == 'record' POSTs /api/pod/cards/alarm with X-Hub-Token and exact JSON body, failing loud on errors."""
     import io

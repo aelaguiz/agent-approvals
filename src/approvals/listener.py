@@ -1344,6 +1344,10 @@ class Listener:
                 else:
                     self.wake_registered_asker(rec, item, route)
                 return
+            if (core.registered_transfer_notice(rec, item) and not item.get("job_decision_target")
+                    and (not route or route.get("registered_transfer"))):
+                self.wake_registered_asker(rec, item, route)
+                return
             if route is not None or item.get("job_decision_target") or item.get("job_decision_obsolete_at"):
                 self.deliver_job_decision(rec, item, route or {})
                 return
@@ -1359,12 +1363,15 @@ class Listener:
             self.record(rid, ref, router.Result("delivered", "the agent acknowledged it"))
             return
         if (item.get("delivered_at") or item.get("acked_at") or item.get("seen_by_agent")
-                or core.just_typed(item)
+                or core.just_typed(item) or item.get("inbox_only") or core.reviewer_offered(item)
                 or core.suppressed(rec, item)):
             return
         to = item.get("to")
         owner = None if to else rec.get("owner_revision", 0)
         role = {"reviewer": store.reviewer, "deputy": store.deputy}[to]() if to else None
+        if to == "reviewer":
+            self.wake_reviewer(rec, item, role)
+            return
         if to == "deputy" and core.appointed_deputy(role):
             self.deliver_deputy_notice(rec, item, role)
             return
@@ -1394,12 +1401,12 @@ class Listener:
                 and self.follow(dict(rec, reach={**reach, **res.reach}), ref)):
             return
         sid = res.reach.get("session_id")
-        if to:
-            now = {"reviewer": store.reviewer, "deputy": store.deputy}[to]()
+        if to == "deputy":
+            now = store.deputy()
             if sid and sid != reach.get("session_id") and now and now["reach"].get("session_id") == reach.get("session_id"):
                 # The role's member runs in a new session in its tab now, so the role is that session's.
-                {"reviewer": store.set_reviewer, "deputy": store.set_deputy}[to](dict(now, reach={**reach, **res.reach}))
-            res.reach, res.moves = {}, []   # where the reviewer or the deputy is moves nothing of the asker's
+                store.set_deputy(dict(now, reach={**reach, **res.reach}))
+            res.reach, res.moves = {}, []   # a deputy's session does not change the asker's
         self.record(rid, ref, res, owner, attempt=attempt)
         if res.status == "sent":
             self.awaiting[(rid, ref)] = (reach.get("runtime"), sid, time.monotonic(), owner)
@@ -1409,6 +1416,27 @@ class Listener:
             nxt = core.next_item(store.load(rid), to)
             if nxt and core.due(nxt):
                 self.queue([[rid, nxt["ref"]]])
+
+    def wake_reviewer(self, rec, item, role):
+        reach = (role or {}).get("reach") or {}
+        if not reach or (config.settings().get("hub") and reach.get("machine") != self.me):
+            return
+        rid, ref = rec["id"], item["ref"]
+
+        def park(doc):
+            current = core.next_item(doc, "reviewer")
+            if not current or current["ref"] != ref or current.get("seen_by_agent") or current.get("acked_at"):
+                return False
+            self._after(doc, ref, router.Result("inbox", "awaiting the reviewer’s signed inbox"))
+            return True
+
+        # A crash or ambiguous terminal receipt still leaves the notice readable.
+        if store.update(rid, park):
+            try:
+                router.deliver(reach, "[Approvals] A reviewer notice is waiting. Run approvals inbox to read it.",
+                               ref, request_id=rid, resume=False, confirm=False, prompt_only=True)
+            except router.HerdrError:
+                log.warning("%s %s: the reviewer wake was not confirmed", rid, ref)
 
     def deliver_deputy_notice(self, rec, item, role):
         target = core.deputy_destination(role)
@@ -1455,7 +1483,7 @@ class Listener:
 
     def wake_registered_asker(self, rec, item, route):
         rid, ref = rec["id"], item["ref"]
-        target = core.registered_asker_destination(rec, item, route)
+        target = core.registered_destination(rec, item, route)
         if not target or target["machine"] != self.me or item.get("registered_asker_wake") == target:
             return
         sender = router.job_decision_sender(target)
@@ -1470,14 +1498,14 @@ class Listener:
             doc = store.load(rid)
             row = current(doc)
             return (row is not None and row.get("registered_asker_wake") != target
-                    and core.registered_asker_destination(doc, row, fresh) == target)
+                    and core.registered_destination(doc, row, fresh) == target)
 
         def mark_prompted(doc):
             row = current(doc)
-            if row is not None and core.registered_asker_destination(doc, row, route) == target:
+            if row is not None and core.registered_destination(doc, row, route) == target:
                 row["registered_asker_wake"] = target
 
-        prompt = f"[Approvals] {rid} has an answer waiting. Run `approvals inbox` to read it."
+        prompt = "[Approvals] An answer is waiting. Run `approvals inbox` to read it."
         if sender(prompt, authorized):
             # The same listener already serializes this ref. If a prompt was sent
             # just before a crash, a second prompt is safer than a missed wake.
@@ -1639,7 +1667,7 @@ class Listener:
         if owner is not None and r.get("owner_revision", 0) != owner:
             return False
         item = next(i for i in r["outbox"] if i["ref"] == ref)
-        if ("return_owner_revision" in item or item.get("job_decision_obsolete_at")
+        if ("return_owner_revision" in item or item.get("job_decision_obsolete_at") or core.reviewer_offered(item)
                 or item.get("delivered_at") or item.get("seen_by_agent") or item.get("acked_at")):
             return False
         first_send = not (item.get("sent_at") or item.get("typed_at"))
@@ -1726,7 +1754,7 @@ class Listener:
             # typed into when it's back either: it finds the answer itself, with `approvals inbox`.
             already = any(i.get("waiting_for_agent") and not i.get("delivered_at") and i.get("to") == item.get("to")
                           for i in r["outbox"])
-            item.update(inbox_only=True, waiting_for_agent=True, next_try=store.iso(store.now() + timedelta(days=3650)))
+            item.update(inbox_only=True, waiting_for_agent=True, next_try=None)
             store.event(r, "waiting_for_agent", ref=ref)
             if already:
                 return None
@@ -1734,7 +1762,7 @@ class Listener:
                     f"it will see the answer when it's back.")
         if res.status == "inbox":
             item["delivered_at"] = None
-            item["next_try"] = store.iso(store.now() + timedelta(days=3650))
+            item["next_try"] = None
             item["inbox_only"] = True
             store.event(r, "inbox_only", ref=ref, reason=res.reason)
             if res.elsewhere:
@@ -2352,13 +2380,18 @@ class Listener:
                 continue
             rid, ref = rec["id"], item["ref"]
             key = f"{rid}:{ref}"
-            route = decisions.get(key) or routes.get(key)
+            delivery_route = routes.get(key) or {}
+            route = decisions.get(key) or delivery_route
             if (route or {}).get("obsolete"):
                 continue
+            held = delivery_route.get("reply_contact_needs_correction") is True
 
             def mark(r):
                 i = next(i for i in r["outbox"] if i["ref"] == ref)
-                if (route or {}).get("registered_asker"):
+                if held:
+                    if not core.waiting_for_reply_contact(r, i, delivery_route):
+                        return None
+                elif (route or {}).get("registered_asker"):
                     target = core.registered_asker_destination(r, i, route)
                     if i.get("alarmed_at") or not target or i.get("registered_asker_wake") == target:
                         return None
@@ -2375,7 +2408,8 @@ class Listener:
                 continue
             r, i = marked
             age = int((now - store.parse(i["created"])).total_seconds())
-            machine = core.machine_of(r)
+            target = core.registered_asker_destination(r, i, route)
+            machine = target["machine"] if target else core.machine_of(r)
             name = i.get("answerer") or core.who(r)
             line = lambda: (f"🚨 {name}'s answer on {rid} ({core.one_line(r['title'])}) hasn't reached "
                             f"{core.one_line(r['agent'])} after {age} seconds: {core.one_line(reason)}."
@@ -2387,7 +2421,12 @@ class Listener:
                          f"The answer is safe on the hub and will be typed in as soon as delivery works, "
                          f"or handed over when the agent runs `approvals inbox`. "
                          f"Look at {machine}'s ~/.approvals/logs/listener.log.")
-            failure = self.say_alarm(alarm, rid, ref, line, paragraph, machine, core.alarm_decision_scope(r, i, route))
+            if held:
+                paragraph = (f"{name}'s answer on {rid} ({core.one_line(r['title'])}) is waiting. "
+                             f"The card's saved reply contact needs correcting before the answer can reach "
+                             f"{core.one_line(r['agent'])}.")
+            scope = {} if held else core.alarm_decision_scope(r, i, route)
+            failure = self.say_alarm(alarm, rid, ref, line, paragraph, machine, scope)
             if record_failure is None:
                 record_failure = failure
         if record_failure is not None:
