@@ -825,8 +825,7 @@ def cmd_submit(a):
 
 def _submit_one(card, a, set_pos, thread=None):
     who = reach.capture(card.get("agent") or a.agent)
-    # A managed owner can run outside a roster directory. The environment
-    # selects the signed lookup; only the record identifies the member.
+    # The environment only selects the signed lookup; the record identifies the member.
     managed = not who.get("seat") and any(os.environ.get(k) for k in ("PD_OWNER_MEMBER", "PD_OWNER_SEAT", "AGENT_ID"))
     asker = _approval_asker(terminal=managed)
     if asker.get("actor"):
@@ -1182,68 +1181,36 @@ def cmd_recover(a):
 
 
 def _card_actor(rec, *, asker=None):
-    """A process or registered owner works outside the roster. Pod Base identifies its current terminal."""
-    actor = pods.name(pods.here())
-    seat = (rec.get("reach") or {}).get("seat") or {}
-    if seat.get("registry_member"):
-        asker = _approval_asker(terminal=True) if asker is None else asker
-        return asker.get("actor") if asker.get("member") == seat["registry_member"] else None
-    if actor:
+    """Who the record says is acting: this tab's seat, else the agent Pod Base signs for this terminal."""
+    if actor := pods.name(pods.here()):
         return actor
-    if rec.get("asker") and not rec.get("transferred_from") and not rec.get("retired_asker"):
-        asker = _approval_asker(terminal=True) if asker is None else asker
-        if asker.get("member") == rec["asker"]:
-            return asker.get("actor")
-    if not os.environ.get("PD_PROCESS") or not seat:
+    if not rec.get("asker") and not os.environ.get("PD_OWNER_MEMBER"):
         return None
     asker = _approval_asker(terminal=True) if asker is None else asker
-    if asker.get("member") == os.environ.get("PD_OWNER_MEMBER"):
-        return asker.get("actor")
-    return None
-
-
-def _bind_process_seat(rec, me):
-    old = rec.get("reach") or {}
-    # Keep the exact seat already on the card, including hyphens in either
-    # part of its name. A signed process owner has no legacy pod directory.
-    if (old.get("seat") or {}).get("registry_member"):
-        if store.ACTOR.get() == pods.name(old["seat"]):
-            me.update(seat=old["seat"], agent=store.ACTOR.get())
-        else:
-            me["seat"] = None
-        return
-    if (not me.get("seat") and old.get("seat") and os.environ.get("PD_PROCESS")
-            and store.ACTOR.get() == pods.name(old["seat"])):
-        me.update(seat=old["seat"], agent=store.ACTOR.get())
+    return asker.get("actor")
 
 
 def _owns_card(rec, me):
+    """The session that asked, or the agent the card's answers go to now, as Pod Base says: whoever is in the role
+    that asked, or the one agent that did."""
     old = rec.get("reach") or {}
-    if old.get("record_only"):
-        return bool(me.get("session_id") and me["session_id"] == old.get("session_id"))
-    _bind_process_seat(rec, me)
-    if rec.get("transferred_from"):
-        return bool(me.get("session_id") and pods.same(old.get("seat"), me.get("seat"))
-                    and (not old.get("session_id") or store.same_family(old["session_id"], me["session_id"])))
-    if me.get("session_id") and (old.get("session_id") == me["session_id"] or reach.is_agent(old, me)):
+    if not me.get("session_id"):
+        return False
+    if me["session_id"] == old.get("session_id"):
         return True
-    if (me.get("session_id") and rec.get("asker") and not rec.get("retired_asker")
-            and not (old.get("seat") or {}).get("pod_command")
-            and (not old.get("session_id") or store.same_family(old["session_id"], me["session_id"]))):
-        asker = _approval_asker(terminal=True)
-        if asker.get("member") == rec["asker"] and asker.get("session") == me["session_id"]:
-            return True
-    return False
-
-
-def _check_owner(rec, me):
-    if rec.get("transferred_from") and not _owns_card(rec, me):
-        raise store.Refused(f"{rec['id']} now belongs to {rec['agent']}. Run this command from that seat.")
+    if old.get("record_only"):
+        return False
+    if reach.is_agent(old, me):
+        return True
+    owner = (rec.get("owner") or {}).get("id") or rec.get("asker")
+    if not owner or old.get("session_id") and not store.same_family(old["session_id"], me["session_id"]):
+        return False
+    asker = _approval_asker(terminal=True)
+    return asker.get("member") == owner and asker.get("session") == me["session_id"]
 
 
 def _refresh_owner(rec, me):
-    _check_owner(rec, me)
-    reach.refresh(rec, me)
+    reach.refresh(rec, me, owner=_owns_card(rec, me))
 
 
 def _check_revision(rec, previous=None):
@@ -1492,8 +1459,6 @@ def cmd_revise(a):
         me.update(agent=asker["agent"])
     elif asker:
         me.update(agent=asker["agent"], session_id=asker["session"], runtime=asker["tool"], seat=None)
-    if not record_only:
-        _check_owner(rec, me)
     prev = rec["versions"][-1]
     if "continues" not in card and (prior := cards.continues(prev)):
         card["continues"] = prior
@@ -1685,7 +1650,6 @@ def _post_saved_revision(rec, n, saved, post_once):
 def cmd_ack(a):
     rec = store.load(a.id)
     me = reach.capture(a.agent)
-    _check_owner(rec, me)
     name = cards.signed(rec)
     blocks = [cards.md(f"🤖 *{cards.esc(name)}:* {cards.esc(a.text)}"),
               cards.ctx(f"Acknowledged by the agent · {rec['id']} · {cards.when(store.now())}")]
@@ -1742,212 +1706,16 @@ def cmd_withdraw(a):
     print(f"{a.id} withdrawn; its card says why and has no buttons.")
 
 
-def _seat_parts(handle):
-    managed = re.fullmatch(r"(area|pod-[0-9]+)-(.+)", handle or "")
-    if managed:
-        return managed.groups()
-    pod, sep, copy = (handle or "").rpartition("-")
-    return (pod, copy) if sep and pod and copy else (None, None)
-
-
-def _registered_seat(handle, member):
-    pod, copy = _seat_parts(handle)
-    if not pod or not copy or not member:
-        return None
-    return {"seat": {"pod": pod, "copy": copy, "registry_member": member}}
-
-
-def _signed_continuing_owner(card_id, me):
-    asker = _approval_asker(terminal=True)
-    if (not asker.get("actor") or not asker.get("member") or not asker.get("proof")
-            or not asker.get("session") or asker["session"] != me.get("session_id")):
-        raise store.Refused(f"Receive {card_id} from the signed Pod Base session that holds it.")
-    return asker
-
-
-def _destination(name, me, rec):
-    if pods.name(me.get("seat")) == name:
-        return me
-    if re.fullmatch(r"(area|pod-[0-9]+)-(.+)", name):
-        try:
-            member = pods.registry_member(name)
-        except pods.Unreadable as error:
-            raise store.Refused(str(error)) from error
-        return _registered_seat(name, member["member"])
-    old = rec.get("reach") or {}
-    here = me.get("seat") or {}
-    found = pods.command(me.get("cwd"))
-    cmd = here.get("pod_command") or (found[0] if found else config.file_settings().get("pod_command"))
-    hs = here.get("herdr_session") or me.get("herdr_session")
-    if cmd:
-        try:
-            rows = pods.listed(cmd, hs)
-        except pods.Unreadable:
-            rows = {}
-        for (pod, copy), (sid, _) in rows.items():
-            if f"{pod}-{copy}" == name:
-                seat = {"pod_command": cmd, "herdr_session": hs, "pod": pod, "copy": copy}
-                return dict((reach.running(sid) if sid else None) or {}, seat=seat)
-    candidates = [r.get("reach") or {} for r in store.all_records()]
-    matching = [candidate for candidate in candidates if pods.name(candidate.get("seat")) == name]
-    if matching:
-        return max(matching, key=lambda r: r.get("updated") or "")
-    if pods.name(old.get("seat")) == name:
-        return old
-    raise store.Refused(f"Can't find pod seat {name}. Use its exact pod-and-copy name, or run the transfer from that seat.")
-
-
-def _assign(rec, dest, reason):
-    old = rec.get("reach") or {}
-    before, after = rec["agent"], pods.name(dest["seat"])
-    from_seat = pods.name(old.get("seat"))
-    rec["agent"] = after
-    rec["reach"] = dict(dest, agent=after, earlier_ids=[])
-    rec["transferred_from"] = before
-    previous_revision = rec.get("owner_revision", 0)
-    rec["owner_revision"] = previous_revision + 1
-    for item in rec.get("outbox", []):
-        if item.get("to") or item.get("job_decision_target"):
-            continue
-        if item.get("delivered_at") or item.get("seen_by_agent") or item.get("acked_at"):
-            # Keep the original recipient of a reply without rewriting older expiry notices.
-            if item.get("kind") in core.REPLIES:
-                item.setdefault("delivered_owner_revision", previous_revision)
-        elif item.get("sent_at") or item.get("typed_at"):
-            # The old session may have received it while the card changed hands.
-            item.setdefault("return_owner_revision", previous_revision)
-            item.setdefault("return_receipt", core.return_receipt(old))
-        else:
-            core.requeue_return(item)
-    line = f"Transferred from {before} to {after}" + (f": {reason}" if reason else "")
-    detail = {"from_agent": before, "from_seat": from_seat, "to_agent": after, "reason": reason}
-    rec.setdefault("timeline", []).append(dict(detail, kind="transfer", text=line, at=store.iso()))
-    store.event(rec, "transferred", text=line, **detail)
-    rec["card_dirty"] = True
-    return line
-
-
-def _post_transfer(rec, line):
-    if rec.get("thread_ts"):
-        slackapi.note(rec["thread_ts"], cards.esc(line), **config.channel_args(rec))
-
-
-def _transferable(rec):
-    # The deputy returned a bounced card to its requester for revision; settled cards can also change owners
-    # before being reopened in the same thread (e.g. when a retired seat's continuing owner hands it off).
-    return rec["status"] in store.IN_PROGRESS or rec["status"] in ("bounced", *store.SETTLED)
-
-
-def cmd_transfer(a):
-    me = reach.capture()
-    rec = store.load(a.id)
-    _bind_process_seat(rec, me)
-    receiving = bool(rec.get("retired_asker"))
-    expected = getattr(a, "if_current", None)
-    asker = {}
-    dest = None
-    if _transferable(rec):
-        if receiving:
-            asker = _signed_continuing_owner(a.id, me)
-            if a.to_agent == asker["actor"]:
-                dest = _registered_seat(a.to_agent, asker["member"])
-                if not dest:
-                    raise store.Refused(f"Receive {a.id} from the signed Pod Base session that holds it.")
-            else:
-                try:
-                    target = pods.registry_member(a.to_agent)
-                except pods.Unreadable as error:
-                    raise store.Refused(str(error)) from error
-                dest = _registered_seat(a.to_agent, target["member"])
-                if not dest:
-                    raise store.Refused(f"Can't find pod seat {a.to_agent}. Use its exact pod-and-copy name.")
-            if expected is None:
-                expected = (rec["versions"][-1]["n"], rec.get("owner_revision", 0))
-        else:
-            dest = _destination(a.to_agent, me, rec)
-
-    def transfer(r):
-        if not _transferable(r):
-            raise store.Refused(f"{a.id} is {r['status']}. A transfer needs an open or settled card.")
-        if expected is not None and tuple(expected) != (r["versions"][-1]["n"], r.get("owner_revision", 0)):
-            raise store.Refused(f"{a.id} changed version or requester. Read the current card before transferring it.")
-        if dest is None or bool(r.get("retired_asker")) != receiving:
-            raise store.Refused(f"{a.id} changed while finding its new owner. Try the transfer again.")
-        mine = bool(me.get("session_id") and pods.name(me.get("seat")) == a.to_agent)
-        former = any(e["kind"] == "transferred" and e.get("from_seat") == a.to_agent for e in r.get("events", []))
-        settled_active = r["status"] in store.SETTLED and (r["status"] != "expired" or bool(r.get("asker")))
-        if not receiving:
-            if settled_active and not _owns_card(r, me):
-                raise store.Refused(f"{a.id} belongs to {r['agent']}. Transfer a settled card from the current owner's seat.")
-            if not settled_active and not (_owns_card(r, me) or (mine and not former)):
-                raise store.Refused(f"{a.id} belongs to {r['agent']}. Transfer it from the current owner's or the new owner's seat.")
-        if pods.same((r.get("reach") or {}).get("seat"), dest["seat"]):
-            raise store.Refused(f"{a.id} already belongs to {a.to_agent}.")
-        return r, _assign(r, dest, a.reason)
-
-    if receiving and dest:
-        token = store.ACTOR.set(asker["actor"])
-        try:
-            with store.approval_asker(asker["proof"]):
-                rec, line = store.update(a.id, transfer)
-        finally:
-            store.ACTOR.reset(token)
-    else:
-        rec, line = store.update(a.id, transfer)
-    _post_transfer(rec, line)
-    core.refresh_and_clear(a.id)
-    print(f"{a.id}: {line}. The same card and thread stay with it.")
-
-
 def cmd_reopen(a):
     me = reach.capture()
-    rec = store.load(a.id)
-    _bind_process_seat(rec, me)
-    receiving = bool(rec.get("retired_asker"))
-    expected = None
-    asker = {}
-    dest = None
-    if receiving and rec["status"] in core.FINAL:
-        asker = _signed_continuing_owner(a.id, me)
-        dest = _registered_seat(asker["actor"], asker["member"])
-        if not dest:
-            raise store.Refused(f"Receive {a.id} from the signed Pod Base session that holds it.")
-        expected = (rec["versions"][-1]["n"], rec.get("owner_revision", 0))
 
-    def reopen(r):
-        state = r["status"]
-        if state not in core.FINAL:
-            raise store.Refused(f"{a.id} is {state}. Use `approvals revise {a.id} <card.json>` to post the next version.")
-        if bool(r.get("retired_asker")) != receiving:
-            raise store.Refused(f"{a.id} changed while checking its owner. Try reopening it again.")
-        line = None
-        if receiving:
-            if expected is not None and tuple(expected) != (r["versions"][-1]["n"], r.get("owner_revision", 0)):
-                raise store.Refused(f"{a.id} changed version or requester. Read the current card before reopening it.")
-            if dest is None:
-                raise store.Refused(f"Receive {a.id} from the signed Pod Base session that holds it.")
-            line = _assign(r, dest, a.reason)
-        elif _owns_card(r, me):
-            _refresh_owner(r, me)
-        elif (me.get("session_id") and me.get("seat") and not r.get("transferred_from")
-                and not r.get("asker")):
-            line = _assign(r, me, a.reason)
-        else:
-            raise store.Refused(f"{a.id} belongs to {r['agent']}. Reopen it from the owner's seat.")
-        _reopen_round(r, a.kind, a.reason, a.round_label)
-        return r, line
+    def reopen(rec):
+        if rec["status"] not in core.FINAL:
+            raise store.Refused(f"{a.id} is {rec['status']}. Use `approvals revise {a.id} <card.json>` to post the next version.")
+        _refresh_owner(rec, me)
+        _reopen_round(rec, a.kind, a.reason, a.round_label)
 
-    if receiving and dest:
-        token = store.ACTOR.set(asker["actor"])
-        try:
-            with store.approval_asker(asker["proof"]):
-                rec, line = store.update(a.id, reopen)
-        finally:
-            store.ACTOR.reset(token)
-    else:
-        rec, line = store.update(a.id, reopen)
-    if line:
-        _post_transfer(rec, line)
+    store.update(a.id, reopen)
     core.refresh_and_clear(a.id)
     print(f"{a.id} reopened in its original thread. Use `approvals revise {a.id} <card.json>` to post the next version.")
 
@@ -1959,7 +1727,6 @@ def cmd_record(a):
     if where_l == "deputy" or "auto-approv" in where_l:
         _die("Deputy auto-approvals must go through `approvals call --approve --pol POL-...`, never `approvals record`.")
     rec, me = store.load(a.id), reach.capture()
-    _check_owner(rec, me)
     if rec.get("reopened") and rec["status"] == "revising":
         _die(f"{a.id} was reopened for a new version. Use `approvals revise {a.id} <card.json>`.")
     verdict = "approved" if a.approved or a.choice else "declined"
@@ -1981,7 +1748,6 @@ def cmd_record(a):
         print(said)
         return
     def record(r):
-        _check_owner(r, me)
         return core.record_answer(r, verdict, a.words, a.where, a.part, a.choice, by_owner=by_owner)
     r = store.update(a.id, record)
     if r != "ok":
@@ -2007,7 +1773,6 @@ def cmd_status(a):
 
     def fn(rec):
         me = reach.capture()
-        _check_owner(rec, me)
         if prior and rec["status"] not in ("pending", "revising"):
             raise store.Refused(f"{a.id} is {rec['status']}. Only pending or revising cards can be backfilled with --continues.")
         if rec["status"] == "withdrawn":
@@ -2024,7 +1789,7 @@ def cmd_status(a):
             store.event(rec, "continued", continues=prior, version=len(rec["versions"]))
             rec["card_dirty"] = True
         if reporting:
-            reach.refresh(rec, me)
+            _refresh_owner(rec, me)
             core.mark_acked(rec)
             core.add_status(rec, a.text, kind, part, a.headline, frame)
         return "ok"
@@ -2051,7 +1816,6 @@ def cmd_answer(a):
     if a.receipt is not None:
         return _answer_process_comment(a, rec)
     me = reach.capture(a.agent)
-    _check_owner(rec, me)
     if rec.get("reopened") and rec["status"] == "revising":
         _die(f"{a.id} was reopened for a new version. Use `approvals revise {a.id} <card.json>`.")
     blocks = cards.answer_blocks(rec, a.text, store.now())
@@ -2331,7 +2095,6 @@ def cmd_deputy(a):
     who = reach.capture(a.agent)
     test = config.is_test_run()
     actor = os.environ.get("PD_OWNER_SEAT")
-    standing = actor == "area-approver"
     if core.appointed_deputy(d):
         asker = _approval_asker(terminal=True)
         if asker.get("member") == d["member"] or who["agent"] == d["reach"]["agent"]:
@@ -2341,14 +2104,12 @@ def cmd_deputy(a):
                 _print_deputy(d)
                 return
             actor = d["actor"]
-            standing = True
     if not who["session_id"]:
         _die("This shell isn't a Claude, Codex or Antigravity session, so nothing could reach you. Run `approvals deputy` in your own session.")
     live = bool(d and d.get("live"))   # a restored session picks up where the old one stood
     if not actor and d and d["reach"]["agent"] == who["agent"]:
         actor = d.get("actor")
-    address = {"agent": who["agent"]} if standing else who
-    deputy = {"reach": address, "live": live, "test": test, "since": store.iso(),
+    deputy = {"reach": who, "live": live, "test": test, "since": store.iso(),
               "live_since": d.get("live_since") if live else None}
     if actor:
         deputy["actor"] = actor
@@ -2389,7 +2150,7 @@ def cmd_call(a):
              "; nobody is the deputy now."))
     else:
         proof = None
-    managed = d.get("actor") == "area-approver"
+    managed = core.appointed_deputy(d)
     if managed and repair is None and reviewed_version is None:
         _die("Give the version you reviewed with --version <n>. Use approvals show to read the current version.")
     why = sys.stdin.read() if a.why == "-" else a.why
@@ -2672,40 +2433,6 @@ def cmd_fork(a):
         print("No forks registered.")
 
 
-def _reconcile_inbox_return(rid):
-    rec = store.load(rid)
-    matches = {}
-    for item in rec.get("outbox", []):
-        target = item.get("return_receipt") or {}
-        if ("return_owner_revision" not in item or item.get("delivered_at") or item.get("acked_at")
-                or target.get("machine") != config.machine() or not target.get("session_id")):
-            continue
-        if transcripts.typed(transcripts.transcript(target.get("runtime"), target["session_id"]), item["ref"]):
-            matches[item["ref"]] = (item["return_owner_revision"], target)
-
-    def confirm(doc):
-        confirmed = []
-        for item in doc.get("outbox", []):
-            ref = item["ref"]
-            if (item.get("delivered_at") or item.get("acked_at") or ref not in matches
-                    or matches[ref] != (item.get("return_owner_revision"), item.get("return_receipt"))):
-                continue
-            item["delivered_at"] = store.iso()
-            owner = item.pop("return_owner_revision")
-            if owner != doc.get("owner_revision", 0):
-                item["delivered_owner_revision"] = owner
-            item.pop("return_receipt")
-            store.event(doc, "delivered", ref=ref, source="original session transcript")
-            confirmed.append(ref)
-        return confirmed
-
-    confirmed = store.update(rid, confirm) if matches else []
-    for ref in confirmed:
-        print(f"{rid}: confirmed delivery in the recorded session (ref {ref}).")
-    if not confirmed:
-        print(f"{rid}: no new delivery receipt in the recorded session on this machine.")
-
-
 def cmd_inbox(a):
     """Answers not typed into their asker's session: ones that came while it wasn't running, and ones the
     service can't type in. Each answer goes to exactly one session: the asker gets anything not yet delivered;
@@ -2714,100 +2441,42 @@ def cmd_inbox(a):
     if getattr(a, "peek", False):
         print(store.inbox_count(a.session))
         return
-    if getattr(a, "reconcile", None):
-        return _reconcile_inbox_return(a.reconcile)
     me = reach.capture(a.agent)
     asker = _approval_asker(terminal=True) if me.get("session_id") and me.get("herdr_pane") else {}
-    identity = (asker.get("member"), asker.get("actor"), asker.get("terminal"),
-                me.get("machine"), me.get("herdr_pane"), me.get("session_id"))
     shown = 0
     deputy = store.deputy()
     appointed = core.appointed_deputy(deputy)
     roles = {to: bool(role and me.get("session_id")) and _holds(role, me, put, deputy=to == "deputy", asker=asker)
              for to, role, put in (("reviewer", store.reviewer(), store.set_reviewer), ("deputy", deputy, store.set_deputy))}
 
-    def registered_here(rec, item, route):
-        target = core.registered_asker_destination(rec, item, route)
-        return target and (target["member"], target["seat"], target["terminal"],
-                           target["machine"], target["pane"], target["provider_session"]) == identity
-
-    def owns_transferred(rec):
-        seat = (rec.get("reach") or {}).get("seat") or {}
-        if seat.get("registry_member"):
-            return bool(asker.get("member") and asker["member"] == seat["registry_member"]
-                        and asker.get("actor") == pods.name(seat)
-                        and asker.get("session") == me.get("session_id"))
-        return _owns_card(rec, me)
-
-    def registered_transfer_here(rec, item, route):
-        if not (route or {}).get("registered_transfer") or item.get("job_decision_target"):
-            return False
-        if route.get("owner_revision") != rec.get("owner_revision"):
-            return False
-        fields = ("member", "seat", "terminal", "machine", "pane", "provider_session")
-        return (all(route.get(key) for key in fields)
-                and tuple(route[key] for key in fields) == identity)
-
     def route_refs(rec, theirs):
-        # A retired maker's notices route to another seat, so a signed session asks about every card's unread ones.
-        # Only the record's route says which are this session's; the card list's own facts can be out of date.
-        registered = bool(asker.get("member"))
-        if not (theirs or registered):
-            return set()
-        return {item["ref"] for item in rec.get("outbox", []) if core.needs_job_route(rec, item)
-                and not item.get("delivered_at") and not item.get("seen_by_agent")
-                and (theirs or core.registered_asker_unread(rec, item))}
+        return {item["ref"] for item in rec.get("outbox", []) if theirs and core.needs_job_route(rec, item)
+                and not item.get("delivered_at") and not item.get("seen_by_agent")}
 
-    def take(rec, own, theirs, ordinary_decisions, routes, *, deputy_here):
+    def take(rec, own, theirs, ordinary_decisions, *, deputy_here):
         """The answers taken; printed once the record is saved, since a change can be made more than once. The
         reviewer's messages go only to the reviewer, the deputy's only to the deputy, and an asker's only to its
         asker's side (theirs)."""
         taken = []
-        if rec.get("transferred_from") and not a.all:
-            own = theirs = owns_transferred(rec)
-            if own:
-                seat = (rec.get("reach") or {}).get("seat") or {}
-                updated_me = (dict(me, seat=seat, agent=pods.name(seat))
-                              if seat.get("registry_member") else me)
-                reach.refresh(rec, updated_me)
         for item in rec.get("outbox", []):
             if (item.get("delivered_at") or item.get("seen_by_agent") or item.get("acked_at")
                     or item.get("job_decision_obsolete_at") or core.replies_in_record(rec, item)
                     or core.suppressed(rec, item)):
                 continue
-            if "return_owner_revision" in item:
-                continue
             if appointed and item.get("to") == "deputy" and (core.sent(item) or core.deputy_asked(deputy, rec)):
                 continue
-            route = routes.get(f"{rec['id']}:{item['ref']}")
-            if (route or {}).get("registered_asker"):
-                if not registered_here(rec, item, route):
-                    continue
-            elif (route or {}).get("registered_transfer"):
-                if not registered_transfer_here(rec, item, route):
-                    continue
-            else:
-                if item.get("job_decision_target") or (
-                        core.needs_job_route(rec, item) and item["ref"] not in ordinary_decisions):
-                    continue
-                if item.get("to") and not (deputy_here if item["to"] == "deputy" else roles[item["to"]]):
-                    continue
-                if not item.get("to") and (not theirs or not own and not (item.get("inbox_only") or item.get("noted_failure"))):
-                    continue
+            if item.get("job_decision_target") or (
+                    core.needs_job_route(rec, item) and item["ref"] not in ordinary_decisions):
+                continue
+            if item.get("to") and not (deputy_here if item["to"] == "deputy" else roles[item["to"]]):
+                continue
+            if not item.get("to") and (not theirs or not own and not (item.get("inbox_only") or item.get("noted_failure"))):
+                continue
             item["seen_by_agent"] = True
             item["delivered_at"] = store.iso()
             item["delivered_via"] = "inbox"
             item["claimed_by"] = me.get("session_id")
-            text = item["text"]
-            prior_ack = (core.inbox_choice_ack(rec, item, me["session_id"])
-                         if (route or {}).get("registered_asker") and "choice_event" in route else None)
-            if prior_ack:
-                acked_at, ack_text = prior_ack
-                item["acked_at"] = acked_at
-                decision = rec["decision"]
-                text = (f'{core.head(rec)} {core.answerer(rec, decision)} picked {decision["choice"]}. '
-                        f'You already acknowledged this choice: "{ack_text}" (ref {item["ref"]})')
-            taken.append((text, item.get("react_ts")))
+            taken.append((item["text"], item.get("react_ts")))
         return taken
 
     waiting_cards = []
@@ -2821,18 +2490,14 @@ def cmd_inbox(a):
         if not own and waiting and me.get("session_id") and me.get("runtime") == r.get("runtime") and me.get("cwd") == r.get("cwd"):
             own = transcripts.is_copy(r.get("runtime"), r.get("session_id"), me["session_id"], rec["id"])   # it continues the asker
         theirs = a.all or (same_family and (own or not (r.get("seat") or me.get("seat")) and r.get("agent") == me["agent"]))
-        if rec.get("transferred_from") and not a.all:
-            own = theirs = owns_transferred(rec)
+        holder = (rec.get("owner") or {}).get("id")
+        if holder and asker.get("member") and not r.get("record_only") and not a.all:
+            own = theirs = holder == asker["member"]   # the agent the card's answers go to now, whichever session asked
         refs = route_refs(rec, theirs)
         candidates.extend({"card": rec["id"], "ref": ref} for ref in refs)
         if theirs or refs or any(roles.values()):
             waiting_cards.append((rec, own or a.all, theirs, refs))
     routes = store.decision_routes(candidates)
-    # Another seat's card is opened only when one of its notices routes to this session.
-    waiting_cards = [(rec, own, theirs, refs) for rec, own, theirs, refs in waiting_cards
-                     if theirs or any(roles.values()) or any(
-                         registered_here(rec, item, routes.get(f"{rec['id']}:{item['ref']}"))
-                         for item in rec.get("outbox", []) if item["ref"] in refs)]
 
     def claim(rid, own, theirs, refs):
         first = True
@@ -2840,11 +2505,7 @@ def cmd_inbox(a):
         def apply(doc):
             nonlocal first
             card_refs, card_routes = refs, routes
-            # Registry sessions can move without changing this card's revision.
-            # Recheck before a registered claim and whenever the card write conflicts.
-            if not first or any(registered_here(doc, item, routes.get(f"{rid}:{item['ref']}"))
-                                or registered_transfer_here(doc, item, routes.get(f"{rid}:{item['ref']}"))
-                                for item in doc.get("outbox", [])):
+            if not first:   # the card changed under this claim
                 card_refs = route_refs(doc, theirs)
                 card_routes = store.decision_routes([{"card": rid, "ref": ref} for ref in card_refs])
             first = False
@@ -2855,7 +2516,7 @@ def cmd_inbox(a):
                     and not core.suppressed(doc, i)
                     for i in doc.get("outbox", [])):
                 deputy_here = bool(_appointed_deputy_proof(store.deputy(), me, asker))
-            return take(doc, own, theirs, ordinary, card_routes, deputy_here=deputy_here)
+            return take(doc, own, theirs, ordinary, deputy_here=deputy_here)
 
         return store.update(rid, apply)
 
@@ -2880,9 +2541,6 @@ def cmd_show(a):
         v["card"] = dict(v.get("card") or {}, continues=prior)
     out = {"id": rec["id"], "approved_by": core.approved_by_text(rec)}
     out.update((k, v) for k, v in rec.items() if k not in out)
-    if owner := rec.get("continuing_owner"):
-        # A retired maker's card is reached through the owner its notices go to. The record keeps the maker's reach.
-        out["reach"] = {**owner, "continuing_owner": True}
     print(json.dumps(out, indent=1, ensure_ascii=False))
 
 
@@ -3013,7 +2671,7 @@ def cmd_role(a):
 
 
 # Commands that post to Slack check first that this machine can, so nothing is saved for a card it can't post.
-POSTS = {"submit", "ask", "revise", "answer", "ack", "done", "withdraw", "transfer", "reopen", "record", "status", "note", "review",
+POSTS = {"submit", "ask", "revise", "answer", "ack", "done", "withdraw", "reopen", "record", "status", "note", "review",
          "deputy", "call", "pictures"}
 
 
@@ -3025,8 +2683,7 @@ def _appointed_deputy_proof(role, me, asker=None):
         return None
     asker = _approval_asker(terminal=True) if asker is None else asker
     terminal = asker.get("terminal")
-    if not terminal or (asker.get("member"), asker.get("actor"), asker.get("session")) != (
-            target["member"], target["seat"], target["provider_session"]):
+    if not terminal or (asker.get("member"), asker.get("session")) != (target["member"], target["provider_session"]):
         return None
     if hashlib.sha256(terminal.encode()).hexdigest() != target["terminal_sha256"]:
         return None
@@ -3037,10 +2694,9 @@ def _holds(role, me, put, *, deputy=False, asker=None):
     """Check a role's current session, refreshing delivery only for independent roles."""
     if deputy and core.appointed_deputy(role):
         return bool(_appointed_deputy_proof(role, me, asker))
-    managed = deputy and role.get("actor") == "area-approver"
     if me["session_id"] == role["reach"].get("session_id"):
         return True
-    if managed or not reach.is_agent(role["reach"], me):
+    if not reach.is_agent(role["reach"], me):
         return False
     put(dict(role, reach=dict(me, agent=role["reach"].get("agent"))))
     return True
@@ -3119,14 +2775,6 @@ def main(argv=None):
     s.add_argument("why")
     s.set_defaults(fn=cmd_withdraw)
 
-    s = sub.add_parser("transfer", help="hand an open or settled card and its thread to another pod seat")
-    s.add_argument("id")
-    s.add_argument("--to-agent", required=True, metavar="SEAT", help="the pod-and-copy name of the new owner's seat")
-    s.add_argument("--if-current", nargs=2, type=int, metavar=("VERSION", "OWNER_REVISION"),
-                   help="transfer only the recorded card version and requester revision")
-    s.add_argument("--reason", metavar="WHY")
-    s.set_defaults(fn=cmd_transfer)
-
     s = sub.add_parser("reopen", help="bring a settled card back for another decision in the same thread")
     s.add_argument("id")
     s.add_argument("--reason", metavar="WHY")
@@ -3178,7 +2826,6 @@ def main(argv=None):
     s.add_argument("--all", action="store_true")
     mode = s.add_mutually_exclusive_group()
     mode.add_argument("--peek", action="store_true", help="print only the count, without handing answers out; requires --session")
-    mode.add_argument("--reconcile", metavar="CARD", help="record confirmed inbox delivery from the saved session transcript on this machine")
     s.add_argument("--session", help="the session whose waiting answers to count, with --peek")
     s.set_defaults(fn=cmd_inbox)
 
@@ -3282,14 +2929,10 @@ def main(argv=None):
         a.allow_parallel = a.allow_parallel.strip()
         if not a.allow_parallel:
             p.error("--allow-parallel needs the reason these are separate decisions")
-    if a.cmd in ("transfer", "reopen") and a.reason is not None:
+    if a.cmd == "reopen" and a.reason is not None:
         a.reason = core.one_line(a.reason)
     if a.cmd == "reopen" and a.round_label is not None and len(a.round_label) > cards.ROUND_LABEL_MAX:
         p.error(f"--round-label must be at most {cards.ROUND_LABEL_MAX} characters")
-    if a.cmd == "transfer":
-        a.to_agent = a.to_agent.strip()
-        if not re.fullmatch(r"\S+-\S+", a.to_agent):
-            p.error("--to-agent must use the exact pod-and-copy handle; find it with pd registry show <member ID>")
     if a.cmd in ("hand", "take-mine"):
         a.by_directive = a.by_directive.strip()
         if not a.by_directive:
@@ -3313,7 +2956,7 @@ def main(argv=None):
                 f"Pass them quoted, approvals {a.cmd} {a.id} '<your line>', or from a file, "
                 f"approvals {a.cmd} {a.id} \"$(cat FILE)\"")
     if not os.environ.get("APPROVALS_HOME"):   # the services and tests name their folder
-        rid = getattr(a, "id", None) or getattr(a, "reconcile", None) or (getattr(a, "only", None) or [None])[0]
+        rid = getattr(a, "id", None) or (getattr(a, "only", None) or [None])[0]
         try:
             config.use(config.choose(rid))
         except config.ConfigError as e:
@@ -3326,7 +2969,7 @@ def main(argv=None):
         except config.ConfigError as e:
             _die(f"This machine can't post the cards of the Slack workspace set up in {config.HOME}: {e}")
     try:
-        if a.cmd in {"ask", "revise", "answer", "ack", "done", "withdraw", "transfer", "reopen", "record", "status", "note", "show", "pictures"}:
+        if a.cmd in {"ask", "revise", "answer", "ack", "done", "withdraw", "reopen", "record", "status", "note", "show", "pictures"}:
             rec = store.load(a.id)
             config.card_target(rec)
         if a.cmd == "withdraw":
@@ -3336,7 +2979,7 @@ def main(argv=None):
             actor = None  # The addressed seat signs its own reply.
         else:
             actor = (_card_actor(rec)
-                     if a.cmd in {"ask", "revise", "answer", "ack", "done", "transfer", "reopen", "record", "status"}
+                     if a.cmd in {"ask", "revise", "answer", "ack", "done", "reopen", "record", "status"}
                      else pods.name(pods.here()))
         acting = store.ACTOR.set(actor)
         try:

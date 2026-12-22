@@ -93,7 +93,7 @@ ANSWER = contextvars.ContextVar("answer", default=None)
 ANSWER_RECORD_TIMEOUT = contextvars.ContextVar("answer_record_timeout", default=None)
 ASKER_PROOF = contextvars.ContextVar("asker_proof", default=None)
 ASKER_HEADER = "X-Pd-Approval-Asker"
-RECORD_READ_FIELDS = ("asker", "from", "decides", "owner", "retired_asker", "continuing_owner")
+RECORD_READ_FIELDS = ("asker", "from", "decides", "owner")
 
 
 @contextlib.contextmanager

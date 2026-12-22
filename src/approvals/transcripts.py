@@ -1,4 +1,5 @@
 """Finding agent transcripts and live agent sessions on this machine."""
+import ctypes
 import glob
 import json
 import os
@@ -541,6 +542,29 @@ def live_agy_sessions():
             if sid:
                 out.append((pid, sid, cwd))
     return out
+
+
+def process_values(pid, names):
+    """These variables from a running process's own environment. The rest of it is never returned: it can hold secrets."""
+    try:
+        if sys.platform.startswith("linux"):
+            entries = Path(f"/proc/{pid}/environ").read_bytes().split(b"\0")
+        else:
+            libc = ctypes.CDLL(None, use_errno=True)
+            mib = (ctypes.c_int * 3)(1, 49, pid)      # CTL_KERN, KERN_PROCARGS2: argc, path, arguments, environment
+            size = ctypes.c_size_t()
+            if libc.sysctl(mib, 3, None, ctypes.byref(size), None, 0):
+                return {}
+            buffer = ctypes.create_string_buffer(size.value)
+            if libc.sysctl(mib, 3, buffer, ctypes.byref(size), None, 0) or size.value < 4:
+                return {}
+            raw = buffer.raw[:size.value]
+            argc = int.from_bytes(raw[:4], sys.byteorder)
+            entries = raw[4:].partition(b"\0")[2].lstrip(b"\0").split(b"\0")[argc:]
+    except (OSError, AttributeError):
+        return {}
+    found = (os.fsdecode(entry).partition("=") for entry in entries)
+    return {name: value for name, _, value in found if name in names}
 
 
 def live_sessions(runtime):

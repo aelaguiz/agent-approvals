@@ -296,8 +296,6 @@ def mark_acked(rec):
     kinds = []
     now = store.iso()
     for item in rec.get("outbox", []):
-        if item.get("return_owner_revision", rec.get("owner_revision", 0)) != rec.get("owner_revision", 0):
-            continue
         unsent_bounce = item.get("kind") == "bounced" and rec.get("status") == "bounced"
         if item.get("needs_ack") and not item.get("acked_at") and (sent(item) or unsent_bounce):
             item["acked_at"] = now
@@ -1861,28 +1859,6 @@ def successor(rec, records):
     return best
 
 
-def pod_lead_fallback(rec, records):
-    """ST-12379: When a pod specialist/ephemeral seat's session is stopped and has no successor,
-    route open card answers to the newest live lead session of the same pod."""
-    old = rec.get("reach") or {}
-    seat = old.get("seat") or pods.of(old)
-    if not seat or not seat.get("pod") or seat.get("copy") == "lead":
-        return None
-    pod = seat["pod"]
-    best = None
-    listings = {}
-    for r in records:
-        seen = [r.get("reach") or {}] + [e["seen"] for e in r.get("events") or []
-                                         if e["kind"] == "used_by_other_session" and e.get("seen")]
-        for c in seen:
-            c_seat = c.get("seat") or pods.of(c, listings)
-            if (c_seat and c_seat.get("pod") == pod and c_seat.get("copy") == "lead"
-                    and c.get("session_id") and c.get("machine")
-                    and (c.get("updated") or "") > ((best or {}).get("updated") or "")):
-                best = c
-    return best
-
-
 TYPED_SECONDS = 90   # a message typed into a session should show up in its transcript by then, or it's typed again
 
 
@@ -1893,9 +1869,8 @@ def just_typed(item):
     return bool(at) and store.now() - datetime.fromisoformat(at) < timedelta(seconds=TYPED_SECONDS + 30)
 
 
-def requeue_return(item):
-    for key in ("return_owner_revision", "return_receipt", "sent_at", "typed_at", "inbox_only", "stray",
-                "noted_failure", "waiting_for_agent"):
+def requeue(item):
+    for key in ("return_receipt", "sent_at", "typed_at", "inbox_only", "stray", "noted_failure", "waiting_for_agent"):
         item.pop(key, None)
     item.update(attempts=0, next_try=store.iso())
 
@@ -1953,7 +1928,7 @@ def next_item(rec, to=None):
     asker's, the reviewer's and the deputy's messages never wait on each other."""
     return next((i for i in rec.get("outbox", []) if i.get("to") == to and not i.get("delivered_at")
                  and not i.get("inbox_only") and not i.get("job_decision_obsolete_at")
-                 and "return_owner_revision" not in i and not just_typed(i)
+                 and "return_receipt" not in i and not just_typed(i)
                  and not suppressed(rec, i)), None)
 
 
@@ -1991,12 +1966,6 @@ def overdue(records, now, decision_routes=None):
             route = decision_routes.get(f"{rec['id']}:{item['ref']}")
             if (route or {}).get("obsolete"):
                 continue
-            if (route or {}).get("registered_asker"):
-                target = registered_asker_destination(rec, item, route)
-                if (target and item.get("registered_asker_wake") != target and not item.get("alarmed_at")
-                        and now - store.parse(item["created"]) >= timedelta(seconds=ALARM_SECONDS)):
-                    out.append((rec, item, "the answer is waiting and the current registered session has not been prompted"))
-                continue
             if (item.get("to") or replies_in_record(rec, item) and not item.get("job_decision_target")
                     or needs_job_route(rec, item) and process_owns_route(route)
                     or item.get("delivered_at") or item.get("seen_by_agent") or item.get("acked_at")
@@ -2030,10 +1999,9 @@ def alarm_decision_scope(rec, item, route):
     if event.get("kind") not in ("decision", "part") or type(version) is not int:
         return {}
     destination = (item.get("job_decision_target") or item.get("process_route")
-                   or item.get("registered_asker_wake") or route or {})
+                   or route or {})
     recipient = destination.get("member")
-    if not recipient and not rec.get("transferred_from"):
-        recipient = rec.get("asker")
+    recipient = recipient or (rec.get("owner") or {}).get("id") or rec.get("asker")
     if not isinstance(recipient, str) or not re.fullmatch(r"M-[1-9][0-9]*", recipient):
         return {}
     return {"version": version, "decision_event": index, "decision_recipient": recipient}
@@ -2042,13 +2010,7 @@ def alarm_decision_scope(rec, item, route):
 def needs_job_route(rec, item):
     if item.get("to"):
         return False
-    # The registered recipient owns the entire requester queue, including
-    # a bounce or unread expiry ahead of the next human comment.
     reach = rec.get("reach") or {}
-    if (reach.get("seat") or {}).get("registry_member"):
-        return True
-    if registered_asker_notice(rec, item):
-        return True
     if item["kind"] not in REPLIES and item["kind"] != "decision":
         return False
     # An older machine session can have a recorded successor even when its
@@ -2089,103 +2051,6 @@ def process_comment_event(rec, item):
         return event
 
 
-def registered_asker_notice(rec, item):
-    # A bounce is asked about only while the card is bounced. Only a retired maker's route names one.
-    return (bool(rec.get("asker")) and not item.get("to")
-            and (item["kind"] in REPLIES | {"decision", "taken_back"}
-                 or item["kind"] == "bounced" and rec.get("status") == "bounced")
-            and not rec.get("transferred_from") and not replies_in_record(rec, item))
-
-
-def registered_asker_unread(rec, item):
-    return (registered_asker_notice(rec, item) and not suppressed(rec, item)
-            and not (item["kind"] == "decision" and rec.get("taken_back"))
-            and not sent(item) and not item.get("acked_at")
-            and not item.get("typed_at") and not item.get("job_decision_obsolete_at")
-            and not item.get("job_decision_target") and "return_owner_revision" not in item)
-
-
-def registered_asker_destination(rec, item, route):
-    # A retired maker's route names the card's current owner as member and the maker it was asked for as asker.
-    if not ((route or {}).get("registered_asker") and registered_asker_unread(rec, item)
-            and route.get("asker", route.get("member")) == rec.get("asker")):
-        return None
-    if "choice_event" in route and (route["choice_event"] != item.get("decision_event")
-                                    or route["version"] != len(rec["versions"]) or rec["status"] != "approved"):
-        return None
-    fields = ("member", "seat", "machine", "terminal", "pane", "provider_session")
-    if all(route.get(key) for key in fields):
-        return {key: route[key] for key in fields}
-
-
-def inbox_choice_ack(rec, item, session):
-    """Find a posted explicit ack for the only choice awaiting the verified claimant."""
-    if not item.get("needs_ack") or item["kind"] != "decision":
-        return
-    version = len(rec["versions"])
-    decision = rec.get("decision") or {}
-    choice = decision.get("choice")
-    events = rec.get("events", [])
-    index = item.get("decision_event")
-    if (rec["status"] != "approved" or rec.get("taken_back") or card(rec).get("parts")
-            or decision.get("verdict") != "approved" or decision.get("version") != version or not choice
-            or type(index) is not int or not 0 <= index < len(events)):
-        return
-    picked = events[index]
-    if ((picked.get("kind"), picked.get("verdict"), picked.get("version"), picked.get("choice"))
-            != ("decision", "approved", version, choice)
-            or any(e.get("version") == version and e.get("kind") in ("decision", "part")
-                   for j, e in enumerate(events) if j != index)):
-        return
-    try:
-        created = store.parse(item["created"])
-        picked_at = store.parse(picked["at"])
-        delivered = store.parse(item["delivered_at"])
-        if any(dt.tzinfo is None for dt in (created, picked_at, delivered)):
-            return
-    except (KeyError, TypeError, ValueError):
-        return
-    for j in range(index + 2, len(events)):
-        ack, used = events[j], events[j - 1]
-        at = ack.get("at")
-        if (ack.get("kind") != "ack" or ack.get("version") is not None or ack.get("acknowledges") != [] or not at
-                or used.get("kind") != "used_by_other_session" or used.get("session_id") != session
-                or used.get("at") != at):
-            continue
-        ts = ack.get("ts")
-        if not isinstance(ts, str) or not re.fullmatch(r"[0-9]+\.[0-9]{1,6}", ts):
-            continue
-        try:
-            seconds, fraction = ts.split(".")
-            posted = datetime.fromtimestamp(int(seconds), tz=timezone.utc) + timedelta(microseconds=int(fraction.ljust(6, "0")))
-            recorded = store.parse(at)
-            if recorded.tzinfo is None or not created <= recorded <= delivered:
-                continue
-            # The decision, notice and receipt are recorded to whole seconds.
-            if not (posted.replace(microsecond=0) > max(created, picked_at) and posted < delivered):
-                continue
-        except (ValueError, TypeError, OverflowError, OSError):
-            continue
-        # `approvals answer` also records an ack, paired with its own answered event.
-        after = events[j + 1] if j + 1 < len(events) else {}
-        if after.get("kind") == "answered" and after.get("ts") == ack.get("ts"):
-            continue
-        # A notice in the Slack post's second could also have prompted the ack.
-        for sibling in rec.get("outbox", []):
-            if sibling is item or sibling.get("to") or not sibling.get("needs_ack"):
-                continue
-            try:
-                sibling_created = store.parse(sibling["created"])
-                sibling_acked = store.parse(sibling["acked_at"]) if sibling.get("acked_at") else None
-                if sibling_created > posted or sibling_acked and sibling_acked < created:
-                    continue
-            except (KeyError, TypeError, ValueError):
-                pass
-            break
-        else:
-            return at, ack.get("text", "")
-
-
 def awaiting_reply(rec, item):
     """A comment whose notice was received and whose answer the record has not reported yet. The reply is kept in
     the record, minutes or days after the notice, so the route is asked about until it says answered. On AP-2814
@@ -2214,8 +2079,7 @@ def decision_candidates(records):
             reply_timestamp = item["kind"] in REPLIES and item.get("react_ts")
             if needs_job_route(rec, item) and (process_pending or awaiting_reply(rec, item) or (
                 not item.get("delivered_at") and not item.get("job_decision_obsolete_at")
-                and (registered_asker_notice(rec, item)
-                     or item.get("decision_event") is not None or reply_timestamp or process_origin(rec)
+                and (item.get("decision_event") is not None or reply_timestamp or process_origin(rec)
                      or item.get("stray") or item is head and due(item))
             )):
                 candidates.append({"card": rec["id"], "ref": item["ref"]})
@@ -2247,7 +2111,6 @@ def to_deliver(records, machine, reviewer=None, deputy=None, decision_routes=Non
         if not any(not item.get("delivered_at") for item in outbox):
             continue
         item = next_item(rec)
-        has_route = not rec.get("transferred_from") or (rec.get("reach") or {}).get("session_id")
         if item and due(item):
             route = decision_routes.get(f"{rec['id']}:{item['ref']}")
             target = item.get("job_decision_target") or route
@@ -2255,10 +2118,6 @@ def to_deliver(records, machine, reviewer=None, deputy=None, decision_routes=Non
                 destination = None   # The process inbox owns delivery.
             elif route and route.get("obsolete"):
                 destination = config.hub()
-            elif (route or {}).get("registered_asker") and not item.get("job_decision_target"):
-                # Reconcile any answer already offered on the old route. New
-                # notices for the registered asker are picked up below.
-                destination = machine_of(rec) if sent(item) or item.get("acked_at") else None
             elif target is not None:
                 destination = target.get("machine")
             elif replies_in_record(rec, item):
@@ -2266,8 +2125,6 @@ def to_deliver(records, machine, reviewer=None, deputy=None, decision_routes=Non
                 destination = config.hub()
             else:
                 destination = machine if one_machine else machine_of(rec)
-                if not has_route:
-                    destination = None
             if destination == machine:
                 due_now.append([rec["id"], item["ref"]])
         for to, role in (("reviewer", reviewer), ("deputy", deputy if rec.get("target") is None else None)):
@@ -2287,9 +2144,6 @@ def to_deliver(records, machine, reviewer=None, deputy=None, decision_routes=Non
             route = decision_routes.get(f"{rec['id']}:{i['ref']}")
             if needs_job_route(rec, i) and process_owns_route(route):
                 continue
-            target = registered_asker_destination(rec, i, route)
-            if target and target["machine"] == machine and i.get("registered_asker_wake") != target:
-                due_now.append([rec["id"], i["ref"]])
             # The listener's in-memory confirmation may have timed out or restarted.
             # Only the original machine can check the receipt. Never type a second copy.
             session = i.get("return_receipt")
@@ -2300,7 +2154,6 @@ def to_deliver(records, machine, reviewer=None, deputy=None, decision_routes=Non
                 continue
             if (route is None and i.get("stray")
                     and not i.get("job_decision_target") and not i.get("job_decision_obsolete_at")
-                    and "return_owner_revision" not in i
                     and not i.get("to") and not i.get("delivered_at") and not i.get("seen_by_agent")
                     and not replies_in_record(rec, i)
                     and not suppressed(rec, i)
@@ -2314,7 +2167,7 @@ def claim(rec, ref, machine):
     machine took it first."""
     item = next((i for i in rec.get("outbox", []) if i["ref"] == ref), None)
     if (not item or not item.get("stray") or item.get("delivered_at") or item.get("seen_by_agent")
-            or "return_owner_revision" in item):
+            or "return_receipt" in item):
         return False
     item.update(stray=False, inbox_only=False, next_try=store.iso())
     rec["reach"] = dict(rec.get("reach") or {}, machine=machine)

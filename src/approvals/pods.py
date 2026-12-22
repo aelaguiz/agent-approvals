@@ -8,7 +8,6 @@ it is kept in one place; nothing here decides who a member is.
 A seat is how a card, a role or a sent email names the member: {"pod_command", "herdr_session", "pod", "copy"}, the
 copy being the tab's label (writer, writer-2)."""
 import functools
-import json
 import os
 import re
 import subprocess
@@ -169,48 +168,15 @@ def _pod_command_for_home(base, pod, member, member_dir, folder, company=None):
                 return cmd
         except OSError:
             continue
-    # Pass 2: pod directory with member folder or roster.toml (per-seat cutover where pods/<pod>/<member> is real).
+    # Pass 2: pod directory with a real member folder.
     for repo, cmd in roots:
         pod_dir = repo / "pods" / pod
-        if pod_dir.is_dir() and ((pod_dir / member).exists() or (pod_dir / "roster.toml").is_file()):
+        if (pod_dir / member).exists():
             return cmd
     # Pass 3: any workspace repo carrying pods/<pod>.
     for repo, cmd in roots:
         if (repo / "pods" / pod).is_dir():
             return cmd
-    # Pass 4: [outside] seats declared in <repo>/pod.toml (e.g. ~/pod-homes/outside/machine-steward).
-    if pod == "outside":
-        for repo, cmd in roots:
-            if _resolve_outside_seat(cmd, member) is not None:
-                return cmd
-    return None
-
-
-def _resolve_outside_seat(cmd, name):
-    """Resolve an [outside].<name> entry in pod.toml beside `cmd` to (pod, copy), else None."""
-    try:
-        repo = Path(cmd).resolve().parent
-        pod_toml = repo / "pod.toml"
-        if not pod_toml.is_file():
-            return None
-        outside = tomllib.loads(pod_toml.read_text(encoding="utf-8")).get("outside") or {}
-    except (OSError, tomllib.TOMLDecodeError, AttributeError):
-        return None
-    spec = outside.get(name)
-    seat = spec.get("seat").strip() if isinstance(spec, dict) and isinstance(spec.get("seat"), str) else ""
-    if not seat:
-        return None
-    pods_dir = repo / "pods"
-    if not pods_dir.is_dir():
-        return None
-    try:
-        pod_names = sorted((p.name for p in pods_dir.iterdir() if p.is_dir()), key=len, reverse=True)
-    except OSError:
-        return None
-    for pod_name in pod_names:
-        prefix = pod_name + "-"
-        if seat.startswith(prefix) and len(seat) > len(prefix):
-            return pod_name, seat[len(prefix):]
     return None
 
 
@@ -261,7 +227,7 @@ def command(folder):
         if company in companies and root == job_hosts / company / "homes":
             pod = d.parent.name
             cmd = _pod_command_for_home(root.parent, pod, d.name, d, resolved, company=company)
-            if cmd and (Path(cmd).parent / "pods" / pod / "roster.toml").is_file():
+            if cmd and (Path(cmd).parent / "pods" / pod).is_dir():
                 return cmd, pod, str(d)
             return None
         if (homes_root is not None and root == homes_root) or root.name == "pod-homes":
@@ -270,12 +236,7 @@ def command(folder):
             comp = root.name if (homes_root is not None and root == homes_root and root.name in companies) else None
             cmd = _pod_command_for_home(root.parent, d.parent.name, d.name, d, resolved, company=comp)
             if cmd:
-                pod_name = d.parent.name
-                if pod_name == "outside":
-                    mapped = _resolve_outside_seat(cmd, d.name)
-                    if mapped:
-                        pod_name = mapped[0]
-                return cmd, pod_name, str(d)
+                return cmd, d.parent.name, str(d)
     return None
 
 
@@ -334,11 +295,6 @@ def here():
                     for (p, copy), (s, pn) in rows.items() if p == pod and pn == pane and s in (sid.lower(), None)), None)
         if hit:
             return hit
-    member_path = Path(member_dir)
-    if member_path.parent.name == "outside":
-        mapped = _resolve_outside_seat(cmd, member_path.name)
-        if mapped:
-            return {"pod_command": cmd, "herdr_session": env.get("HERDR_SESSION"), "pod": mapped[0], "copy": mapped[1]}
     return None
 
 
@@ -375,63 +331,18 @@ def of(reach, listings=None):
     copies = [copy for (p, copy) in rows if p == found[1] and (copy == member or numbered.match(copy))]
     if copies == [member]:
         return {"pod_command": found[0], "herdr_session": reach.get("herdr_session"), "pod": found[1], "copy": member}
-    member_path = Path(found[2])
-    if member_path.parent.name == "outside":
-        mapped = _resolve_outside_seat(found[0], member_path.name)
-        if mapped:
-            return {"pod_command": found[0], "herdr_session": reach.get("herdr_session"), "pod": mapped[0], "copy": mapped[1]}
     return None
-
-
-def registry_member(handle):
-    """A named Pod Base seat exists independently of a running session."""
-    try:
-        result = subprocess.run(["pd", "registry", "show", handle, "--json"],
-                                capture_output=True, text=True, timeout=30, check=True)
-        member = json.loads(result.stdout)
-        active = member["handle"] == handle and not member["retired"] and not member["seat_off"]
-    except (OSError, subprocess.SubprocessError, KeyError, ValueError, TypeError) as exc:
-        raise Unreadable(f"Could not verify {handle} with Pod Base.") from exc
-    if not active:
-        raise Unreadable(f"Can't find one active Pod Base seat named {handle}.")
-    return member
 
 
 def now(seat):
     """(session id or None when ./pod can't read it, pane) of the session running in the seat's tab now, or None when
     nothing runs there. Raises Unreadable."""
-    if seat.get("registry_member"):
-        return None  # Only the card service can route to a registered terminal.
     key = (seat["pod"], seat["copy"])
     hs = seat.get("herdr_session")
     hit = listed(seat["pod_command"], hs).get(key)
     if hit is None and hs:
         hit = listed(seat["pod_command"], None).get(key)
-    if hit is None:
-        hit = _outside_now(seat)
     return hit
-
-
-def _outside_now(seat):
-    """(session id, pane) of an [outside] seat (pod.toml) running here, else None. An outside seat runs in its own tab
-    on its own Mac, outside every pod's roster, so `./pod list` never shows it; the session whose folder is the seat's
-    home (~/pod-homes/outside/<name>) is it. Without this, every answer to the machine steward waited as "nothing is
-    running in its tab" and then went to the system pod's lead instead (AP-5985, Dec 8, 2026)."""
-    from . import router   # router imports this module
-    try:
-        repo = Path(seat["pod_command"]).resolve().parent
-        outside = tomllib.loads((repo / "pod.toml").read_text(encoding="utf-8")).get("outside") or {}
-    except (OSError, tomllib.TOMLDecodeError, KeyError):
-        return None
-    names = [n for n in outside if _resolve_outside_seat(seat["pod_command"], n) == (seat["pod"], seat["copy"])]
-    homes = {os.path.realpath(Path.home() / "pod-homes" / "outside" / n) for n in names}
-    if not homes:
-        return None
-    for runtime in ("claude", "codex", "agy"):
-        for pid, sid, cwd in transcripts.live_sessions(runtime):
-            if cwd and os.path.realpath(cwd) in homes and (loc := router.find_pane_for_pid(pid, seat.get("herdr_session"))):
-                return sid, loc[1]
-    return None
 
 
 def in_folder(folder):
