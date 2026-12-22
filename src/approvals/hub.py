@@ -539,7 +539,7 @@ class Handler(BaseHTTPRequestHandler):
                         recs = [r for r in recs if (r.get("reach") or {}).get("session_id") == want]
                     if q.get("summary"):
                         recs = [{"id": r["id"], "status": r["status"], "versions": len(r["versions"]),
-                                 "agent": r["agent"], "title": r["title"]} for r in recs]
+                                 "agent": r["agent"], "title": r["title"], **store.put_off(r)} for r in recs]
                     return self._send_records(recs)
                 if method == "POST":
                     return self._create(self._body())

@@ -346,7 +346,14 @@ def list_records(open_only=False):
     if open_only:
         recs = [r for r in recs if r["status"] not in ("done", "declined", "withdrawn")]
     return [{"id": r["id"], "status": r["status"], "versions": len(r["versions"]),
-             "agent": r["agent"], "title": r["title"]} for r in recs]
+             "agent": r["agent"], "title": r["title"], **put_off(r)} for r in recs]
+
+
+def put_off(rec):
+    """The list's note that a leader put the card off, for a row that has one."""
+    from . import core
+    note = core.put_off(rec)
+    return {"put_off": note} if note else {}
 
 
 def history_records(agent=None, type=None, since=None, limit=20, calls=False):

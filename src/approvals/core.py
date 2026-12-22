@@ -1212,6 +1212,15 @@ def end_sleep(rec):
     rec.pop("sleep", None)
 
 
+def put_off(rec):
+    """Who put an open card off and until when ("put off by Dan until Jan 4"), or None once that time has passed."""
+    until = (rec.get("sleep") or {}).get("until")
+    if rec["status"] not in ("pending", "question") or not until or store.parse(until) <= store.now():
+        return None
+    day = cards.local(store.parse(until))
+    return f"put off by {who(rec)} until {day:%b} {day.day}"
+
+
 POL_ID_RE = re.compile(r"^POL-\d+$")
 
 

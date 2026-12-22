@@ -274,3 +274,17 @@ def test_a_command_cannot_hold_a_card_or_let_the_deputy_answer_it(held):
         rec = {"target": "lee", "held": {"minutes": 15}, "deputy_reads": True, "hub_posts": posts}
         hold.start(rec)
         assert rec == {"target": "lee"}
+
+
+def test_the_list_says_who_put_a_card_off(held, capsys):
+    rec = held(args=to_lee())
+    until = store.now() + timedelta(days=5)
+    store.update(RID, lambda r: r.__setitem__("sleep", {"until": store.iso(until)}))
+    day = cards.local(until)
+    capsys.readouterr()
+    cli.main(["list"])
+    assert f"put off by Lee until {day:%b} {day.day}  v1" in capsys.readouterr().out
+    cli.main(["show", RID])
+    assert json.loads(capsys.readouterr().out)["put_off"].startswith("put off by Lee")
+    for change in ({"sleep": {"until": store.iso(store.now() - timedelta(hours=1))}}, {"sleep": None}, {"status": "approved"}):
+        assert core.put_off(dict(store.load(RID), **change)) is None
