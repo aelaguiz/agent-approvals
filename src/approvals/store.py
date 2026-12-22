@@ -999,6 +999,7 @@ class Record:
         self.shared_map = {}   # id -> read-only dict for shared=True callers, updated only for moved cards
         self.looking = threading.Lock()   # one look at every card at a time; the asks that come during it share it
         self.fresh = None   # (when, revisions) of the last whole look, good for a moment and dropped by any write
+        self.looked = None   # the record's word for when the last look was, which the next look asks from
         self.writes = 0
         self.shared = (None, [])   # (the look's revisions, its cards): the copy readers that only read share
         self.shared_writes = -1
@@ -1198,12 +1199,17 @@ class Record:
         return out
 
     def _look(self):
-        revs = {c["id"]: c["rev"] for c in self.call("GET", "/api/pod/cards")[1]["cards"]}
+        """Bring the kept cards up to date and return each one's revision. The first look lists every card; a later one
+        lists only those written since the last, with a card dropped from the record marked retired."""
+        since = self.looked
+        body = self.call("GET", "/api/pod/cards" + (f"?{urllib.parse.urlencode({'since': since})}" if since else ""))[1]
+        listed = {c["id"]: c["rev"] for c in body["cards"] if not c.get("retired")}
         with self.lock:
-            for rid in self.cache.keys() - revs.keys():
+            gone = {c["id"] for c in body["cards"]} - listed.keys() if since else self.cache.keys() - listed.keys()
+            for rid in gone & self.cache.keys():
                 del self.cache[rid]
                 self.shared_map.pop(rid, None)
-            moved = [rid for rid, rev in revs.items() if self.cache.get(rid, (None,))[0] != rev]
+            moved = [rid for rid, rev in listed.items() if self.cache.get(rid, (None,))[0] != rev]
             for i in range(0, len(moved), 200):
                 for c in self.call("POST", "/api/pod/cards/read", {"ids": moved[i:i + 200]})[1]["cards"]:
                     self.came_from(c)
@@ -1214,7 +1220,8 @@ class Record:
                     rid = c["record"]["id"]
                     self.cache[rid] = (c["rev"], marshal.dumps(c["record"]), lacking)
                     self.shared_map[rid] = c["record"]
-        return revs
+            self.looked = body.get("at")   # only once everything listed is read; a cut look is listed again
+            return {rid: rev for rid, (rev, _, _) in self.cache.items()}
 
     def without_views(self):
         """The cards a version of which isn't kept with its pop-ups yet, as of the last look at every card."""

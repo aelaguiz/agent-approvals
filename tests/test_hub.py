@@ -655,6 +655,42 @@ def test_asks_for_every_card_that_arrive_together_share_one_look_and_a_write_end
     assert record.all(shared=True) is not a   # a write ends the shared copy too
 
 
+def test_a_look_after_the_first_asks_only_for_cards_written_since(monkeypatch):
+    record = store.Record("http://record.invalid", "token")
+    kept = {"AP-1": 1, "AP-2": 1, "AP-3": 1}
+    listed = {}
+    asked = []
+    cut = []
+
+    def call(method, path, body=None):
+        asked.append((path, body and body["ids"]))
+        if path == "/api/pod/cards/read":
+            if cut:
+                raise store.StoreError(cut.pop())
+            return 200, {"cards": [{"rev": kept[i], "record": {"id": i, "versions": []}} for i in body["ids"]]}
+        if path == "/api/pod/cards":
+            return 200, {"at": "2026-12-22T07:00:00+00:00", "cards": [{"id": i, "rev": r} for i, r in kept.items()]}
+        return 200, {"at": "2026-12-22T07:05:00+00:00", "cards": list(listed.values())}
+
+    monkeypatch.setattr(record, "call", call)
+    ids = lambda: [r["id"] for r in record.all(shared=True, fresh=True)]
+    assert ids() == ["AP-1", "AP-2", "AP-3"]
+    asked.clear()
+
+    kept.update({"AP-2": 2, "AP-4": 1})
+    listed.update({"AP-2": {"id": "AP-2", "rev": 2, "retired": False}, "AP-3": {"id": "AP-3", "rev": 1, "retired": True},
+                   "AP-4": {"id": "AP-4", "rev": 1, "retired": False}})
+    cut.append("the record was slow")
+    with pytest.raises(store.StoreError):
+        record.all(shared=True, fresh=True)
+    since = "/api/pod/cards?since=2026-12-22T07%3A00%3A00%2B00%3A00"
+    assert ids() == ["AP-1", "AP-2", "AP-4"]   # a look that was cut is asked for again from the same time
+    assert asked == [(since, None), ("/api/pod/cards/read", ["AP-2", "AP-4"])] * 2
+    asked.clear()
+    assert ids() == ["AP-1", "AP-2", "AP-4"]   # a card listed again at the revision kept isn't read again
+    assert asked == [("/api/pod/cards?since=2026-12-22T07%3A05%3A00%2B00%3A00", None)]
+
+
 def test_streaming_file_upload_validates_names_and_reuses_keep_alive_connection(hubbox, monkeypatch, tmp_path):
     """PUT /files/<name> validates the sha256.ext name, streams multi-chunk files without full buffering, and uses a
     Content-Length-bounded reader so HTTP/1.1 keep-alive connections never hang on subsequent requests."""
