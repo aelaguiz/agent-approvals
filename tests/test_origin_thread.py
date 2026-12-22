@@ -329,7 +329,7 @@ def test_list_and_summary_use_workspace_sender(monkeypatch):
     monkeypatch.setattr(digest, "_save_state", lambda x: state.update(value=x))
     monkeypatch.setattr(digest, "_retire", lambda *a: None)
     monkeypatch.setattr(digest, "render", lambda *a: ([], "list", "content"))
-    monkeypatch.setattr(digest, "summary", lambda deputy, since, records, *, until: ([], "summary"))
+    monkeypatch.setattr(digest, "summary", lambda deputy, since, records, *, until, named: ([], "summary"))
     monkeypatch.setattr(slackapi, "post", lambda blocks, text, **kw: posts.append((text, kw)) or "10.0")
     digest._tick(now, False)
     digest._tick(now + timedelta(minutes=5), True)

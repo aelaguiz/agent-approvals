@@ -496,7 +496,8 @@ def summary(d, since, records, until=None, named=False):
         return None
     latest = {}
     team = {}
-    name, live = cards.esc(d["reach"]["agent"]), bool(d.get("live"))
+    # A named approver has no dry run, so a pause since doesn't hide what was approved for them before it.
+    name, live = cards.esc(d["reach"]["agent"]), named or bool(d.get("live"))
     for r in records:
         calls = [c for c in r.get("calls") or []
                  if datetime.fromisoformat(c["at"]) >= since and (until is None or datetime.fromisoformat(c["at"]) < until)]
@@ -510,7 +511,7 @@ def summary(d, since, records, until=None, named=False):
     if not latest and not team:
         return None
     yeses = [(r, c) for r, c in latest.values() if c["call"] == "approve" and bool(c["live"]) == live]
-    if named and not (live and yeses):
+    if named and not yeses:
         return None
     groups, counts = {}, {"A": 0, "B": 0, "C": 0}
     for r, c in sorted(yeses, key=lambda x: x[0]["id"]):

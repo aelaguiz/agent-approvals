@@ -296,6 +296,7 @@ def test_a_named_approver_hears_each_morning_what_was_approved_for_them(held, mo
     start = store.now().replace(hour=9, minute=0)
     monkeypatch.setattr(store, "now", lambda: start)
     call(RID, "--approve", "--version", "1", "--why", "A tested repair.")
+    store.set_deputy(dict(store.deputy(), live=False))   # paused since
     if not holds:
         config.CONFIG.write_text(json.dumps(dict(json.loads(config.CONFIG.read_text()), hold_minutes=None)))
     monkeypatch.setattr(slackapi, "message_url", lambda ts, **kw: "https://slack.test/list")
