@@ -910,6 +910,8 @@ def _submit_one(card, a, set_pos, thread=None):
         "events": [], "outbox": [], "reach": who, "moves": [], "card_dirty": False,
         "submit_key": submit_key, "hub_posts": True,   # this command leaves a card the hub holds for the hub to post
     }
+    if getattr(a, "they_asked", False):
+        rec["they_asked"] = True
     if getattr(a, "allow_parallel", None):
         rec["allow_parallel"] = a.allow_parallel
     if seen is not None:
@@ -2805,6 +2807,7 @@ def main(argv=None):
     s.add_argument("card", nargs="+", help="card JSON file, or - for stdin; several files post a set, each its own decision, showing '1 of 3'")
     s.add_argument("--to", help="named approver from the workspace config")
     s.add_argument("--thread", help="Slack message link to the conversation this request follows")
+    s.add_argument("--they-asked", action="store_true", help="with --to: this person asked for this card, or handed you what it is about, so it goes straight to them and the deputy doesn't read it first")
     s.add_argument("--agent", help="your agent name, as the approver knows it (e.g. Monetization)")
     s.add_argument("--allow-parallel", metavar="WHY", help="not needed: a different question about the same thing gets its own card; kept so older commands still run")
     s.add_argument("--no-funnel-model", metavar="REASON", help="exempt an experiment stop/ending or pure-infra/crash-guard split from the bottoms-up funnel model sheet gate (reason logged for audit)")

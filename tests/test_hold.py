@@ -248,7 +248,7 @@ def test_the_deputy_can_approve_a_named_approvers_card(held):
     assert rec["status"] == "approved" and "for Lee" in to(RID)[-1]["text"] and held.sent["posts"] == []
 
 
-@pytest.mark.parametrize("why", ["no setting", "no deputy", "its own card", "a named approver who asked"])
+@pytest.mark.parametrize("why", ["no setting", "no deputy", "its own card", "a named approver who asked", "a card filed as asked for"])
 def test_cards_the_deputy_will_not_read_first_post_at_once(held, monkeypatch, why):
     args = ()
     if why == "no setting":
@@ -257,9 +257,11 @@ def test_cards_the_deputy_will_not_read_first_post_at_once(held, monkeypatch, wh
         store.set_deputy(None)
     elif why == "its own card":
         be_deputy(live=True, session_id="sid-a")
+    elif why == "a card filed as asked for":
+        args = (*to_lee(), "--they-asked")
     else:
         args = to_lee()
         start = hold.start
         monkeypatch.setattr(hold, "start", lambda rec: start(rec | {"thread": {"channel": "DLEE", "approver": True}}))
     rec = held(args=args)
-    assert rec["thread_ts"] and "held" not in rec
+    assert rec["thread_ts"] and not {"held", "deputy_reads"} & rec.keys()

@@ -27,12 +27,13 @@ def _until(minutes, deadline):
 
 def start(rec):
     """Hold a card about to be made. The deputy's own card goes straight to its approver, and so does one a named
-    approver asked for in the Slack conversation it comes out of."""
+    approver asked for: in the Slack conversation it comes out of, or as its agent says (`--they-asked`)."""
+    they_asked = rec.pop("they_asked", False)
     if not rec.pop("hub_posts", False):
         return   # an older command posts the card itself
     minutes = config.file_settings()["hold_minutes"]
     named, thread = rec.get("target") is not None, rec.get("thread")
-    asked = named and thread and thread.get("approver") is not False   # False: the message was somebody else's
+    asked = named and (they_asked or thread and thread.get("approver") is not False)   # False: the message was somebody else's
     d = store.deputy() if minutes and not asked else None
     if d and not core.deputy_asked(d, rec):
         if named:
