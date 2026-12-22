@@ -91,22 +91,17 @@ def ready(rec):
     return bool(rec.get("to_post") or rec.get("parked") and rec.get("thread_ts"))
 
 
-def _already_posted(rec, since):
-    """The card's post from a pass that stopped before it could save it."""
-    oldest = f"{store.parse(since).timestamp() - 5:.6f}"
+def _already_posted(rec):
+    """The card's post, made by a pass that stopped before saving it or by an older command that lost its receipt."""
+    oldest = f"{store.parse(rec['created']).timestamp() - 5:.6f}"
     return next((m["ts"] for m in slackapi.history(oldest, **config.channel_args(rec))
                  if rec["id"] in cards.posted_ids(m)), None)
 
 
 def _post_root(rec):
     rid, n = rec["id"], len(rec["versions"])
-    ts = None
-    if tried := rec["to_post"].get("tried"):
-        ts = _already_posted(rec, tried)
-    else:
-        store.update(rid, lambda r: r["to_post"].__setitem__("tried", store.iso()))
-    ts = ts or slackapi.post(cards.card_blocks(rec, n, core.mode_for(rec)), cards.card_text(rec, n), sender=rec.get("as"),
-                             **config.channel_args(rec))
+    ts = _already_posted(rec) or slackapi.post(cards.card_blocks(rec, n, core.mode_for(rec)), cards.card_text(rec, n),
+                                               sender=rec.get("as"), **config.channel_args(rec))
     try:
         link = slackapi.permalink(ts, **config.channel_args(rec))
     except Exception:

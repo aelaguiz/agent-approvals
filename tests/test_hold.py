@@ -139,15 +139,23 @@ def test_a_dry_run_call_shows_the_card(held):
     assert store.load(RID)["status"] == "pending" and len(held.sent["posts"]) == 1
 
 
-def test_a_post_that_landed_before_the_hub_stopped_is_not_made_twice(held, monkeypatch):
+def test_a_post_whose_receipt_was_lost_is_not_made_twice(held, monkeypatch):
     held()
     call(RID, "--his", "--version", "1", "--why", "Yours.")
     store.update(RID, hold.let_go)
-    store.update(RID, lambda r: r["to_post"].__setitem__("tried", store.iso()))
     root = {"ts": "99.1", "blocks": cards.card_blocks(store.load(RID), 1, "open")}
     monkeypatch.setattr(slackapi, "history", lambda oldest, **kw: [root])
     held.hub.release_held()
     assert held.sent["posts"] == [] and store.load(RID)["thread_ts"] == "99.1"
+
+
+def test_recover_attaches_a_held_cards_post(held, monkeypatch):
+    held()
+    monkeypatch.setattr(cli, "_verify_slack_root_for_card", lambda rec, ts: None)
+    cli.main(["recover", RID, "--ts", "99.1"])
+    held.hub.release_held()
+    rec = store.load(RID)
+    assert rec["thread_ts"] == "99.1" and "held" not in rec and held.sent["posts"] == []
 
 
 def test_a_failed_post_is_tried_again_and_alarmed(held, monkeypatch):

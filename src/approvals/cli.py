@@ -1147,11 +1147,11 @@ def cmd_recover(a):
         print(rec.get("link") or "")
         return rec
 
-    if hold.unposted(rec):
+    saved_ts = saved.get("ts")
+    if hold.unposted(rec) and not (explicit_ts or saved_ts):
         print(_held_line(rec))
         return rec
 
-    saved_ts = saved.get("ts")
     if saved_ts and explicit_ts and explicit_ts != saved_ts:
         raise store.Refused(
             f"{rid} has a local pending receipt for ts={saved_ts}, which conflicts with --ts {explicit_ts}; "
