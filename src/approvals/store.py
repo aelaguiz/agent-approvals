@@ -23,6 +23,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import quote, urlsplit
@@ -424,8 +425,8 @@ def put_stream(url, headers, source, length, timeout=FILE_TIMEOUT):
 
 
 def send_media(n, files):
-    """Send version n's pictures and videos, (key, path) on this machine, to where the cards are kept, each file once
-    under its sha256 and extension. Returns how a card's write names them, [{"version", "key", "address"}]: none when
+    """Send version n's pictures and videos, (key, path) on this machine, to where the cards are kept, eight at a time,
+    each file once under its sha256 and extension. Returns how a card's write names them, [{"version", "key", "address"}]: none when
     the cards are kept where files can't go (no record, or a hub from before files), and without a file it refused."""
     if not files:
         return []
@@ -438,20 +439,24 @@ def send_media(n, files):
         send = record().put_file
     else:
         return []
-    kept, media = {}, []
+    named, paths = [], {}
     for key, path in files:
         path = Path(path).expanduser()
-        size = os.path.getsize(path)
         with open(path, "rb") as f:
             name = hashlib.file_digest(f, "sha256").hexdigest() + path.suffix.lower()
-            if name not in kept:
-                f.seek(0)
-                kept[name] = send(name, f, size)
-                if not kept[name]:
-                    print(f"(the record didn't keep {path}; the card shows without it there)", file=sys.stderr)
-        if kept[name]:
-            media.append({"version": n, "key": key, "address": name})
-    return media
+        named.append((key, name))
+        paths.setdefault(name, path)
+
+    def send_file(name):
+        with open(paths[name], "rb") as f:
+            return send(name, f, os.path.getsize(paths[name]))
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        kept = dict(zip(paths, pool.map(send_file, paths)))
+    for name, path in paths.items():
+        if not kept[name]:
+            print(f"(the record didn't keep {path}; the card shows without it there)", file=sys.stderr)
+    return [{"version": n, "key": key, "address": name} for key, name in named if kept[name]]
 
 
 def get_media(name):
