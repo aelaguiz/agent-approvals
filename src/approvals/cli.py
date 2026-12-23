@@ -2664,6 +2664,8 @@ def _list_for(name):
         print(f"{len(now)} card{' is' if len(now) == 1 else 's are'} waiting for {who}")
         for r in now:
             when = f"closes {digest._at(store.parse(r['closes']), today)}" if r["closes"] else "approved, one step left for them"
+            if r.get("yes_by"):
+                when = f"yes needed by {digest._at(store.parse(r['yes_by']), today)}, {when}"
             print(f"{r['id']}  {when}  {r['title']}")
         if later:
             print(f"Not counted, because {who} put them off:")

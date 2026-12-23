@@ -269,6 +269,8 @@ def test_list_for_one_leader_counts_what_waits_on_them(named, capsys):
     late, soon = card("late", "alex", day=5), card("soon", "alex", day=3)
     asked = card("asked", "alex", status="question", day=4)
     later = card("later", "alex", sleep={"until": "2029-12-30T15:00:00+00:00", "at": store.iso()})
+    urgent = card("urgent", "alex", day=6, yes_by="2030-01-02T18:00:00+00:00")
+    slack = card("needed after it closes", "alex", day=4, yes_by="2030-01-07T18:00:00+00:00")
     mine = card("mine")
     for status in ("approved", "expired", "withdrawn", "done", "declined"):
         card(status, "alex", status=status)
@@ -278,10 +280,12 @@ def test_list_for_one_leader_counts_what_waits_on_them(named, capsys):
 
     cli.main(["list", "--for", "Alex"])
     out = capsys.readouterr().out.splitlines()
-    assert out[0] == "4 cards are waiting for Alex"
-    assert [line.split()[0] for line in out[1:4]] == [soon, asked, late] and "closes Jan 3" in out[1]
-    assert out[4].startswith(f"{step}  approved, one step left for them  ")
-    assert out[5] == "Not counted, because Alex put them off:" and out[6].startswith(later) and len(out) == 7
+    assert out[0] == "6 cards are waiting for Alex"
+    assert [line.split()[0] for line in out[1:6]] == [urgent, soon, asked, slack, late]
+    assert "yes needed by Jan 2" in out[1] and "closes Jan 6" in out[1] and "closes Jan 3" in out[2]
+    assert "needed by" not in out[4]
+    assert out[6].startswith(f"{step}  approved, one step left for them  ")
+    assert out[7] == "Not counted, because Alex put them off:" and out[8].startswith(later) and len(out) == 9
 
     cli.main(["list", "--for"])
     out = capsys.readouterr().out
