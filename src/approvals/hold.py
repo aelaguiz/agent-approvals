@@ -14,6 +14,8 @@ import tempfile
 from datetime import timedelta
 from pathlib import Path
 
+from slack_sdk.errors import SlackApiError
+
 from . import cards, config, core, slackapi, store
 
 log = logging.getLogger("approvals")
@@ -113,7 +115,25 @@ def _already_posted(rec):
     """The card's post, made by a pass that stopped before saving it."""
     oldest = f"{store.parse(rec['created']).timestamp() - 5:.6f}"
     return next((m["ts"] for m in slackapi.history(oldest, **config.channel_args(rec))
-                 if rec["id"] in cards.posted_ids(m)), None)
+                 if cards.is_post_of(rec, m)), None)
+
+
+def send_back(rec, n, reason):
+    """Slack won't take version n as it is, so its agent gets Slack's reason and the hub stops trying that version.
+    A newer version saved meanwhile is still posted."""
+    if len(rec["versions"]) != n or rec.get("thread_ts") or not rec.get("to_post"):
+        return
+    rec["held"] = rec.pop("to_post")["held"]
+    text = f"{core.head(rec)} Slack refused this card, so {core.who(rec)} never saw it there. Slack's reason: {reason}."
+    if rec["status"] in ("pending", "question", "revising"):
+        core.end_sleep(rec)
+        rec["status"] = "bounced"
+        rec["open_question"] = None
+        store.event(rec, "bounced", version=n, by="Slack", why=reason)
+        text += f" Fix what it names and resubmit with `approvals revise {rec['id']} <card.json>`."
+    else:
+        text += " The answer already on it stands."
+    core.enqueue(rec, "bounced", text)
 
 
 def _post_root(rec):
@@ -122,8 +142,24 @@ def _post_root(rec):
     if not ts:
         if store.update(rid, take_back):
             return
-        ts = slackapi.post(cards.card_blocks(rec, n, core.mode_for(rec)), cards.card_text(rec, n),
-                           sender=rec.get("as"), once=True, **config.channel_args(rec))
+        blocks = cards.mark_post(rec, cards.card_blocks(rec, n, core.mode_for(rec)))
+        send = lambda: slackapi.post(blocks, cards.card_text(rec, n), sender=rec.get("as"), once=True, **config.channel_args(rec))
+        try:
+            try:
+                ts = send()
+            except SlackApiError as e:
+                pictures = slackapi.picture_ids(blocks)
+                if not pictures or not slackapi.card_refusal(e) or not slackapi.pictures_ready(pictures):
+                    raise
+                pictures = None
+                ts = send()   # the last picture may have become ready just after that try
+        except SlackApiError as e:
+            reason = slackapi.card_refusal(e)
+            if not reason or pictures:   # a picture Slack is still processing is refused as invalid_blocks too
+                raise
+            store.update(rid, lambda r: send_back(r, n, reason))
+            log.warning("%s v%d was refused by Slack and went back to its agent: %s", rid, n, reason)
+            return
     try:
         link = slackapi.permalink(ts, **config.channel_args(rec))
     except Exception:

@@ -2627,6 +2627,17 @@ def posted_ids(root):
     return ids
 
 
+def mark_post(rec, blocks):
+    """The card's blocks for its own post. Other posts can carry a card's number on a button, as the morning summary's
+    Undo does, so the hub finds the card's post by this mark alone. Each block that has an id of its own keeps it."""
+    at = next(i for i, b in enumerate(blocks) if not b.get("block_id"))
+    return [*blocks[:at], dict(blocks[at], block_id=f"ap|{rec['id']}|card"), *blocks[at + 1:]]
+
+
+def is_post_of(rec, message):
+    return any(b.get("block_id") == f"ap|{rec['id']}|card" for b in message.get("blocks") or ())
+
+
 def card_text(rec, n):
     """The message's own text: the one line an iPhone notification shows."""
     card = rec["versions"][n - 1]["card"]

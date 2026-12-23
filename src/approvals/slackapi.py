@@ -58,6 +58,32 @@ def _is_retryable_media_error(err, has_media=False):
     return "invalid_blocks" in str(err)
 
 
+# Slack's errors about the card itself. Any other (an outage, a sign-in, a missing channel) can clear with the card as it is.
+CARD_ERRORS = {"invalid_blocks", "invalid_blocks_format", "msg_blocks_too_long", "msg_too_long", "no_text", "invalid_arguments"}
+
+
+def card_refusal(err):
+    """Slack's reason, when it refused what the card holds, or None."""
+    resp = err.response
+    if resp.get("error") not in CARD_ERRORS:
+        return None
+    details = resp.get("errors") or (resp.get("response_metadata") or {}).get("messages") or []
+    return "; ".join([resp["error"], *(" ".join(str(d).split()) for d in details)])[:600]
+
+
+def picture_ids(value):
+    """The Slack files shown anywhere in the blocks."""
+    if isinstance(value, dict):
+        own = {value["slack_file"]["id"]} if (value.get("slack_file") or {}).get("id") else set()
+        return own.union(*map(picture_ids, value.values()))
+    return set().union(*map(picture_ids, value)) if isinstance(value, list) else set()
+
+
+def pictures_ready(file_ids):
+    infos = [client().files_info(file=file_id)["file"] for file_id in file_ids]
+    return all(info.get("original_w") or info.get("thumb_360") for info in infos)
+
+
 def _media_retry(call, *, has_media=False):
     """An image uploaded a moment ago can be refused with invalid_blocks until Slack finishes processing it."""
     for attempt in range(8):
