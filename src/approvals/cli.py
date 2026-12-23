@@ -153,15 +153,11 @@ _PERSON_ASKED = ("{id} goes to {to}. When it is done, the record moves the perso
                  "word to them, else pd tie PER-… {id} (pd search <name> --kind person finds them; pd person new makes one).")
 
 
-def _print_corrections(card_type, open_ones):
-    print(f"Open corrections for {card_type} cards")
-    for c in open_ones:
-        print(f"\n{c['id']} {c['title']}\n  " + c["says"].strip().replace("\n", "\n  "))
-        line = c.get("line")
-        if line:
-            at = cards.local(datetime.fromisoformat(line["at"]))
-            said = at.strftime("%b ") + str(at.day) + ", " + at.strftime("%I:%M %p").lstrip("0").lower()
-            print(f"  {line['by']}, {said} on {line['card']}: " + line["words"].strip().replace("\n", "\n  "))
+def _print_learnings(learnings):
+    """The leaders' learnings by name. Their words, and the moments behind them, open with `pd open`."""
+    print("What our leaders have taught. Open the ones that bear on this card before you write it: pd open LN-12")
+    for one in learnings:
+        print(f"- {one['id']} {one['title']}")
 
 
 # The skill's reference for writing each type of card. The installed command carries its own copy (pyproject.toml);
@@ -334,8 +330,7 @@ def _prep_check_lines(card_type, *, card=None):
 
 
 def cmd_guide(a):
-    """What to read before writing a card of one type: his open corrections for that type first, since they are
-    the judgments earlier cards got wrong, then how to write that type."""
+    """What to read before writing a card of one type: what the leaders have taught, then how to write that type."""
     if a.type not in cards.TYPES:
         _die(f"No card type {a.type!r}. The types: {', '.join(cards.TYPES)}")
     seat = _prep_seat()
@@ -345,16 +340,13 @@ def cmd_guide(a):
     except Exception:
         pass
     try:
-        open_ones = store.corrections(a.type)
+        learnings = store.learnings(a.type)
     except store.StoreError as e:
-        print(f"Cannot read the open corrections for {a.type} cards: {e}\n`approvals read` shows them once the "
-              f"record answers. How to write the card is below.\n")
+        print(f"Cannot read what our leaders have taught: {e}\nHow to write the card is below.\n")
     else:
-        if open_ones:
-            _print_corrections(a.type, open_ones)
-        else:
-            print(f"No open corrections for {a.type} cards.")
-        print()
+        if learnings:
+            _print_learnings(learnings)
+            print()
     print(_type_section(a.type), end="")
     print("\nThe fields, and the kinds of card (a journey, a row each, a pick, a batch), are in the skill's "
           "references/cards.md.")
@@ -423,14 +415,6 @@ def cmd_read(a):
                                       card_id=card.get("id") or card.get("continues"))
             except Exception:
                 pass
-    open_by_type = {}
-    try:
-        for card in loaded:
-            card_type = card.get("type")
-            if card_type in cards.TYPES and card_type not in open_by_type:
-                open_by_type[card_type] = store.corrections(card_type)
-    except store.StoreError as e:
-        _die(f"Cannot read the open corrections: {e}")
     try:
         settings = config.settings()
         cited_per_card = [_found_citations(card) for card in loaded]
@@ -505,23 +489,20 @@ def cmd_read(a):
                 tail = "\n".join((output + "\n" + stderr).strip().splitlines()[-20:])
                 print(f"{path}: reader {reason}" + (f"\n{tail}" if tail else ""), file=sys.stderr)
     for path, card, cited in zip(a.card, loaded, cited_per_card):
-        open_ones = open_by_type.get(card.get("type"), [])
         needs_primitives = card.get("type") in reader.PRIMITIVE_CHECK_TYPES
         prep_lines = _prep_check_lines(card.get("type"), card=card)
-        if open_ones or cited or needs_primitives or prep_lines:
+        if cited or needs_primitives or prep_lines:
             print(f"\n{path}:" if len(loaded) > 1 else "")
-        if open_ones:
-            _print_corrections(card["type"], open_ones)
         if cited:
             print("Cited cards:")
             for c in cited:
                 print(f"- {c['id']}: {c['decision']['text']} — {c['title']}")
         if needs_primitives:
-            if open_ones or cited:
+            if cited:
                 print()
             print(reader.PRIMITIVE_QUESTIONS)
         if prep_lines:
-            if open_ones or cited or needs_primitives:
+            if cited or needs_primitives:
                 print()
             for line in prep_lines:
                 print(line)
@@ -900,9 +881,8 @@ def _submit_one(card, a, set_pos, thread=None):
         deadline = store.now() + timedelta(minutes=a.deadline_minutes)
     else:
         deadline = core.target_deadline(store.now(), hours, getattr(a, "to", None))
-    # Keep any correction references on the record alongside the version's actor.
     card = dict(card)
-    seen = card.pop("corrections_seen", None)
+    card.pop("corrections_seen", None)   # drafts from before learnings can still carry it
     primitive_check = card.pop("primitive_check", None)
     no_funnel_model = card.pop("no_funnel_model", None) or getattr(a, "no_funnel_model", None)
     unlinked_reason = card.pop("unlinked_reason", None) or getattr(a, "unlinked_reason", None)
@@ -936,8 +916,6 @@ def _submit_one(card, a, set_pos, thread=None):
         rec["they_asked"] = True
     if getattr(a, "allow_parallel", None):
         rec["allow_parallel"] = a.allow_parallel
-    if seen is not None:
-        rec["corrections_seen"] = seen
     if primitive_check is not None:
         rec["primitive_check"] = primitive_check
     if no_funnel_model:
@@ -2843,7 +2821,7 @@ def main(argv=None):
     p = argparse.ArgumentParser(prog="approvals", description="Ask for approval as a Slack card; the answer comes back to you: into this session, or for a pod member, into whatever session runs in its tab.")
     sub = p.add_subparsers(dest="cmd", required=True)
 
-    s = sub.add_parser("guide", help="before writing a card: the open corrections for its type, then how to write it")
+    s = sub.add_parser("guide", help="before writing a card: what the leaders have taught, then how to write its type")
     s.add_argument("type", help="the card's type, such as email or experiment")
     s.set_defaults(fn=cmd_guide)
 

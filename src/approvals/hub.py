@@ -311,7 +311,7 @@ class Client:
             raise store.StoreError(f"the approvals hub on {config.hub()} runs a version without /who; update it first")
         return body
 
-    def corrections(self, card_type):
+    def learnings(self, card_type):
         code, body = self.call("GET", f"/corrections/{quote(card_type, safe='')}")
         if code != 200:
             raise store.StoreError(f"the approvals hub on {config.hub()} runs a version without corrections; update it first")
@@ -483,7 +483,7 @@ class Handler(BaseHTTPRequestHandler):
                     self.close_connection = True
                 return self._send(200, {}) if kept else self._send(502, {"error": f"the record didn't keep {name}"})
             if method == "GET" and len(parts) == 2 and parts[0] == "corrections":
-                return self._send(200, {"corrections": store.local_corrections(unquote(parts[1]))})
+                return self._send(200, {"corrections": store.local_learnings(unquote(parts[1]))})
             if method == "GET" and parts == ["due"]:
                 recs = store.delivery_records(store.local_all(shared=True))
                 machine = q.get("machine", [""])[0]

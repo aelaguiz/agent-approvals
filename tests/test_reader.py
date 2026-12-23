@@ -337,7 +337,6 @@ def test_read_omits_primitive_questions_for_non_product_cards(card_type, tmp_pat
 
 @pytest.mark.parametrize("card_type", ["content", "experiment", "page", "player_message", "price"])
 def test_guide_prints_primitive_questions_for_product_cards(card_type, monkeypatch, capsys):
-    monkeypatch.setattr(cli.store, "corrections", lambda _: [])
     cli.main(["guide", card_type])
     out = capsys.readouterr().out
     assert "Before writing this card, answer these four questions in writing" in out
@@ -347,7 +346,6 @@ def test_guide_prints_primitive_questions_for_product_cards(card_type, monkeypat
 
 @pytest.mark.parametrize("card_type", ["budget", "reply", "email", "meta_action", "creative", "money", "purchase", "account"])
 def test_guide_omits_primitive_questions_for_non_product_cards(card_type, monkeypatch, capsys):
-    monkeypatch.setattr(cli.store, "corrections", lambda _: [])
     cli.main(["guide", card_type])
     out = capsys.readouterr().out
     assert "Before writing this card, answer these four questions in writing" not in out

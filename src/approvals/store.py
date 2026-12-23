@@ -372,11 +372,11 @@ def history_records(agent=None, type=None, since=None, limit=20, calls=False):
     return h.history(agent, type, since, limit, calls) if h else local_history(agent, type, since, limit, calls)
 
 
-def corrections(card_type):
-    """The open corrections for a card type, each {"id", "title", "says"} as its writer wrote it, from the pod
-    dashboard's record; none where no record keeps the cards."""
+def learnings(card_type):
+    """What the leaders have taught agents, each {"id", "title", "says"}, from the pod dashboard's record; none where no
+    record keeps the cards. The address it is read at still says corrections."""
     h = hub_client()
-    return h.corrections(card_type) if h else local_corrections(card_type)
+    return h.learnings(card_type) if h else local_learnings(card_type)
 
 
 def names(days, *, channel=None, test=False, exclude=None):
@@ -846,8 +846,8 @@ def local_names(days, *, channel=None, test=False, exclude=None):
     return list(names.values())
 
 
-def local_corrections(card_type):
-    return record().corrections(card_type) if record() else []
+def local_learnings(card_type):
+    return record().learnings(card_type) if record() else []
 
 
 def local_delete(rid):
@@ -1289,7 +1289,7 @@ class Record:
     def set_deputy(self, d, target=None):
         self.call("PUT", "/api/pod/cards/deputy", {"deputy": d, **({"target": target} if target else {})})
 
-    def corrections(self, card_type):
+    def learnings(self, card_type):
         code, body = self.call("GET", f"/api/pod/cards/corrections/{quote(card_type, safe='')}")
         if code != 200:
             raise StoreError(f"the record ({self.url}) runs a version without corrections; update it first")
