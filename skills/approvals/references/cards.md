@@ -2,7 +2,7 @@
 
 Two things shape a card. Its **type** says what the action is: read the section for your type below for what the approver judges and what the card must include. Its **kind** is how he'll judge it and answer it: a yes or no, a journey, a row each, a pick, a batch. The kinds are combinations of the fields below and work with any type. The examples show the shape; your facts come from your own work. The `stands` claims and quoted words in these examples are illustrative, not records of the approver's decisions.
 
-Contents: [Fields](#fields) · [What goes on the card](#what-goes-on-the-card-and-what-goes-in-the-thread) · [Kinds](#kinds-how-he-judges-it-and-answers-it) · [creative](#creative) · [reply](#reply) · [budget](#budget) · [meta_action](#meta_action) · [purchase](#purchase) · [money](#money) · [player_message](#player_message) · [price](#price) · [experiment](#experiment) · [page](#page) · [content](#content) · [email](#email) · [account](#account)
+Contents: [Fields](#fields) · [What goes on the card](#what-goes-on-the-card-and-what-goes-in-the-thread) · [Kinds](#kinds-how-he-judges-it-and-answers-it) · [creative](#creative) · [reply](#reply) · [budget](#budget) · [meta_action](#meta_action) · [purchase](#purchase) · [money](#money) · [player_message](#player_message) · [price](#price) · [experiment](#experiment) · [page](#page) · [content](#content) · [email](#email) · [account](#account) · [learning](#learning)
 
 ## Fields
 
@@ -650,4 +650,20 @@ Deleting an account, removing someone's access, or cutting a seat. The approver 
  "stands": {"whole": "nothing larger", "his_latest": "No words or open discussion on this account deletion; checked today with Support.", "state": "not-on-his-mind"},
  "facts": [["Asked", "by email, 3 days ago"], ["Checked", "the request came from the account's own address"], ["What goes", "sign-in and all progress. This can't be undone."]],
  "approves": "deleting this one account and confirming by email.", "does_not_approve": "refunds or other accounts."}
+```
+
+## learning
+
+Something an approver taught, written down for them to approve. Their deputy sends it, addressed to them. The approver judges whether these words are what they meant: they approve, edit the words, ask for a change, or drop it. A learning is theirs alone to approve, and one they never answer stays proposed, with no closing time and no reminder.
+
+- **Must include:** the learning in one line as the `title`, its words as the first `quote` with `"edit": true`, and `about`, the learning's ID.
+
+```json
+{"type": "learning", "title": "Bring a seller the work already done before asking them for anything",
+ "why": "You said this about last week's outreach, and agents are still opening with a request.",
+ "part_of": null, "about": "LN-12",
+ "stands": {"whole": "nothing larger", "his_latest": "Said on the outreach thread yesterday; no other card or deck is open on it.", "state": "new-to-him"},
+ "quotes": [{"label": "The learning", "edit": true, "text": "A seller who is struggling has no time, so bring them the work already done before asking them for anything."}],
+ "facts": [["From", "your reply on last week's outreach"]],
+ "approves": "agents working by these words.", "does_not_approve": "any message to a seller."}
 ```

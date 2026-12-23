@@ -52,7 +52,7 @@ For a Meta ad, ad set, or campaign start, stop, pause, swap, or scale, start wit
 A `budget`, `purchase` or `money` card has [a second reader](particular-cards.md#money-cards).
 
 Every card needs:
-- `type`, one of: `creative`, `reply`, `budget`, `purchase`, `money`, `player_message`, `price`, `experiment`, `feature`, `page`, `content`, `email`, `account`;
+- `type`, one of: `creative`, `reply`, `budget`, `purchase`, `money`, `player_message`, `price`, `experiment`, `feature`, `page`, `content`, `email`, `account`, `learning`;
 - `title`, the concrete action, real subject, and headline cost/scope said plainly ("Switch shallow heads-up flops (SPR < 10) to exact seated-bot grading ($2,127/wk)" or "Move $20,000 from savings to operating", never "Transfer approval" or a bare record ID like "Lock PV-49" or "Approve PL-1484");
 - `why`, the judgment you gained by doing the work, written as [Why is this worth doing?](#why-is-this-worth-doing) says (under 400 characters), without stamping mechanical `What:`/`Why:` labels;
 - `part_of`, the initiative it belongs to, or `null`;
