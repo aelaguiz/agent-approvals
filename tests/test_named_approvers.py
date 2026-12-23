@@ -273,12 +273,15 @@ def test_list_for_one_leader_counts_what_waits_on_them(named, capsys):
     for status in ("approved", "expired", "withdrawn", "done", "declined"):
         card(status, "alex", status=status)
     card("never posted", "alex", thread_ts=None)
+    step = card("one tap left", "alex", status="approved", day=1,
+                timeline=[{"kind": "on_you", "text": "One tap from you.", "at": "2029-12-01T15:00:00+00:00"}])
 
     cli.main(["list", "--for", "Alex"])
     out = capsys.readouterr().out.splitlines()
-    assert out[0] == "3 cards are waiting for Alex"
+    assert out[0] == "4 cards are waiting for Alex"
     assert [line.split()[0] for line in out[1:4]] == [soon, asked, late] and "closes Jan 3" in out[1]
-    assert out[4] == "Not counted, because Alex put them off:" and out[5].startswith(later) and len(out) == 6
+    assert out[4].startswith(f"{step}  approved, one step left for them  ")
+    assert out[5] == "Not counted, because Alex put them off:" and out[6].startswith(later) and len(out) == 7
 
     cli.main(["list", "--for"])
     out = capsys.readouterr().out
