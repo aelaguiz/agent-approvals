@@ -70,3 +70,33 @@ def test_missing_pd_fails_open(capsys):
     with patch.object(cli, "_query_human_routing", return_value=None):
         cli._check_human_routing(_card(), _args(), {"approver_name": "Amir"})
     assert capsys.readouterr().err == ""
+
+
+_LAID_OUT = {
+    "used_fallback": False,
+    "matches": [{"id": "HR-6", "title": "Leo: who needs help today", "primary_name": "Leo"}],
+    "closest": [
+        {"id": "HR-3", "title": "Dan: the money", "primary_name": "Dan"},
+        {"id": "HR-6", "title": "Leo: who needs help today", "primary_name": "Leo"},
+        {"id": "HR-15", "title": "Nobody's", "primary_name": None},
+    ],
+}
+
+
+def test_a_router_that_lays_its_rules_out_suggests_nobody(capsys):
+    with patch.object(cli, "_query_human_routing", return_value=_LAID_OUT):
+        cli._check_human_routing(_card(), _args(), {"approver_name": "Dan"})
+    assert capsys.readouterr().err == ""
+
+
+def test_reading_a_card_with_no_name_says_who_decides_what():
+    with patch.object(cli, "_query_human_routing", return_value=_LAID_OUT), \
+         patch.object(cli.config, "target", return_value={"approver_name": "Amir"}):
+        said = cli._who_decides(_card())
+        assert cli._who_decides({**_card(), "to": "dan"}) is None
+    assert "goes to Amir" in said and "- Dan: the money" in said and "Nobody's" not in said
+
+
+def test_reading_says_nothing_where_the_router_picks_a_match():
+    with patch.object(cli, "_query_human_routing", return_value={"matches": _LAID_OUT["matches"]}):
+        assert cli._who_decides(_card()) is None

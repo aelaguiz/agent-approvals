@@ -459,6 +459,8 @@ def cmd_read(a):
                     print(f"{path}:")
                 print(result.stdout, end="")
                 needs_newline = bool(result.stdout) and not result.stdout.endswith("\n")
+                if who := _who_decides(card):
+                    print(who, file=sys.stderr)
                 if reader_blocked:
                     failed = True
                     print(
@@ -727,6 +729,8 @@ def _check_human_routing(card: dict, a, target: dict) -> None:
     data = _query_human_routing(query)
     if not data or data.get("used_fallback"):
         return
+    if "closest" in data:
+        return  # This router lays its rules out for the agent to judge, and `matches` only counts shared words.
     matches = data.get("matches") or []
     if not matches:
         return
@@ -750,6 +754,18 @@ def _check_human_routing(card: dict, a, target: dict) -> None:
         f"overriding (e.g., Amir explicitly named {target_name}, MC-100).",
         file=sys.stderr,
     )
+
+
+def _who_decides(card: dict) -> str | None:
+    """For a card with no "to", who decides what, where the router lays its rules out for the agent to judge."""
+    if card.get("to"):
+        return None
+    data = _query_human_routing(" ".join(str(card.get(k) or "").strip() for k in ("title", "why")))
+    rules = [r["title"] for r in (data or {}).get("closest") or [] if r.get("primary_name") and r.get("title")]
+    if not rules:
+        return None
+    return (f'This card has no "to", so it goes to {config.target()["approver_name"]} unless you pass --to. '
+            f"Who decides what, from `pd route`:\n- " + "\n- ".join(rules))
 
 
 def _addressee(loaded, flag):
