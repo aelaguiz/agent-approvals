@@ -54,6 +54,18 @@ def waiting(rec):
             and ((rec["status"] in WAITING and not cards.waiting_on(rec)) or bool(cards.on_you(rec))))
 
 
+def _put_off(rec, day):
+    """The approver put it off until a day after the list's. On the day they chose it's back, from that morning's list,
+    and a version posted since is back at once: they put off the one they saw."""
+    sleep, revised = rec.get("sleep") or {}, _last(rec, "revised")
+    return (bool(sleep.get("until")) and rec["status"] in WAITING and cards.local(store.parse(sleep["until"])).date() > day
+            and not (revised and revised > store.parse(sleep["at"])))
+
+
+def _on_list(rec, day):
+    return waiting(rec) and not _put_off(rec, day)
+
+
 def _in_workspace(rec):
     """Real cards in a real run; TEST cards only in a test run."""
     return bool(rec.get("test")) == config.is_test_run()
@@ -123,6 +135,9 @@ def _outcome(rec, day):
     if cards.handed(rec):
         send = cards.also_on(rec, len(rec["versions"]))
         return f"⏳ You handed it to {cards.esc(send['name'])}, {_at(store.parse(send['at']), day)}"
+    if _put_off(rec, day):
+        until = cards.local(store.parse(rec["sleep"]["until"]))
+        return f"💤 You put it off until {until:%b} {until.day}"
     s, d = rec["status"], rec.get("decision") or {}
     if cards.auto_approved(rec):
         return f"🤖 Auto-approved by {cards.esc(d['by'])}, {_at(datetime.fromisoformat(d['at']), day)}"
@@ -211,8 +226,8 @@ def _line(rec, day, detail=None, team=False, *, dashboard_links=False):
         else:
             detail += f" · back to you {_at(store.parse(send['return_at']), day)}"
         return [cards.md(f"{emoji} {link}  *{_title(rec)}*"), cards.ctx(f"{owner_prefix}{detail}{rlink_suffix}"), _buttons(rec)]
-    if team or (detail is None and not waiting(rec)):
-        outcome = "↩️ Back with you" if team and waiting(rec) else _outcome(rec, day)
+    if team or (detail is None and not _on_list(rec, day)):
+        outcome = "↩️ Back with you" if team and _on_list(rec, day) else _outcome(rec, day)
         return [cards.md(f"{emoji} ~{link}  {_title(rec)}~"), cards.ctx(f"{owner_prefix}{outcome}{rlink_suffix}")]
     if detail is None and rec["status"] not in WAITING:
         detail = f"⏳ waiting on you: {cards.esc(cards.on_you(rec)['text'])}"
@@ -232,9 +247,9 @@ def render(st, records):
     by_id = {r["id"]: r for r in records}
     listed = [by_id[i] for i in st["listed"] if i in by_id]
     team = [by_id[i] for i in st.get("team", []) if i in by_id]
-    listed += [r for r in team if waiting(r)]
+    listed += [r for r in team if _on_list(r, day)]
     closed = [by_id[i] for i in st["closed"] if i in by_id]
-    still = sum(1 for r in listed if waiting(r))
+    still = sum(1 for r in listed if _on_list(r, day))
     with_team = sum(1 for r in records if cards.handed(r))
     n = len(listed)
     if n and still == n:
@@ -346,7 +361,7 @@ def _tick(now, asked, target=None):
         since = datetime.fromisoformat(st["posted_at"]) if st else now - timedelta(days=1)
         new = {
             "date": local.date().isoformat(), "asked": not morning, "target": target,
-            "listed": [r["id"] for r in records if waiting(r)],
+            "listed": [r["id"] for r in records if _on_list(r, local.date())],
             "team": [r["id"] for r in records if cards.handed(r)],
             "closed": [r["id"] for r in records if r["status"] == "expired" and (_last(r, "expired") or now) >= since],
             "posted_at": store.iso(now), "updated_at": None,
@@ -378,7 +393,7 @@ def _tick(now, asked, target=None):
     if not st:
         return
     added = [r["id"] for r in records if r["id"] not in st["listed"] and r["id"] not in st.get("team", [])
-             and waiting(r) and any(v.get("reopen_kind") for v in r["versions"])]
+             and _on_list(r, datetime.fromisoformat(st["date"]).date()) and any(v.get("reopen_kind") for v in r["versions"])]
     if added:
         st["listed"] += added
         st["closed"] = [rid for rid in st["closed"] if rid not in added]
