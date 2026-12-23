@@ -232,6 +232,19 @@ def to_lee():
     return "--to", "lee"
 
 
+def test_a_card_for_the_wrong_person_goes_back_and_reaches_only_the_right_one(held):
+    lee = to_lee()
+    held()
+    assert "ask its maker to send it again with `approvals submit --to <name>`" in to(RID, "deputy")[0]["text"]
+    call(RID, "--bounce", "--version", "1", "--why", "Only Lee decides this. Send it --to lee.")
+    assert "`approvals submit --to <name> <card.json>`" in to(RID)[-1]["text"]
+    held(args=lee)   # the same card, minutes later
+    call("AP-0002", "--his", "--version", "1", "--why", "New spending.")
+    held.hub.release_held()
+    assert [p["channel"] for p in held.sent["posts"]] == ["CLEE"]
+    assert store.load("AP-0002")["target"] == "lee" and store.load(RID)["status"] == "bounced"
+
+
 def test_a_named_approvers_card_waits_for_the_deputy_too(held):
     rec = held(args=to_lee())
     assert rec["held"] and rec["deputy_reads"] and to(RID, "deputy")[0]["kind"] == "posted"

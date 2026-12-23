@@ -132,6 +132,7 @@ def test_the_deputy_instructions_list_names_only_for_the_default_approvers_team(
     rec = card()
     assert "`--also <name>` beside `--his`" in core.make_your_call(rec)
     assert "morgan, riley" in core.make_your_call(rec)
+    assert "It stays Sam's card" in core.make_your_call(rec)
     assert "--also" not in core.make_your_call(dict(rec, target="lead"))
     cli.main(["deputy", "--agent", "Test deputy"])
     assert "morgan, riley" in capsys.readouterr().out

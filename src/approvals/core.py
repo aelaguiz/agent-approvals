@@ -253,10 +253,16 @@ def make_your_call(rec):
 
 
 def also_instruction(target=None):
-    team = config.settings()["team"]
-    return (" Add `--also <name>` beside `--his` to also send the card to that person "
-            f"({', '.join(sorted(team))}). A card sent this way waits for that person's working hours; "
-            "add --urgent to send it at once when it can't.") if team and target is None else ""
+    if target is not None:
+        return ""
+    s = config.settings()
+    team, named = ", ".join(sorted(s["team"])), ", ".join(sorted(s.get("approvers") or {}))
+    return ((f" Add `--also <name>` beside `--his` to also send the card to that person ({team}). "
+             f"It stays {s['approver_name']}'s card, and either can answer. "
+             "A card sent this way waits for that person's working hours; add --urgent to send it at once when it can't."
+             if team else "")
+            + (f" If only someone else should answer it ({named}), use `--bounce` and ask its maker to send it again "
+               "with `approvals submit --to <name>`." if named else ""))
 
 
 def tell_reviewer(rec, news, *, kind="review"):
@@ -1406,7 +1412,9 @@ def _call(rec, what, why, by, live, also=None, urgent=False, *, pol_id=None, pol
             rec,
             "bounced",
             f'{head(rec)} Bounced back by {by} (deputy): "{why}" '
-            f'Fix the missing items and resubmit with `approvals revise {rec["id"]} <card.json>`.',
+            f'Fix the missing items and resubmit with `approvals revise {rec["id"]} <card.json>`.'
+            + (" If it only needs to go to someone else, send it with `approvals submit --to <name> <card.json>` instead."
+               if config.settings().get("approvers") else ""),
         )
         return "ok"
     if also is not None:

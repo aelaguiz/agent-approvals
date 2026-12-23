@@ -897,6 +897,7 @@ def _submit_one(card, a, set_pos, thread=None):
     submit_key = explicit_key or hashlib.sha256(json.dumps(
         {"agent": who["agent"], "type": card["type"], "title": card["title"],
          "about": card.get("about"), "why": card.get("why"),
+         **({"to": a.to} if getattr(a, "to", None) else {}),   # sent again to the right person, it's a new card
          **({"allow_parallel": a.allow_parallel} if getattr(a, "allow_parallel", None) else {})},
         sort_keys=True, ensure_ascii=False,
     ).encode()).hexdigest()[:16]
