@@ -1384,7 +1384,8 @@ def _call(rec, what, why, by, live, also=None, urgent=False, *, pol_id=None, pol
         names = ", ".join(sorted(team)) or "none"
         if what != "his" or also not in team or rec.get("target") is not None:
             return f"--also takes a team name with --his on a card for {config.settings()['approver_name']}. Configured names: {names}"
-    if not deputy_reads(rec) and repair_review is None:
+    # The deputy may leave a view on any named approver's card, or send it back; its yes needs the hub's mark or a repair.
+    if what == "approve" and not deputy_reads(rec) and repair_review is None:
         return "this card is for a different approver"
     if pol_id is not None:
         pol_id = str(pol_id).strip()
