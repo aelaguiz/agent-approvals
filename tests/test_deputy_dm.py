@@ -13,8 +13,7 @@ RID = "AP-0001"
 
 @pytest.fixture
 def dm(monkeypatch, slack):
-    """The deputy app's calls, with the learning type standing in for the one the card types define."""
-    monkeypatch.setitem(cards.TYPES, "learning", dict(cards.TYPES["budget"], yes="Approve", no="Drop it"))
+    """The deputy app's calls."""
     monkeypatch.setenv("APPROVALS_DEPUTY_SLACK_TOKENS", json.dumps({"": "made-up-deputy-token"}))
     calls = []
 
