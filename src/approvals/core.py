@@ -258,7 +258,8 @@ def also_instruction(target=None):
     s = config.settings()
     team, named = ", ".join(sorted(s["team"])), ", ".join(sorted(s.get("approvers") or {}))
     return ((f" Add `--also <name>` beside `--his` to also send the card to that person ({team}). "
-             f"It stays {s['approver_name']}'s card, and either can answer. "
+             f"It stays {s['approver_name']}'s card, and either can answer, so leave --also off when the decision is only "
+             f"{s['approver_name']}'s. "
              "A card sent this way waits for that person's working hours; add --urgent to send it at once when it can't."
              if team else "")
             + (f" If only someone else should answer it ({named}), use `--bounce` and ask its maker to send it again "
@@ -730,16 +731,18 @@ def row(rec, part):
     return next((j for j, p in enumerate(parts, 1) if cards.part_id(p, j) == part), 0)
 
 
-def record_answer(rec, verdict, words, where, part=None, choice=None, *, by_owner=False):
-    """An answer the approver gave somewhere else, as an agent records it (`approvals record`), on the newest version:
-    'ok', or why it wasn't recorded. In a Slack thread or on the pod dashboard, a teammate's newest reply on that
-    version is the answer."""
+def record_answer(rec, verdict, words, where, part=None, choice=None, *, by_owner=False, said_by=None):
+    """An answer given somewhere else, as an agent records it (`approvals record`), on the newest version: 'ok', or
+    why it wasn't recorded. It's the approver's unless said_by names a teammate who can answer this card, by Slack
+    user. In a Slack thread or on the pod dashboard, a teammate's newest reply on that version is the answer."""
     n = len(rec["versions"])
-    by = who(rec)
+    if said_by and not can_answer(rec, said_by):
+        return f"only {who(rec)} can answer this card"
+    by = said_by or who(rec)
     where_l = (where or "").strip().lower()
     if where_l == "deputy" or "auto-approv" in where_l:
         return "deputy auto-approvals must go through `approvals call --approve --pol POL-...`, never `approvals record`"
-    if where_l in ("slack thread", "pod dashboard", "dashboard"):
+    if not said_by and where_l in ("slack thread", "pod dashboard", "dashboard"):
         reply = next((e for e in reversed(rec.get("events", [])) if e["kind"] in ("feedback", "answer", "comment")), {})
         if reply.get("version") == n and cards.teammate(rec, reply):
             by = reply["by"]

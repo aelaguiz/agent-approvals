@@ -1786,13 +1786,20 @@ def cmd_record(a):
     if rec.get("reopened") and rec["status"] == "revising":
         _die(f"{a.id} was reopened for a new version. Use `approvals revise {a.id} <card.json>`.")
     verdict = "approved" if a.approved or a.choice else "declined"
+    said_by = None
+    if a.by:
+        s = config.settings()
+        people = {s["approver_name"].lower(): s["approver"], **{key: p["user"] for key, p in s["team"].items()}}
+        said_by = people.get(a.by.lower())
+        if not said_by:
+            _die(f"Nobody who answers cards is called {a.by!r}; configured names: {', '.join(sorted(people))}")
     by_owner = _owns_card(rec, me)
     what = f"part {a.part} " if a.part else ""
     said = f"{a.id} {what}recorded as {'picked ' + a.choice if a.choice else verdict} ({a.where})."
     if store.keeps_answers():
         # The record takes it, and the hub carries it out as it does every answer.
         detail = {"where": a.where, **({"choice": a.choice} if a.choice else {"verdict": verdict}),
-                  **({"part": a.part} if a.part else {})}
+                  **({"part": a.part} if a.part else {}), **({"said_by": said_by} if said_by else {})}
         if by_owner and verdict == "approved":
             detail["by_owner"] = True
         try:
@@ -1804,7 +1811,8 @@ def cmd_record(a):
         print(f"{a.id}: {result}" if result == store.ANSWER_BEING_APPLIED else said)
         return
     def record(r):
-        return core.record_answer(r, verdict, a.words, a.where, a.part, a.choice, by_owner=by_owner)
+        return core.record_answer(r, verdict, a.words, a.where, a.part, a.choice, by_owner=by_owner,
+                                  said_by=said_by)
     r = store.update(a.id, record)
     if r != "ok":
         _die(f"Not recorded: {r}.")
@@ -2909,13 +2917,14 @@ def main(argv=None):
     s.add_argument("--round-label", help="short label for the next decision")
     s.set_defaults(fn=cmd_reopen)
 
-    s = sub.add_parser("record", help="record an answer the approver gave somewhere else")
+    s = sub.add_parser("record", help="record an answer the approver or a teammate gave somewhere else")
     s.add_argument("id")
     g = s.add_mutually_exclusive_group()
     g.add_argument("--approved", action="store_true")
     g.add_argument("--declined", action="store_true")
-    s.add_argument("--words", required=True, help="his exact words")
-    s.add_argument("--where", required=True, help="where he said it, e.g. 'ChatGPT relay' or 'agent chat'")
+    s.add_argument("--words", required=True, help="their exact words")
+    s.add_argument("--where", required=True, help="where they said it: the message's link, or e.g. 'agent chat'")
+    s.add_argument("--by", metavar="NAME", help="the teammate who gave the answer; without it, the approver did")
     s.add_argument("--part", help="the row of a set he answered, by number (1, 2, 3) or id; without it, every open row")
     s.add_argument("--choice", help="the option he picked, by its name")
     s.set_defaults(fn=cmd_record)

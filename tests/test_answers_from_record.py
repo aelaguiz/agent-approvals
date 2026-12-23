@@ -1160,6 +1160,29 @@ def test_an_answer_an_agent_records_is_taken_by_the_record(hub, record, monkeypa
     assert capsys.readouterr().out.strip() == f"{RID} recorded as declined (agent chat)."
 
 
+def test_a_yes_a_teammate_already_gave_is_recorded_as_theirs(team, hub, record, monkeypatch, capsys):
+    monkeypatch.setattr(store, "keeps_answers", lambda: True)
+    monkeypatch.setattr(store, "give", hub.give)
+    config.CONFIG.write_text(json.dumps(dict(team, team_answers_any=True)))
+    config.forget_lists()
+    card()
+    words = ["--words", "Yes you can send that", "--where", "https://example.com/1"]
+    with pytest.raises(SystemExit):
+        cli.main(["record", RID, "--approved", "--by", "unknown", *words])
+    assert "configured names: morgan, riley, sam" in capsys.readouterr().err
+    cli.main(["record", RID, "--approved", "--by", "Riley", *words])
+    assert record.rows[-1]["detail"]["said_by"] == USER
+    rec = store.load(RID)
+    assert (rec["status"], rec["decision"]["by"], rec["decision"]["words"]) == ("approved", USER, "Yes you can send that")
+    assert core.answerer(rec, rec["decision"]) == "Riley"
+
+
+def test_a_teammate_who_cant_answer_the_card_cant_be_recorded_as_its_answer(hub):
+    rec = card()
+    assert core.record_answer(rec, "approved", "Yes", "agent chat", said_by=USER) == "only Sam can answer this card"
+    assert rec["status"] == "pending"
+
+
 def test_auto_approval_is_switched_only_by_the_approver_where_the_record_keeps_it(hub, record, monkeypatch, capsys):
     monkeypatch.setattr(store, "keeps_answers", lambda: True)
     with pytest.raises(SystemExit):

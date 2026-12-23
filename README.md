@@ -182,6 +182,7 @@ approvals fork <session id>                    # register a new fork, whose fami
 approvals fork <new session id> --same-as <earlier session id>  # keep a moved or continued fork in its family
 approvals fork                                # list registered ids, one session and family per line
 approvals record AP-0001 --approved --words "yes do it" --where "phone call"   # the owner gets the decision if another session records it
+approvals record AP-0001 --approved --by riley --words "yes, send it" --where "<the message's link>"   # a teammate already said yes to these words, so nobody taps
 approvals repoint <old session> <new session>   # hands a fresh session the old one's open cards; a pod member needs none, its tab decides
 approvals list --open
 approvals doctor

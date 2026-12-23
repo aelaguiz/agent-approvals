@@ -1808,7 +1808,8 @@ class Listener:
                     verdict = "approved" if detail.get("choice") else detail["verdict"]
                     r = store.update(rid, lambda r: core.record_answer(r, verdict, words, detail["where"],
                                                                        detail.get("part"), detail.get("choice"),
-                                                                       by_owner=detail.get("by_owner", False)))
+                                                                       by_owner=detail.get("by_owner", False),
+                                                                       said_by=detail.get("said_by")))
                 else:
                     r = "gone"
             elif via == "directive":
