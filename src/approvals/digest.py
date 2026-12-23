@@ -231,14 +231,17 @@ def _line(rec, day, detail=None, team=False, *, dashboard_links=False):
         return [cards.md(f"{emoji} ~{link}  {_title(rec)}~"), cards.ctx(f"{owner_prefix}{outcome}{rlink_suffix}")]
     if detail is None and rec["status"] not in WAITING:
         detail = f"⏳ waiting on you: {cards.esc(cards.on_you(rec)['text'])}"
-    buttons = []
+    buttons, view = [], ""
     if detail is None:
         asked = "❓ asked you a question · " if rec["status"] == "question" else ""
         needed = f" · *yes needed by {_at(by, day)}*" if (by := _yes_by(rec)) else ""
         detail = (f"{asked}since {_at(waiting_since(rec), day)}{needed}"
                   f" · expires {_at(datetime.fromisoformat(rec['deadline']), day)}")
         buttons = [_buttons(rec)]
-    return [cards.md(f"{emoji} {link}  *{_title(rec)}*"), cards.ctx(f"{owner_prefix}{detail}{rlink_suffix}")] + buttons
+        call = cards.call_on(rec, n) if rec.get("target") is not None else None   # a named approver's list only
+        if call and call["call"] == "his":
+            view = f"\n🤖 {cards.esc(call['by'])} left this for you: {cards.esc(core.one_line(call['why']))}"
+    return [cards.md(f"{emoji} {link}  *{_title(rec)}*"), cards.ctx(f"{owner_prefix}{detail}{rlink_suffix}{view}")] + buttons
 
 
 def render(st, records):
