@@ -249,8 +249,30 @@ _MATH_AUDIT_SIGNAL_RE = re.compile(
 )
 EXPERIMENT_NO_MODEL_MIN_LEN = 15
 
+
+def needs_math_audit():
+    """Cratejoy's split procedure asks for a math audit stamp. Poker Skill's takes a second agent's own number instead
+    (PROC-1354), and a card that says nobody has checked the number still goes up."""
+    try:
+        return config.settings().get("id_prefix") == "CJ"
+    except config.ConfigError:
+        return False
+
+
+EXPERIMENT_SECOND_AGENT_PROMPT = (
+    "\n\nEXPERIMENT MODEL AND SECOND AGENT (PROC-191, PROC-1354): "
+    "This is an `experiment` card. Inspect `<experiment_model_check>` alongside the card. "
+    "A new experiment-start, build-and-test, or funnel/monetization/product split proposal attaches a live Google Sheet URL "
+    "(`https://docs.google.com/spreadsheets/d/...`) with canonical inputs and formula-driven target + top-line company "
+    "metrics + break-even sensitivity. If the sheet is missing, flag `SHOULD THIS CARD EXIST YET: no: ...` naming it. "
+    "It also says in a line that a second agent worked the number out without hearing the owner's, or that nobody has "
+    "checked it. If it says neither, list that under `HE WOULD STOP AT` and nothing more: it never holds the card. "
+    "HOLD EDGE: do NOT block experiment stops, endings, rollouts of a finished read, direct-ship fixes, "
+    "or pure backend/infra/crash-guard splits making no funnel-lift claim."
+)
+
 EXPERIMENT_MODEL_AUDIT_PROMPT = (
-    "\n\nEXPERIMENT BOTTOMS-UP MODEL & INDEPENDENT MATH AUDIT CHECK (I-1432 / PROC-191 Step 2): "
+    "\n\nEXPERIMENT BOTTOMS-UP MODEL & INDEPENDENT MATH AUDIT CHECK (I-1432 / PROC-71 Step 2): "
     "This is an `experiment` card. Inspect `<experiment_model_check>` alongside the card: "
     "for any new experiment-start, build-and-test, or funnel/monetization/product split proposal, verify BOTH "
     "(1) an attached live Google Sheet URL (`https://docs.google.com/spreadsheets/d/...`) with canonical inputs and "
@@ -343,7 +365,7 @@ def extract_experiment_model_evidence(card):
 
 
 def validate_experiment_model(card, *, no_funnel_model=None):
-    """Validate that an experiment-start card attaches a live Google Sheet URL and independent math audit receipt
+    """Validate that an experiment-start card attaches a live Google Sheet URL and, at Cratejoy, a math audit receipt
     (I-1432 / RQ-1867:R2), while passing stops/endings and concrete --no-funnel-model HOLD exemptions (RQ-1867:R5)."""
     if not isinstance(card, dict) or card.get("type") != "experiment":
         return []
@@ -365,6 +387,8 @@ def validate_experiment_model(card, *, no_funnel_model=None):
             "missing live Google Sheet URL (https://docs.google.com/spreadsheets/d/...) for the 2-tab "
             "canonical formula-driven bottoms-up experiment model"
         )
+    if not needs_math_audit():
+        return errors
     if ev["self_audit_error"]:
         errors.append(ev["self_audit_error"])
     elif not ev["audit_lines"]:
@@ -379,11 +403,12 @@ def _experiment_model_block(card):
     ev = extract_experiment_model_evidence(card)
     lines_out = [
         "MODEL SHEET URL: " + (", ".join(ev["sheet_urls"]) if ev["sheet_urls"] else "none attached on card.json"),
-        "INDEPENDENT MATH AUDIT: "
-        + (ev["audit_lines"][0] if ev["audit_lines"] else "not detected on card.json"),
     ]
-    if ev["self_audit_error"]:
-        lines_out.append("SELF-AUDIT WARNING: " + ev["self_audit_error"])
+    if needs_math_audit():
+        lines_out.append("INDEPENDENT MATH AUDIT: "
+                         + (ev["audit_lines"][0] if ev["audit_lines"] else "not detected on card.json"))
+        if ev["self_audit_error"]:
+            lines_out.append("SELF-AUDIT WARNING: " + ev["self_audit_error"])
     if card.get("no_funnel_model"):
         lines_out.append(f"EXEMPT / HOLD SIGNAL: no_funnel_model={card['no_funnel_model']!r}")
     elif is_experiment_stop_or_ending(card):
@@ -456,7 +481,7 @@ def brief(card, settings, cited=None):
         suffix += FEATURE_PREFLIGHT_PROMPT
     if card.get("type") == "experiment":
         out += _experiment_model_block(card)
-        suffix += EXPERIMENT_MODEL_AUDIT_PROMPT
+        suffix += EXPERIMENT_MODEL_AUDIT_PROMPT if needs_math_audit() else EXPERIMENT_SECOND_AGENT_PROMPT
     return out + suffix
 
 

@@ -1,4 +1,4 @@
-"""Regression tests for I-1432 / RQ-1867:R2 & R5: experiment bottoms-up model & independent math audit gate."""
+"""Regression tests for I-1432 / RQ-1867:R2 & R5: an experiment card brings its model sheet, and at Cratejoy a math audit."""
 
 import importlib
 import json
@@ -15,6 +15,16 @@ SHEET_URL = "https://docs.google.com/spreadsheets/d/1fbiKPm5tjQvhP_StQ81t9Kn7R1r
 @pytest.fixture(autouse=True)
 def _restore_real_prep_gate():
     importlib.reload(cli)
+
+
+@pytest.fixture
+def cratejoy(monkeypatch):
+    monkeypatch.setattr(config, "settings", lambda: {"approver_name": "Dan", "id_prefix": "CJ"})
+
+
+@pytest.fixture
+def poker_skill(monkeypatch):
+    monkeypatch.setattr(config, "settings", lambda: {"approver_name": "Amir", "id_prefix": "AP"})
 
 
 def _valid_primitive_check():
@@ -46,7 +56,7 @@ def _record_read_receipt(card):
         cli._record_local_prep("read", seat, key)
 
 
-def test_experiment_start_missing_sheet_and_audit_is_blocked(tmp_path, monkeypatch, capsys):
+def test_experiment_start_missing_sheet_and_audit_is_blocked(tmp_path, monkeypatch, capsys, cratejoy):
     monkeypatch.setenv("APPROVALS_PREP_FILE", str(tmp_path / "prep_runs.json"))
     card = _experiment_card()
     _record_read_receipt(card)
@@ -60,7 +70,7 @@ def test_experiment_start_missing_sheet_and_audit_is_blocked(tmp_path, monkeypat
     assert "independent math audit" in err
 
 
-def test_experiment_start_with_sheet_but_no_math_audit_is_blocked(tmp_path, monkeypatch, capsys):
+def test_experiment_start_with_sheet_but_no_math_audit_is_blocked(tmp_path, monkeypatch, capsys, cratejoy):
     monkeypatch.setenv("APPROVALS_PREP_FILE", str(tmp_path / "prep_runs.json"))
     card = _experiment_card(
         facts=[
@@ -78,7 +88,7 @@ def test_experiment_start_with_sheet_but_no_math_audit_is_blocked(tmp_path, monk
     assert "missing live Google Sheet URL" not in err
 
 
-def test_experiment_start_with_audit_but_no_sheet_is_blocked(tmp_path, monkeypatch, capsys):
+def test_experiment_start_with_audit_but_no_sheet_is_blocked(tmp_path, monkeypatch, capsys, cratejoy):
     monkeypatch.setenv("APPROVALS_PREP_FILE", str(tmp_path / "prep_runs.json"))
     card = _experiment_card(
         facts=[
@@ -94,7 +104,7 @@ def test_experiment_start_with_audit_but_no_sheet_is_blocked(tmp_path, monkeypat
     assert "missing live Google Sheet URL" in err
 
 
-def test_experiment_start_rejects_self_audit(tmp_path, monkeypatch, capsys):
+def test_experiment_start_rejects_self_audit(tmp_path, monkeypatch, capsys, cratejoy):
     monkeypatch.setenv("APPROVALS_PREP_FILE", str(tmp_path / "prep_runs.json"))
     card = _experiment_card(
         facts=[["Model sheet", SHEET_URL]],
@@ -108,7 +118,7 @@ def test_experiment_start_rejects_self_audit(tmp_path, monkeypatch, capsys):
     assert "must not be the proposing seat" in capsys.readouterr().err
 
 
-def test_experiment_start_with_sheet_and_independent_audit_passes(tmp_path, monkeypatch, capsys):
+def test_experiment_start_with_sheet_and_independent_audit_passes(tmp_path, monkeypatch, capsys, cratejoy):
     monkeypatch.setenv("APPROVALS_PREP_FILE", str(tmp_path / "prep_runs.json"))
     card = _experiment_card(
         facts=[
@@ -120,6 +130,24 @@ def test_experiment_start_with_sheet_and_independent_audit_passes(tmp_path, monk
 
     cli._enforce_submit_prep_gate(card, types.SimpleNamespace(test=False, agent=None))
     assert capsys.readouterr().err == ""
+
+
+def test_poker_skill_card_needs_its_sheet_and_no_audit(tmp_path, monkeypatch, capsys, poker_skill):
+    monkeypatch.setenv("APPROVALS_PREP_FILE", str(tmp_path / "prep_runs.json"))
+    args = types.SimpleNamespace(test=False, agent=None)
+
+    card = _experiment_card(facts=[["Model sheet", SHEET_URL], ["Checked", "Nobody has checked the number yet"]])
+    _record_read_receipt(card)
+    cli._enforce_submit_prep_gate(card, args)
+    assert capsys.readouterr().err == ""
+
+    no_sheet = _experiment_card()
+    _record_read_receipt(no_sheet)
+    with pytest.raises(SystemExit):
+        cli._enforce_submit_prep_gate(no_sheet, args)
+    err = capsys.readouterr().err
+    assert "missing live Google Sheet URL" in err
+    assert "math audit" not in err
 
 
 @pytest.mark.parametrize(
@@ -174,21 +202,27 @@ def test_hold_direct_ship_and_non_experiment_cards_never_trigger_experiment_mode
     assert reader.validate_experiment_model(card) == []
 
 
-def test_guide_and_reader_brief_surface_experiment_model_check():
-    # approvals guide experiment (card=None) prints the PROC-191 Step 2 experiment model reminder
+@pytest.mark.parametrize("prefix,ask,check", [
+    ("CJ", "math auditor PASS", "INDEPENDENT MATH AUDIT CHECK"),
+    ("AP", "second agent", "MODEL AND SECOND AGENT"),
+])
+def test_guide_and_reader_brief_surface_experiment_model_check(monkeypatch, prefix, ask, check):
+    monkeypatch.setattr(config, "settings", lambda: {"approver_name": "Amir", "id_prefix": prefix})
+    # approvals guide experiment (card=None) prints the experiment model reminder for that company
     guide_lines = cli._prep_check_lines("experiment")
-    assert any("PROC-191 Step 2" in line and "docs.google.com/spreadsheets/d/" in line for line in guide_lines)
+    assert any("Experiment model check" in line and ask in line and "docs.google.com/spreadsheets/d/" in line
+               for line in guide_lines)
 
     # Stop/ending card skips the experiment model reminder in read prep lines
     stop_card = _experiment_card(title="End X-497 and return to control", approves="ending X-497.")
-    assert not any("PROC-191 Step 2" in line for line in cli._prep_check_lines("experiment", card=stop_card))
+    assert not any("Experiment model check" in line for line in cli._prep_check_lines("experiment", card=stop_card))
 
     # reader.brief injects <experiment_model_check> + prompt for experiment cards, not feature cards
     settings = {"approver_name": "Amir"}
     exp_brief = reader.brief(_experiment_card(), settings)
     assert "<experiment_model_check>" in exp_brief
     assert "MODEL SHEET URL: none attached on card.json" in exp_brief
-    assert "EXPERIMENT BOTTOMS-UP MODEL & INDEPENDENT MATH AUDIT CHECK" in exp_brief
+    assert check in exp_brief
 
     feat_brief = reader.brief({"type": "feature", "title": "Polish button"}, settings)
     assert "<experiment_model_check>" not in feat_brief

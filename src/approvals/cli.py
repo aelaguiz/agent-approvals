@@ -270,8 +270,9 @@ def _enforce_submit_prep_gate(card, a):
             "Card not posted yet: experiment card failed bottoms-up funnel model gate:\n- "
             + "\n- ".join(em_errors)
             + "\n\nAttach a live 2-tab formula-driven Google Sheet URL "
-            "(https://docs.google.com/spreadsheets/d/...) with canonical inputs and an independent math "
-            "auditor PASS stamp (auditor distinct from the proposing seat), or pass "
+            "(https://docs.google.com/spreadsheets/d/...) with canonical inputs"
+            + (" and an independent math auditor PASS stamp (auditor distinct from the proposing seat)"
+               if reader.needs_math_audit() else "") + ", or pass "
             '`--no-funnel-model "<reason>"` if this is an experiment stop/ending or pure-infra/crash-guard '
             "split making no funnel-lift claim."
         )
@@ -321,9 +322,12 @@ def _prep_check_lines(card_type, *, card=None):
             )
     if card_type == "experiment" and (card is None or not reader.is_experiment_stop_or_ending(card)):
         lines.append(
-            "Experiment model check (PROC-191 Step 2): for new experiment-start/build cards, attach the live "
-            "2-tab formula-driven Google Sheet URL (https://docs.google.com/spreadsheets/d/...) and a non-proposing "
-            "independent math auditor PASS stamp (skip for experiment stops/endings, direct-ship fixes, or "
+            "Experiment model check: for new experiment-start/build cards, attach the live "
+            "2-tab formula-driven Google Sheet URL (https://docs.google.com/spreadsheets/d/...) and "
+            + ("a non-proposing independent math auditor PASS stamp" if reader.needs_math_audit() else
+               "say in a line that a second agent worked the number out without hearing yours (`pd open PROC-1354 steps`), "
+               "or that nobody has checked it")
+            + " (skip for experiment stops/endings, direct-ship fixes, or "
             "pure-infra/crash-guard splits via `--no-funnel-model`)."
         )
     return lines
