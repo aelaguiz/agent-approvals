@@ -679,6 +679,17 @@ def _file_held(rec):
     return rec
 
 
+def _print_card(rec, link):
+    """The card's number, then its page in the record, then its Slack thread. People are sent the page, so it goes first."""
+    print(rec["id"])
+    if url := cards.record_address(rec["id"]):
+        print(url)
+        if link:
+            print(f"Slack thread, only for replying there: {link}")
+    else:
+        print(link or "")
+
+
 def _held_line(rec):
     if not rec.get("held"):
         return f"{rec['id']} v{len(rec['versions'])} is filed and on its way to {core.who(rec)}'s channel."
@@ -970,7 +981,7 @@ def _submit_one(card, a, set_pos, thread=None):
     if hold.unposted(rec):
         rec = _file_held(rec)
         print(rec["id"])
-        print(cards.review_url(rec) or "")
+        print(cards.record_address(rec["id"]) or "")
         print(_held_line(rec), file=sys.stderr)
         return rec
     try:
@@ -1037,8 +1048,7 @@ def _submit_one(card, a, set_pos, thread=None):
         core.refresh_and_clear(rec["id"])
     _video_in_thread(rec["id"], 1)
     _post_evidence(rec, card.get("evidence"))
-    print(rec["id"])
-    print(link)
+    _print_card(rec, link)
     return rec
 
 
@@ -1165,8 +1175,7 @@ def cmd_recover(a):
                 f"{rid} already has Slack receipt {rec['thread_ts']}; refusing to overwrite with {explicit_ts}."
             )
         _clear_pending_receipt(rid)
-        print(rec["id"])
-        print(rec.get("link") or "")
+        _print_card(rec, rec.get("link"))
         return rec
 
     saved_ts = saved.get("ts")
@@ -1211,8 +1220,7 @@ def cmd_recover(a):
     if rec.get("card_dirty") or card.get("journey") or cards.pictures(card):
         core.refresh_and_clear(rid)
     _video_in_thread(rid, 1)
-    print(rec["id"])
-    print(rec.get("link") or link or "")
+    _print_card(rec, rec.get("link") or link)
     return rec
 
 
@@ -2604,7 +2612,11 @@ def cmd_show(a):
     v = (rec.get("versions") or [{}])[-1]
     if prior := cards.continues(v):
         v["card"] = dict(v.get("card") or {}, continues=prior)
-    out = {"id": rec["id"], "approved_by": core.approved_by_text(rec)}
+    out = {"id": rec["id"]}
+    if url := cards.record_address(rec["id"]):
+        # Agents send people whatever "link" holds, so it's the card's page. The Slack thread gets a name of its own.
+        out.update(link=url, slack_thread=rec.get("link"))
+    out["approved_by"] = core.approved_by_text(rec)
     if note := core.put_off(rec):
         out["put_off"] = note
     out.update((k, v) for k, v in rec.items() if k not in out)

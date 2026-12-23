@@ -513,11 +513,16 @@ def continues(version):
     return version.get("continues") or (version.get("card") or {}).get("continues")
 
 
-def continues_text(prior):
+def record_address(rid):
+    """The card's own page in the work record, or None where no record is set up."""
     settings = config.file_settings()
     url = settings.get("public_record_url") or settings.get("record_url")
-    link = f"<{url.rstrip('/')}/#/thing/{prior}|{prior}>" if url else prior
-    return f"Continues {link}"
+    return f"{url.rstrip('/')}/#/thing/{rid}" if url else None
+
+
+def continues_text(prior):
+    url = record_address(prior)
+    return f"Continues <{url}|{prior}>" if url else f"Continues {prior}"
 
 
 _REVIEW_ID_NUM = re.compile(r"[0-9]{1,12}", re.ASCII)
