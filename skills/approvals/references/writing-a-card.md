@@ -1,6 +1,6 @@
 # Writing a card
 
-Open this before you write, revise or post a card. What a card must get right first is in [What matters most](../SKILL.md#what-matters-most).
+Open this before you write, revise or post a card, or answer the approver on one. What a card must get right first is in [What matters most](../SKILL.md#what-matters-most).
 
 ## How the approver reads, and how to write for it
 
