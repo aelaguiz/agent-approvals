@@ -105,6 +105,20 @@ def test_backfill_updates_the_active_version_without_posting_one(slack, tmp_path
     assert store.load(RID)["versions"][-1]["card"]["continues"] == "AP-0173"
 
 
+def test_the_agent_is_given_the_cards_page_before_its_slack_thread(slack, tmp_path, capsys):
+    submit(tmp_path)
+    assert capsys.readouterr().out.splitlines()[-2:] == [RID, "https://slack.test/p1.1"]   # no record set up
+    config.CONFIG.write_text(json.dumps(dict(config.file_settings(), public_record_url="https://pod.test")))
+    page = f"https://pod.test/#/thing/{RID}"
+    cli.main(["recover", RID])
+    assert capsys.readouterr().out.splitlines() == [
+        RID, page, "Slack thread, only for replying there: https://slack.test/p1.1"]
+    cli.main(["show", RID])
+    shown = json.loads(capsys.readouterr().out)
+    assert (shown["link"], shown["slack_thread"]) == (page, "https://slack.test/p1.1")
+    assert store.load(RID)["link"] == "https://slack.test/p1.1"   # the saved card still knows its thread
+
+
 @pytest.mark.parametrize("target", ["F-72", "PL-72", "X-72", "CR-72", "B-72"])
 def test_a_different_ask_about_the_same_thing_goes_up_beside_the_open_card(slack, tmp_path, capsys, target):
     submit(tmp_path, about=target)
