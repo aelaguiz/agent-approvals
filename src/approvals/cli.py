@@ -842,7 +842,9 @@ def cmd_submit(a):
             _die(which + ":\n- " + "\n- ".join(errs))
         _check_cited_attribution(card)
         _enforce_submit_prep_gate(card, a)
-        _check_human_routing(card, a, target)
+        # A learning goes to the leader who taught it, whatever its subject.
+        if card["type"] != "learning":
+            _check_human_routing(card, a, target)
     for thread in threads:
         if thread:
             try:
