@@ -2310,3 +2310,16 @@ def test_carried_answer_wins_race_with_prepared_revision(hub, record, monkeypatc
     assert len(saved["versions"]) == 1
     assert saved["decision"]["version"] == 1
     assert [e["answer"] for e in saved["events"] if e.get("answer")] == [1]
+
+
+@pytest.mark.parametrize("what", ["call:his", "call:bounce", "call:approve"])
+def test_the_hub_carries_a_view_on_a_named_card_it_never_held(hub, record, repair, monkeypatch, what):
+    posts = []
+    monkeypatch.setattr(slackapi, "post", lambda *a, **kw: posts.append(a) or "9.9")
+    outcome = carried(hub, record, what, via="deputy", words="Only the lead can weigh this.", detail={"live": True})
+    rec = store.load(RID)
+    assert posts == [] and rec["decision"] is None
+    if what == "call:approve":
+        assert outcome == "this card is for a different approver" and not rec.get("calls") and rec["status"] == "pending"
+    else:
+        assert outcome is None and rec["calls"][-1]["why"] == "Only the lead can weigh this."
