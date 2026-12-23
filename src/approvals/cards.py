@@ -29,6 +29,10 @@ TYPES = {
     "content":        {"emoji": "🃏", "yes": "Put it live",   "no": "No",         "hours": 48, "needs": []},
     "email":          {"emoji": "✉️", "yes": "Send it",       "no": "Don't send", "hours": 48, "needs": ["quotes1"]},
     "account":        {"emoji": "👤", "yes": "Do it",         "no": "No",         "hours": 48, "needs": [], "yes_style": "danger"},
+    # One its leader never answers stays proposed and nobody is chased about it, so its deadline is years off and no
+    # card or list names it.
+    "learning":       {"emoji": "💡", "yes": "Approve",       "no": "Drop it",    "hours": 24 * 3650, "needs": ["quotes1"],
+                       "open_ended": True},
 }
 
 NEED_TEXT = {
@@ -1192,20 +1196,9 @@ def call_line(rec, n):
 
 
 def take_back_row(rec, n):
-    """Buttons on an auto-approved card: 1-tap Undo & pause POL-* when a policy is stamped, plus Take it back."""
-    elems = []
-    pol_id = (rec.get("decision") or {}).get("pol_id")
-    if pol_id:
-        elems.append(button(f"Undo & pause {pol_id}", f"{rec['id']}|{n}|pol_undo", "danger"))
-    elems.append(button("Take it back", f"{rec['id']}|{n}|takeback"))
-    return {"type": "actions", "block_id": f"ap|{rec['id']}|{n}|takeback", "elements": elems}
-
-
-def needs_human_train_row(rec, n):
-    """1-tap Train deputy button on a card the deputy left for the human approver (NEEDS_HUMAN, PL-1500 Step 3.1)."""
-    return {"type": "actions", "block_id": f"ap|{rec['id']}|{n}|pol_train", "elements": [
-        button("Train deputy", f"{rec['id']}|{n}|pol_train"),
-    ]}
+    """The button on an auto-approved card."""
+    return {"type": "actions", "block_id": f"ap|{rec['id']}|{n}|takeback",
+            "elements": [button("Take it back", f"{rec['id']}|{n}|takeback")]}
 
 
 def waiting_on(rec):
@@ -1402,8 +1395,6 @@ def _compact_open_blocks(rec, n):
         row.append(menu)
     if row:
         blocks.append({"type": "actions", "block_id": f"ap|{rec['id']}|{n}", "elements": row})
-    if (call_on(rec, n) or {}).get("call") == "his" and rec.get("status") in ("pending", "approved", "done"):
-        blocks.append(needs_human_train_row(rec, n))
 
     footer = _footer(rec, n, "open")
     if link := review_link(rec):
@@ -1432,13 +1423,13 @@ def _fold_adjacent_context(blocks, limit):
                 i -= 1
                 continue
         i -= 1
-    # If an actions row (such as pol_train) sits between a trailing deputy/handoff context note and the footer
+    # If an actions row sits between a trailing deputy/handoff context note and the footer
     # context block, fold that trailing context note into the footer while preserving all text and buttons.
     if len(out) > limit and out and out[-1].get("type") == "context" and len(out[-1].get("elements") or ()) == 1:
         actions_idx = max(
             (idx for idx, b in enumerate(out)
              if b.get("type") == "actions"
-             and not str(b.get("block_id") or "").endswith(("|pol_train", "|takeback"))),
+             and not str(b.get("block_id") or "").endswith("|takeback")),
             default=None,
         )
         if actions_idx is not None:
@@ -1548,8 +1539,6 @@ def _card_blocks(rec, n, mode, compact=False, origin_quote=True, deputy=True):
                 blocks.append(ctx("↩️ " + timed_out(rec, name, due)))
     if mode == "final" and auto_approved(rec):
         blocks.append(take_back_row(rec, n))
-    elif deputy and (call_on(rec, n) or {}).get("call") == "his" and rec.get("status") in ("pending", "approved", "done"):
-        blocks.append(needs_human_train_row(rec, n))
     blocks.append(_footer(rec, n, mode))
     return blocks
 
@@ -1714,8 +1703,7 @@ def _small_state(rec):
         return f"↩️ Auto-approval taken back by {who}, {at}"
     if auto_approved(rec):
         at = when(datetime.fromisoformat(d["at"]))
-        for_whom = who if d.get("repair_review") else "you"
-        return f"🤖 Approved for {for_whom} by {esc(d['by'])}, {at}"
+        return f"🤖 Approved for you by {esc(d['by'])}, {at}"
     if status in ("approved", "declined"):
         mark, verb = ("✅", "Picked" if d.get("choice") else "Approved") if status == "approved" else ("❌", "Declined")
         at = when(datetime.fromisoformat(d["at"])) if d.get("at") else ""
@@ -2225,12 +2213,19 @@ def _buttons(rec, n):
     return row
 
 
+def open_ended(rec):
+    """A card of a type that doesn't close on a leader who hasn't answered."""
+    return TYPES.get(rec.get("type"), {}).get("open_ended", False)
+
+
 def _footer(rec, n, mode):
     card = rec["versions"][n - 1]["card"]
     base = f"{rec['id']} · {version_label(n)}"
     if mode == "open":
         by = when(datetime.fromisoformat(rec["deadline"]))
         late = f"With no answer by {by}, {esc(card['if_no_answer'])}" if card.get("if_no_answer") else f"No answer by {by} means no"
+        if open_ended(rec):
+            late = "It waits for an answer"
         if answers_late(rec):
             late = f"⌛ No answer by {by}, so not approved · An answer now still counts, and its agent hears it came late"
         return ctx(f"{base} · {late} · 💬 Reply in the thread")
@@ -2309,10 +2304,6 @@ def decision_line(rec, card):
         return (f"↩️ Auto-approval taken back by {who}, {when(datetime.fromisoformat(tb['at']))}. "
                 f"{esc(approval['by'])} had approved it: {esc(approval['why'])}")
     elif auto_approved(rec):
-        if review := d.get("repair_review"):
-            return (f"🤖 Approved for {who} by {esc(d['by'])} under {esc(review['decision'])}, {at}. "
-                    f"{esc(d['why'])} <{esc(review['pr'])}|PR at {esc(review['head'][:10])}> · "
-                    f"<{esc(review['evidence'])}|QA evidence>")
         pick = f", taking the card's pick, {esc(d['choice'])}" if d.get("choice") else ""
         return f"🤖 Approved for you by {esc(d['by'])}{pick}, {at}: {esc(d.get('why') or '')}"
     elif verdict == "approved" and not card.get("parts"):
@@ -2397,27 +2388,6 @@ def hand_back_view(rec, n):
         {"type": "input", "block_id": "words", "optional": True, "label": plain("One-line note (optional)"),
          "element": {"type": "plain_text_input", "action_id": "words", "max_length": HANDOFF_NOTE_MAX}},
     ], f"{rec['id']}|{n}|send_to_approver", label)
-
-
-def policy_undo_view(rec, n):
-    """1-tap Undo modal: captures the turning edge, demotes POL-* immediately, and generates a tightened POL-* proposal."""
-    pol_id = (rec.get("decision") or {}).get("pol_id") or "policy"
-    return _modal(f"Undo {pol_id}", [
-        ctx(esc(f"{rec['id']} · {rec['versions'][n - 1]['card']['title']}")),
-        {"type": "input", "block_id": "words", "label": plain(f"Why should {pol_id} NOT have auto-approved this?"),
-         "element": {"type": "plain_text_input", "action_id": "words", "multiline": True}},
-        ctx(f"Immediately demotes {pol_id} to demoted_paused, reverts {rec['id']} to pending, and drafts a deepened POL-* diff + golden-corpus replay."),
-    ], f"{rec['id']}|{n}|pol_undo", "Undo & pause")
-
-
-def policy_train_view(rec, n):
-    """1-tap Train deputy modal on a NEEDS_HUMAN card: drafts a deepened POL-* diff + golden-corpus replay proposal."""
-    return _modal("Train deputy", [
-        ctx(esc(f"{rec['id']} · {rec['versions'][n - 1]['card']['title']}")),
-        {"type": "input", "block_id": "words", "label": plain("Rule or turning edge the deputy should learn"),
-         "element": {"type": "plain_text_input", "action_id": "words", "multiline": True}},
-        ctx("Drafts an in-place POL-* diff + golden-corpus replay summary for an approval card (never auto-activates without your yes)."),
-    ], f"{rec['id']}|{n}|pol_train", "Draft proposal")
 
 
 def change_view(rec, n, j=None):

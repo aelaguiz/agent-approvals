@@ -32,7 +32,7 @@ def _posted_card(rid="AP-0001", sample="money", status="pending"):
 
 def _role_due(rec):
     role_refs = {i["ref"] for i in rec["outbox"] if i.get("to") in ("deputy", "reviewer")}
-    due, _ = core.to_deliver([rec], "worker", store.reviewer(), store.deputy())
+    due, _ = core.to_deliver([rec], "worker", store.reviewer(), {None: store.deputy()})
     return [[rid, ref] for rid, ref in due if ref in role_refs]
 
 
@@ -221,7 +221,7 @@ def test_new_reviewer_session_and_record_backed_deputy_drain_immediately(tmp_hom
     dep2 = next(i for i in rec2["outbox"] if i.get("to") == "deputy")
     dep2.update(attempts=3, next_try=future, last_error="usage limit")
     fake.create(rec2)
-    assert core.to_deliver(store.local_all(shared=True), "worker", None, store.local_deputy())[0] == []
+    assert core.to_deliver(store.local_all(shared=True), "worker", None, {None: store.local_deputy()})[0] == []
 
     store.set_deputy({"reach": dict(DEPUTY, session_id="sid-rec-2"), "live": True, "test": False, "since": store.iso()})
-    assert core.to_deliver(store.local_all(shared=True), "worker", None, store.local_deputy())[0] == [["AP-0002", dep2["ref"]]]
+    assert core.to_deliver(store.local_all(shared=True), "worker", None, {None: store.local_deputy()})[0] == [["AP-0002", dep2["ref"]]]

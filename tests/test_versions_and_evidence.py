@@ -365,7 +365,7 @@ def test_managed_deputy_notices_cannot_call_a_replacement(tmp_path, slack, monke
     rec = saved()
     rid = rec["id"]
     deputy = {"actor": "area-approver", "member": "M-9", "live": True, "reach": {"agent": "Deputy", "session_id": "current-deputy"}}
-    monkeypatch.setattr(store, "deputy", lambda: deputy)
+    monkeypatch.setattr(store, "deputy", lambda target=None: deputy)
     monkeypatch.setattr(store, "keeps_answers", lambda: keeps_answers)
     monkeypatch.setattr(cli, "_appointed_deputy_proof", lambda *_: "signed-current-tab")
     monkeypatch.setattr(core, "tell_reviewer", lambda *_, **__: None)
@@ -384,7 +384,7 @@ def test_managed_deputy_notices_cannot_call_a_replacement(tmp_path, slack, monke
         text = [item["text"] for item in current["outbox"] if item.get("to") == "deputy"][-1]
         command = next(part for part in text.split("`")
                        if part.startswith(f"approvals call {rid} ") and f"--{outcome} " in part)
-        return shlex.split(command.replace("<POL-id>", "POL-22").replace("--pol-version <n>", "--pol-version 3"))[1:]
+        return shlex.split(command)[1:]
 
     first = args_from_notice()
     assert first[first.index("--version") + 1] == "1"

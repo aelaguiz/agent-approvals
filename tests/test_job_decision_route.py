@@ -156,7 +156,7 @@ def test_unavailable_route_keeps_other_lanes_due(monkeypatch):
 
     routes = store.decision_routes(core.decision_candidates(records))
     assert routes == {f"{pending['id']}:{decision}": {}}
-    due, strays = core.to_deliver(records, config.machine(), role, role, routes)
+    due, strays = core.to_deliver(records, config.machine(), role, {None: role}, routes)
     assert due == [[pending["id"], reviewer], [pending["id"], deputy], [other["id"], reply], [upkeep["id"], notice]]
     assert strays == []
 

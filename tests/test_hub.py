@@ -109,7 +109,7 @@ def test_shared_delivery_index_rechecks_time_without_a_new_snapshot(hubbox, monk
     historical["outbox"][0]["delivered_at"] = store.iso(now)
     snapshot = [rec, historical]
     monkeypatch.setattr(store, "local_all", lambda **kw: snapshot)
-    monkeypatch.setattr(store, "local_deputy", lambda: {"reach": {"machine": "laptop", "session_id": "deputy"}})
+    monkeypatch.setattr(store, "local_deputy", lambda target=None: {"reach": {"machine": "laptop", "session_id": "deputy"}})
     client = hub.Client()
     assert client.due("laptop") == ([], [])
     current[0] += timedelta(seconds=5)
@@ -523,7 +523,7 @@ def test_a_cards_pictures_and_videos_go_from_its_machine_through_the_hub_into_th
             if self.path == "/api/pod/cards/who":
                 return self.answer(200, {"channel": "CTEST", "approver": "UAPPROVER", "approver_name": "Sam",
                                          "approvers": {}, "team": {}, "team_order": [], "team_answers_any": False,
-                                         "deputy": None})
+                                         "deputies": {}})
             return self.answer(200, {"record": dict(writes[-1]["record"], id="AP-0001"), "rev": len(writes)})
 
         def answer(self, code, obj):
@@ -706,7 +706,7 @@ def test_streaming_file_upload_validates_names_and_reuses_keep_alive_connection(
             if self.path == "/api/pod/cards/who":
                 body = json.dumps({"channel": "CTEST", "approver": "UAPPROVER", "approver_name": "Sam",
                                    "approvers": {}, "team": {}, "team_order": [], "team_answers_any": False,
-                                   "deputy": None}).encode()
+                                   "deputies": {}}).encode()
                 self.send_response(200)
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()

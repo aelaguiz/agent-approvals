@@ -29,7 +29,7 @@ from datetime import datetime, timedelta, timezone
 from slack_sdk.socket_mode import SocketModeClient
 from slack_sdk.socket_mode.response import SocketModeResponse
 
-from . import cards, config, core, digest, groups, hold, pods, policy_training, router, slackapi, store, transcripts
+from . import cards, config, core, digest, groups, hold, pods, router, slackapi, store, transcripts
 from . import reach as reach_of
 from .record_outage import RecordOutage
 
@@ -281,7 +281,7 @@ class Listener:
         if user == target["approver"]:
             return None
         only = f"Only {target['approver_name']} can decide approvals."
-        if what in ("remove", "takeback", "mine", "sleep", "wake", "pol_undo", "pol_train") or what.startswith("hand:"):
+        if what in ("remove", "takeback", "mine", "sleep", "wake") or what.startswith("hand:"):
             return only
         send = cards.also_on(rec, n)
         if n != len(rec["versions"]) and send and send["user"] == user and (send.get("sent_at") or send.get("handed")):
@@ -330,7 +330,7 @@ class Listener:
         refused = self.answer_refusal(rec, n, what, user)
         if refused:
             return lambda: slackapi.ephemeral(user, refused, thread_ts, channel_id=channel_id)
-        if what in ("change", "edit", "items", "send_to_approver", "pol_undo", "pol_train") or what.endswith(":change"):
+        if what in ("change", "edit", "items", "send_to_approver") or what.endswith(":change"):
             return lambda: self.open_view(rid, n, what, trigger, user, thread_ts, channel_id, message_ts)
         r, follow_up = self.press(rec, n, what, user)
         if r != "ok":
@@ -472,15 +472,14 @@ class Listener:
             refused = self.answer_refusal(rec, n, what, user)
             if refused:
                 return slackapi.ephemeral(user, refused, thread_ts, channel_id=channel_id)
-            if what not in ("pol_undo", "pol_train"):
-                bad = core._check(rec, n)
-                j = int(what[1:].split(":")[0]) if what.startswith("p") else None
-                if not bad and j and cards.part_id(rec["versions"][-1]["card"]["parts"][j - 1], j) in (rec.get("answers") or {}):
-                    bad = "already"
-                if not bad and not j and (rec.get("decision") or {}).get("version") == n and not cards.answers_late(rec):
-                    bad = "already"
-                if bad:
-                    return slackapi.ephemeral(user, self.REFUSED[bad], thread_ts, channel_id=channel_id)
+            bad = core._check(rec, n)
+            j = int(what[1:].split(":")[0]) if what.startswith("p") else None
+            if not bad and j and cards.part_id(rec["versions"][-1]["card"]["parts"][j - 1], j) in (rec.get("answers") or {}):
+                bad = "already"
+            if not bad and not j and (rec.get("decision") or {}).get("version") == n and not cards.answers_late(rec):
+                bad = "already"
+            if bad:
+                return slackapi.ephemeral(user, self.REFUSED[bad], thread_ts, channel_id=channel_id)
         if what == "see":
             view = cards.see_view(rec, n)
         elif what.startswith("read:"):
@@ -493,10 +492,6 @@ class Listener:
             view = cards.items_view(rec, n)
         elif what == "send_to_approver":
             view = cards.hand_back_view(rec, n)
-        elif what == "pol_undo":
-            view = cards.policy_undo_view(rec, n)
-        elif what == "pol_train":
-            view = cards.policy_train_view(rec, n)
         else:
             view = cards.change_view(rec, n, int(what[1:].split(":")[0]) if what.startswith("p") else None)
         if what in ("edit", "items") and channel_id and (thread_ts or message_ts):
@@ -544,7 +539,7 @@ class Listener:
             ticked = self._ticked(view)
             if not ticked:
                 return {"response_action": "errors", "errors": {first: "Tick at least one, or press No on the card."}}, None
-        elif what in ("edit", "pol_undo", "pol_train"):
+        elif what == "edit":
             if not words.strip():
                 return {"response_action": "errors", "errors": {"words": "The words can't be empty."}}, None
         r, follow_up = self.submit(rec, n, what, words, user, "view:" + view.get("id", ""), ticked)
@@ -559,40 +554,6 @@ class Listener:
         if what == "send_to_approver":
             return self.press(rec, n, what, user, words=words)
         rid = rec["id"]
-        if what in ("pol_undo", "pol_train"):
-            target = config.card_target(rec)
-            approver_name = target["approver_name"]
-            submission_key = key if what == "pol_train" and key != "view:" else None
-
-            def save_policy(rec):
-                if bad := self.answer_refusal(rec, n, what, user):
-                    return bad, None, None, None
-                if submission_key and any(
-                    event["kind"] == "policy_training_requested" and event.get("submission_key") == submission_key
-                    for event in rec.get("events", ())
-                ):
-                    return "ok", None, None, None
-                if n != len(rec["versions"]):
-                    return "stale", None, None, None
-                if what == "pol_undo":
-                    decision = rec.get("decision") or {}
-                    result = core.undo_auto_approval(rec, approver_name, words, user=user)
-                    return result, rec, decision.get("pol_id"), decision.get("pol_version")
-                call = cards.call_on(rec, n) or {}
-                pol_id, pol_version = call.get("pol_id"), call.get("pol_version")
-                stamp = {"pol_id": pol_id, "pol_version": pol_version} if pol_id and pol_version else {}
-                source = {"submission_key": submission_key} if submission_key else {}
-                store.event(rec, "policy_training_requested", version=n, by=approver_name, reason=words, **stamp, **source)
-                return "ok", rec, stamp.get("pol_id"), stamp.get("pol_version")
-
-            r, saved, stamped_pol, stamped_ver = store.update(rid, save_policy)
-            log.info("policy %s %s v%s -> %s", what, rid, n, r)
-            if saved is None or r != "ok":
-                return r, None
-            kind = "undo" if what == "pol_undo" else "train"
-            return r, lambda: self.after_policy_training(
-                saved, n, kind, words, stamped_pol, stamped_ver, user, target["channel"],
-            )
         if what == "items":
             apply = lambda rec: core.decide(rec, n, "approved", by=user, where="pop-up", items=ticked)
         elif what == "edit":
@@ -612,33 +573,6 @@ class Listener:
             return r, None
         name = core.answerer(rec, {"by": user, "version": n})
         return r, lambda: self.after_submission(rid, what, words, key, name, send)
-
-    def after_policy_training(self, rec, version, kind, words, pol_id, pol_version, user, channel):
-        """Post closed-loop deepened POL-* diff + golden-corpus replay + AP-* proposal to the card's Slack thread."""
-        rid = rec["id"]
-        proposal = policy_training.build_policy_diff_proposal(
-            rec, kind=kind, reason=words, pol_id=pol_id, pol_version=pol_version,
-        )
-        if kind == "undo":
-            self.try_refresh(rid)
-        thread = rec.get("thread_ts")
-        text = f"{rid} v{version}\n{proposal['thread_text']}"
-        try:
-            if not thread:
-                raise ValueError("the card has no Slack thread")
-            slackapi.note(thread, text, channel_id=channel)
-        except Exception as e:
-            log.warning("policy proposal for %s v%s could not be posted: %s", rid, version, e)
-            store.update(rid, lambda card: store.event(
-                card, "policy_proposal_post_failed", version=version, action=kind, pol_id=pol_id,
-                pol_version=pol_version, channel=channel, thread_ts=thread, text=text,
-            ))
-            try:
-                slackapi.ephemeral(user, f"Your action was saved. The proposal could not be posted.\n{text}",
-                                   thread, channel_id=channel)
-            except Exception:
-                log.exception("policy proposal failure notice for %s v%s could not be sent", rid, version)
-        return proposal
 
     def after_submission(self, rid, what, words, key, who, send):
         """Words from a pop-up, or a note on a yes or no from the pod dashboard, go in the thread too, so the thread
@@ -1192,8 +1126,8 @@ class Listener:
         self.keep_process_receipts(candidates, routes, waiting)
         # A dashboard answer is deliverable even when its card has no Slack post.
         # to_deliver itself skips unposted cards without an outbox.
-        deputy = store.deputy() if core.needs_deputy_for_delivery(deliverable) else None
-        due, strays = core.to_deliver(deliverable, self.me, store.reviewer(), deputy, routes)
+        deputies = {target: store.deputy(target) for target in core.deputy_targets(deliverable)}
+        due, strays = core.to_deliver(deliverable, self.me, store.reviewer(), deputies, routes)
         self.queue(due)
         self.take_strays(strays)
         self.clear_waiting([r for r in records if r.get("waiting_shown")])
@@ -1381,7 +1315,7 @@ class Listener:
                 or core.suppressed(rec, item)):
             return
         to = item.get("to")
-        role = {"reviewer": store.reviewer, "deputy": store.deputy}[to]() if to else None
+        role = (store.reviewer() if to == "reviewer" else store.deputy(rec.get("target"))) if to else None
         if to == "reviewer":
             self.wake_reviewer(rec, item, role)
             return
@@ -1413,10 +1347,10 @@ class Listener:
             return
         sid = res.reach.get("session_id")
         if to == "deputy":
-            now = store.deputy()
+            now = store.deputy(rec.get("target"))
             if sid and sid != reach.get("session_id") and now and now["reach"].get("session_id") == reach.get("session_id"):
                 # The role's member runs in a new session in its tab now, so the role is that session's.
-                store.set_deputy(dict(now, reach={**reach, **res.reach}))
+                store.set_deputy(dict(now, reach={**reach, **res.reach}), rec.get("target"))
             res.reach, res.moves = {}, []   # a deputy's session does not change the asker's
         self.record(rid, ref, res, attempt=attempt)
         if res.status == "sent":
@@ -1451,7 +1385,7 @@ class Listener:
 
     def deliver_deputy_notice(self, rec, item, role):
         target = core.deputy_destination(role)
-        if not core.deputy_reads(rec) or not target or target["machine"] != self.me or core.deputy_asked(role, rec):
+        if not target or target["machine"] != self.me or core.deputy_asked(role, rec):
             return
         rid, ref = rec["id"], item["ref"]
         sid = target["provider_session"]
@@ -1470,7 +1404,7 @@ class Listener:
             return
 
         def authorized():
-            return core.deputy_destination(store.deputy()) == target
+            return core.deputy_destination(store.deputy(rec.get("target"))) == target
 
         try:
             sent = sender(item["text"], authorized)
@@ -1645,7 +1579,7 @@ class Listener:
                 or item.get("delivered_at") or item.get("seen_by_agent") or item.get("acked_at")):
             return False
         first_send = not (item.get("sent_at") or item.get("typed_at"))
-        if receipt and (not first_send or not core.deputy_reads(r) or core.next_item(r, "deputy") is not item):
+        if receipt and (not first_send or core.next_item(r, "deputy") is not item):
             return False
         item["sent_at"] = store.iso()
         if receipt:
@@ -1770,18 +1704,15 @@ class Listener:
             elif via == "deputy":
                 if what not in ("call:approve", "call:his", "call:bounce"):
                     r = "gone"
-                elif d := store.deputy():
+                elif d := store.deputy(store.load(rid).get("target")):
                     detail = a["detail"]
                     def _carry_deputy_call(rec):
                         if len(rec["versions"]) != n:
                             return "stale"
-                        if isinstance(detail, dict) and "repair_review" in detail:
-                            return core.carry_repair(rec)
                         return core.call(
                             rec, what.split(":")[1], words, d["reach"]["agent"],
                             bool(detail["live"]), detail.get("also"),
                             urgent=bool(detail.get("urgent")),
-                            pol_id=detail.get("pol_id"), pol_version=detail.get("pol_version"),
                         )
                     r = store.update(rid, _carry_deputy_call)
                     if what == "call:bounce":

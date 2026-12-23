@@ -110,7 +110,7 @@ def test_the_deputy_hears_each_card_posted_and_each_new_version(monkeypatch, sla
     assert text.startswith('[Approvals] AP-0001 v1 "Add $250 to the search ads learning budget": '
                            "a budget card from Pricing, posted for Sam's answer.")
     assert "Read v1 with `approvals show AP-0001`" in text and "`approvals pictures AP-0001`" in text
-    assert "`approvals call AP-0001 --version 1 --approve --pol <POL-id> --pol-version <n>" in text
+    assert "`approvals call AP-0001 --version 1 --approve --why" in text
     assert "`approvals call AP-0001 --version 1 --his" in text
     assert item["kind"] == "posted" and not item["needs_ack"] and to("AP-0001") == []
     assert claim in item["text"]
@@ -748,7 +748,7 @@ def test_each_role_is_delivered_its_own_messages_and_takes_only_its_own_from_the
     card()
     press("AP-0001", "decline")
     asker, review, dep = (i["ref"] for i in store.load("AP-0001")["outbox"])
-    due = core.to_deliver(store.all_records(), config.machine(), store.reviewer(), store.deputy())[0]
+    due = core.to_deliver(store.all_records(), config.machine(), store.reviewer(), {None: store.deputy()})[0]
     assert sorted(due) == sorted([["AP-0001", asker], ["AP-0001", review], ["AP-0001", dep]])
     typed = []
     monkeypatch.setattr(router, "deliver", lambda r, text, ref, **kw: typed.append(r["session_id"])

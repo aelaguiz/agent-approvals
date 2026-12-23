@@ -4,7 +4,6 @@ hand-backs, the deputy's calls and recorded answers are answers the record takes
 may answer and the deputy are the record's."""
 import copy
 import json
-import subprocess
 import sys
 import threading
 from datetime import timedelta
@@ -13,7 +12,7 @@ from io import StringIO
 import pytest
 
 from approvals import cli, config, core, digest, listener, slackapi, store
-from test_deputy import DEPUTY, to
+from test_deputy import to
 from test_hub import hubbox
 from test_kinds import press_payload, run, submit_payload
 from test_team import DM, NOW, RID, USER, card, click, latest, slack, team
@@ -29,7 +28,7 @@ class FakeRecord:
 
     def __init__(self):
         self.cards, self.rows, self.refused_words, self.changed = {}, [], {}, []
-        self.deputy = store._read_role(config.DEPUTY)
+        self.deputies = dict(store._read_role(config.DEPUTY) or {})
 
     def read(self, rid, *, proxy_timeout=None):
         if rid not in self.cards:
@@ -87,7 +86,8 @@ class FakeRecord:
         row = {"id": len(self.rows) + 1, "slack_user": answer.get("user"), "items": None, "until_at": None,
                "detail": {}, **{k: v for k, v in answer.items() if k != "user"}}
         if row["via"] == "deputy":
-            row["detail"] = dict(row["detail"], live=bool(self.deputy and self.deputy["live"]))
+            deputy = self.deputies.get(self.cards[answer["card"]][1].get("target") or "")
+            row["detail"] = dict(row["detail"], live=bool(deputy and deputy["live"]))
         self.rows.append(row)
         return {"answer": row["id"], "card": row["card"], "version": row["version"], "taken": True}
 
@@ -108,10 +108,12 @@ class FakeRecord:
         return {"channel": s["channel"], "approver": s["approver"], "approver_name": s["approver_name"],
                 "approvers": s.get("approvers") or {}, "team_answers_any": s["team_answers_any"],
                 "team": {k: {"user": p["user"], "name": p["name"], "hours": p.get("hours")} for k, p in s["team"].items()},
-                "team_order": list(s["team"]), "deputy": self.deputy}
+                "team_order": list(s["team"]), "deputies": self.deputies}
 
-    def set_deputy(self, d):
-        self.deputy = d
+    def set_deputy(self, d, target=None):
+        self.deputies = {**self.deputies, target or "": d}
+        if not d:
+            del self.deputies[target or ""]
 
     url = "http://record.test"
 
@@ -1201,7 +1203,7 @@ def test_auto_approval_is_switched_only_by_the_approver_where_the_record_keeps_i
     with pytest.raises(SystemExit):
         cli.main(["deputy", "--dry-run"])
     assert "Only Sam switches auto-approval, with the button on the morning summary" in capsys.readouterr().err
-    assert record.deputy["live"] is True
+    assert record.deputies[""]["live"] is True
 
 
 # ---------- what the hub hears from the record ----------
@@ -1328,7 +1330,7 @@ def test_the_summary_shows_the_switch_when_the_record_says_auto_approval_changed
     monkeypatch.setattr(slackapi, "history", lambda oldest, **kw: [{"ts": "5.1", "blocks": blocks, "text": "summary"}])
     hub.lists_changed()
     assert not slack.updates   # the first look only learns where it stands
-    record.deputy = dict(record.deputy, live=False, live_since=None)
+    record.deputies[""] = dict(record.deputies[""], live=False, live_since=None)
     hub.lists_changed()
     [(ts, drawn, _)] = slack.updates
     assert ts == "5.1" and drawn[-1]["elements"][0]["value"] == "deputy|0|live"
@@ -1341,7 +1343,7 @@ def test_startup_reconciles_stale_deputy_summary_without_toggling(hub, record, m
     digest._save_state({"ts": "5.0", "posted_at": store.iso(NOW), "date": "2026-01-12"})
     stale_blocks = [{"type": "section", "block_id": "s"}, digest._switch(False)]
     monkeypatch.setattr(slackapi, "history", lambda oldest, **kw: [{"ts": "5.1", "blocks": stale_blocks, "text": "summary"}])
-    record.deputy = dict(record.deputy, live=True, live_since=store.iso(NOW))
+    record.deputies[""] = dict(record.deputies[""], live=True, live_since=store.iso(NOW))
     hub.lists_changed()
     [(ts, drawn, _)] = slack.updates
     assert ts == "5.1"
@@ -1383,7 +1385,7 @@ def test_who_may_answer_and_each_teammates_hours_come_from_the_record(record, mo
     record.who = lambda: {"channel": "CREC", "approver": "UREC", "approver_name": "Amir", "approvers": {},
                           "team_answers_any": False, "team": {"joey": {"user": "UTEAM2", "name": "Joey", "hours": None},
                                                               "justin": {"user": USER, "name": "Justin", "hours": hours}},
-                          "team_order": ["justin", "joey"], "deputy": None}
+                          "team_order": ["justin", "joey"], "deputies": {}}
     config.forget_lists()
     held = config.settings()
     assert (held["channel"], held["approver"], held["approver_name"]) == ("CREC", "UREC", "Amir")
@@ -2033,263 +2035,6 @@ def test_only_the_agent_who_recorded_its_own_approval_already_knows(hub, record,
         assert saved["events"][notice["decision_event"]]["kind"] == "decision"
 
 
-@pytest.fixture
-def repair(record, hub, monkeypatch, tmp_path):
-    card(target="lead")
-    pr = "https://github.com/example/project/pull/12"
-    review = dict(decision="AP-0011", card=RID, version=1, target="lead", pr=pr, head="a" * 40,
-                  evidence=pr + "#issuecomment-345", scope="repair_release_only", code_reviewed=True,
-                  checks_passed=True, broken_case_verified_on_card=True, no_exclusions=True)
-    def release(rec):
-        rec["type"] = "feature"
-        core.card(rec).update(type="feature", links=[["Fix", pr], ["QA", review["evidence"]]])
-    store.update(RID, release)
-    path = tmp_path / "review.json"
-    path.write_text(json.dumps(review))
-    monkeypatch.setattr(store, "keeps_answers", lambda: True)
-    monkeypatch.setattr(store, "give", hub.give)
-    def github(args, **kw):
-        assert args == ["gh", "api", "--hostname", "github.com", "repos/example/project/pulls/12"]
-        assert kw["check"] and not kw.get("shell")
-        data = dict(html_url=pr, head=dict(sha="a" * 40), state="open", draft=False)
-        return subprocess.CompletedProcess(args, 0, stdout=json.dumps(data))
-    monkeypatch.setattr(cli.subprocess, "run", github)
-    return review, ["call", RID, "--why", "The missing entry now appears.", "--repair-review", str(path)]
-
-
-@pytest.mark.parametrize("card_type,version,decision", [("feature", 1, "AP-0011"), ("content", 3, "AP-0012")])
-def test_named_repair_needs_record_acceptance_and_shows_who_approved_it(
-    repair, record, monkeypatch, capsys, card_type, version, decision,
-):
-    review, argv = repair
-    if version == 3:
-        def content_release(rec):
-            rec["type"] = card_type
-            core.card(rec)["type"] = card_type
-            for n in (2, 3):
-                rec["versions"].append({**copy.deepcopy(rec["versions"][-1]), "n": n})
-        store.update(RID, content_release)
-        review.update(version=version, decision=decision)
-        with open(argv[-1], "w") as f:
-            json.dump(review, f)
-    monkeypatch.setenv("PD_OWNER_SEAT", "area-approver")
-    take = record.take
-    def accept(request):
-        assert request["detail"] == {"repair_review": review}
-        assert request["session"] == DEPUTY["session_id"] and request["what"] == "call:approve"
-        result = take(request)
-        record.rows[-1]["detail"]["deputy_agent"] = DEPUTY["agent"]  # stamped only by the record
-        return result
-    monkeypatch.setattr(record, "take", accept)
-    cli.main([*argv, "--approve"])
-    rec = store.load(RID)
-    assert rec["status"] == "approved" and rec["decision"]["where"] == "deputy"
-    assert rec["decision"]["repair_review"] == rec["calls"][-1]["repair_review"] == review
-    assert "approved for Team lead" in capsys.readouterr().out
-    assert "approved for Team lead" in asker_texts()[-1]
-    line = core.cards.decision_line(rec, core.card(rec))
-    assert "Approved for Team lead by " + DEPUTY["agent"] in line
-    assert review["decision"] in line and review["evidence"] in line
-    assert record.rows[-1]["carried"] and not to(RID, "deputy")
-
-
-@pytest.mark.parametrize("document_type,card_type,parts", [
-    ("feature", "content", None),
-    ("content", "feature", None),
-    ("budget", "budget", None),
-    ("content", "content", [{"id": "extra", "title": "Approve a second decision"}]),
-])
-def test_repair_rejects_mixed_types_and_exclusions_at_submit_and_carry(
-    repair, hub, record, document_type, card_type, parts,
-):
-    review, argv = repair
-
-    def change_card(rec):
-        rec["type"] = document_type
-        core.card(rec).update(type=card_type, parts=parts)
-
-    store.update(RID, change_card)
-    with pytest.raises(SystemExit):
-        cli.main([*argv, "--approve"])
-    assert not record.rows
-    detail = dict(repair_review=review, deputy_agent=DEPUTY["agent"])
-    taken(record, "call:approve", via="deputy", detail=detail, words="Reviewed.")
-    hub.carry_waiting()
-    assert record.rows[-1].get("refused") and store.load(RID)["status"] == "pending"
-
-
-@pytest.mark.parametrize("args", [["--his"], ["--bounce"], ["--approve", "--pol", "POL-1"],
-                                  ["--approve", "--also", "riley"], ["--approve", "--urgent"],
-                                  ["--approve", "--pol-version", "1"], ["--approve", "--idempotency-key", "key"]])
-def test_repair_review_cannot_be_combined_with_other_calls(repair, record, args):
-    _, argv = repair
-    with pytest.raises(SystemExit):
-        cli.main([*argv, *args])
-    assert not record.rows and store.load(RID)["status"] == "pending"
-
-
-def test_repair_reviews_never_bypass_the_record(repair, record, monkeypatch):
-    _, argv = repair
-    monkeypatch.setattr(store, "keeps_answers", lambda: False)
-    with pytest.raises(SystemExit):
-        cli.main([*argv, "--approve"])
-    rec = store.load(RID)
-    assert core.call(rec, "approve", "Tested.", DEPUTY["agent"], True) == "this card is for a different approver"
-    assert core.carry_repair(rec) != "ok" and rec["status"] == "pending"
-    assert not record.rows
-
-
-@pytest.mark.parametrize("change", [dict(version=2), dict(card="AP-0002"), dict(target="other"), dict(target=""),
-                                    dict(head="a" * 10), dict(head="A" * 40), dict(code_reviewed=False),
-                                    dict(checks_passed=1), dict(broken_case_verified_on_card=False),
-                                    dict(no_exclusions=False), dict(scope="batch"), dict(extra=True),
-                                    dict(pr="https://github.com/example/project/pull/13"), dict(decision="D-"),
-                                    dict(evidence="https://qa.test/other"), dict(version=True)])
-def test_repair_review_is_exact_on_input_and_on_delivery(repair, hub, record, change):
-    review, argv = repair
-    review.update(change)
-    with open(argv[-1], "w") as f:
-        json.dump(review, f)
-    with pytest.raises(SystemExit):
-        cli.main([*argv, "--approve"])
-    assert not record.rows
-    detail = dict(repair_review=review, deputy_agent=DEPUTY["agent"])
-    assert carried(hub, record, "call:approve", via="deputy", detail=detail, words="Reviewed.")
-    assert store.load(RID)["status"] == "pending"
-
-
-@pytest.mark.parametrize("prefix,target,review_target,allowed", [
-    ("CJ", None, None, True),
-    ("CJ", None, "", False),
-    ("CJ", None, "lead", False),
-    ("CJ", "lead", None, False),
-    ("CJ", "lead", "lead", True),
-    ("AP", None, None, False),
-    ("AP", "lead", "lead", True),
-])
-def test_repair_review_matches_the_default_or_explicit_approver(repair, prefix, target, review_target, allowed):
-    review, _ = repair
-    rec = store.load(RID)
-    rec.update(id=f"{prefix}-0001", target=target)
-    review.update(card=rec["id"], decision=f"{prefix}-0011", target=review_target)
-
-    error = core.repair_review_error(rec, store.deputy(), review)
-    assert (error is None) is allowed
-    if review_target is None and not allowed:
-        assert error == "The repair review needs the exact delegation, release scope and all four verified checks."
-
-
-@pytest.mark.parametrize("mismatch", ["no stamp", "different deputy", "paused", "stale", "wrong action",
-                                      "edited evidence", "batch", "policy", "deadline", "test", "own card"])
-def test_record_carry_refuses_changed_or_unverified_repair(repair, hub, record, mismatch):
-    review, _ = repair
-    detail = dict(repair_review=review, deputy_agent=DEPUTY["agent"])
-    what = "call:approve"
-    if mismatch == "no stamp":
-        del detail["deputy_agent"]
-    elif mismatch == "different deputy":
-        detail["deputy_agent"] = "other"
-    elif mismatch == "policy":
-        detail["pol_id"] = "POL-1"
-    elif mismatch == "wrong action":
-        what = "call:his"
-    taken(record, what, via="deputy", detail=detail, words="Reviewed.")
-    if mismatch == "paused":
-        record.deputy["live"] = False
-    elif mismatch == "stale":
-        store.update(RID, lambda rec: rec["versions"].append(copy.deepcopy(rec["versions"][0])))
-    elif mismatch == "edited evidence":
-        store.update(RID, lambda rec: core.card(rec)["links"].pop())
-    elif mismatch == "batch":
-        store.update(RID, lambda rec: core.card(rec).update(items=["another choice"]))
-    elif mismatch == "deadline":
-        store.update(RID, lambda rec: rec.update(deadline=store.iso()))
-    elif mismatch == "test":
-        store.update(RID, lambda rec: rec.update(test=True))
-    elif mismatch == "own card":
-        store.update(RID, lambda rec: rec.update(agent=DEPUTY["agent"]))
-    hub.carry_waiting()
-    assert record.rows[-1].get("refused") and store.load(RID)["status"] == "pending"
-
-
-def test_repair_does_not_trust_an_unrecorded_answer(repair, record):
-    rec = store.load(RID)
-    answer = store.ANSWER.set(25)
-    try:
-        assert core.carry_repair(rec) != "ok"
-    finally:
-        store.ANSWER.reset(answer)
-    assert rec["status"] == "pending" and not record.rows
-
-
-def test_repair_declined_by_record_leaves_card_for_addressee(repair, record, monkeypatch, capsys):
-    _, argv = repair
-    def refuse(answer):
-        raise store.Refused("No active delegation for this approver.")
-    monkeypatch.setattr(record, "take", refuse)
-    with pytest.raises(SystemExit):
-        cli.main([*argv, "--approve"])
-    assert "No active delegation" in capsys.readouterr().err
-    assert not record.rows and store.load(RID)["status"] == "pending"
-
-
-@pytest.mark.parametrize("case", ["paused", "wrong session", "default", "test", "missing grant", "bad JSON",
-                                  "missing file", "same link", "hold", "offer", "personal", "prior reply"])
-def test_review_stops_before_submission(repair, record, monkeypatch, case):
-    review, argv = repair
-    if case == "paused":
-        record.deputy["live"] = False
-    elif case == "wrong session":
-        record.deputy["reach"]["session_id"] = "restored"
-    elif case == "default":
-        store.update(RID, lambda rec: rec.pop("target"))
-    elif case == "test":
-        monkeypatch.setenv("APPROVALS_TEST", "1")
-    elif case == "missing grant":
-        del review["decision"]
-    elif case == "same link":
-        review["evidence"] = review["pr"]
-    elif case == "hold":
-        store.update(RID, lambda rec: rec.update(sleep={"until": rec["deadline"]}))
-    elif case == "offer":
-        store.update(RID, lambda rec: core.card(rec).update(offer="Allow all future releases?"))
-    elif case == "personal":
-        store.update(RID, lambda rec: core.card(rec).update(own_yes=True))
-    elif case == "prior reply":
-        store.update(RID, lambda rec: store.event(rec, "comment", version=1, words="Wait for me."))
-    if case == "missing file":
-        argv[-1] += ".missing"
-    else:
-        with open(argv[-1], "w") as f:
-            f.write("{" if case == "bad JSON" else json.dumps(review))
-    with pytest.raises(SystemExit):
-        cli.main([*argv, "--approve"])
-    assert not record.rows and store.load(RID)["status"] == "pending"
-
-
-def test_record_checks_the_live_head(repair, record, monkeypatch, capsys):
-    review, argv = repair
-
-    def refuse(answer):
-        assert answer["detail"]["repair_review"] == review
-        raise store.Refused("The pull request changed after review.")
-
-    monkeypatch.setattr(record, "take", refuse)
-    monkeypatch.setattr(cli.subprocess, "run", lambda *a, **kw: pytest.fail("unexpected local GitHub request"))
-    with pytest.raises(SystemExit):
-        cli.main([*argv, "--approve"])
-    assert "The pull request changed after review." in capsys.readouterr().err
-    assert not record.rows and store.load(RID)["status"] == "pending"
-
-
-@pytest.mark.parametrize("pr", ["https://github.com/example/../pull/12", "https://github.com/./project/pull/12",
-                                "https://github.com/example/project/pull/12?ref=x",
-                                "https://github.com/example/%2e%2e/pull/12",
-                                "https://github.com@other.test/example/project/pull/12"])
-def test_repair_head_addresses_must_be_canonical_github_urls(pr):
-    assert not core.REPAIR_PR.fullmatch(pr)
-
-
 def test_carried_answer_wins_race_with_prepared_revision(hub, record, monkeypatch, slack):
     card()
     _, base = store.read(RID)
@@ -2310,16 +2055,3 @@ def test_carried_answer_wins_race_with_prepared_revision(hub, record, monkeypatc
     assert len(saved["versions"]) == 1
     assert saved["decision"]["version"] == 1
     assert [e["answer"] for e in saved["events"] if e.get("answer")] == [1]
-
-
-@pytest.mark.parametrize("what", ["call:his", "call:bounce", "call:approve"])
-def test_the_hub_carries_a_view_on_a_named_card_it_never_held(hub, record, repair, monkeypatch, what):
-    posts = []
-    monkeypatch.setattr(slackapi, "post", lambda *a, **kw: posts.append(a) or "9.9")
-    outcome = carried(hub, record, what, via="deputy", words="Only the lead can weigh this.", detail={"live": True})
-    rec = store.load(RID)
-    assert posts == [] and rec["decision"] is None
-    if what == "call:approve":
-        assert outcome == "this card is for a different approver" and not rec.get("calls") and rec["status"] == "pending"
-    else:
-        assert outcome is None and rec["calls"][-1]["why"] == "Only the lead can weigh this."
