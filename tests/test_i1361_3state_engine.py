@@ -1,5 +1,5 @@
 """Tests for I-1361 / PL-1500 Step 1.2 (3-state approvals engine,
-Undo, idempotency keys, pod-lead fallback,
+idempotency keys, pod-lead fallback,
 and confirm_typed delivered_at bookkeeping resilience).
 """
 from __future__ import annotations
@@ -68,18 +68,6 @@ def test_bounce_to_maker_sets_bounced_and_enqueues_maker_outbox(monkeypatch):
     assert res2 == "ok"
     assert len(rec["outbox"]) == 1
     assert sum(1 for c in rec["calls"] if c["call"] == "bounce") == 1
-
-
-def test_undo_takes_the_deputys_approval_back_to_an_open_card(monkeypatch):
-    monkeypatch.setattr(core, "who", lambda rec: "Founder")
-    monkeypatch.setattr(core, "tell_reviewer", lambda *a, **k: None)
-    monkeypatch.setattr(core, "tell_deputy", lambda *a, **k: None)
-    rec = _make_rec()
-    assert core.call(rec, "approve", "Safe routine rule.", by="Deputy", live=True) == "ok"
-    assert rec["status"] == "approved" and rec["decision"]["where"] == "deputy"
-    assert core.undo_auto_approval(rec, by="Founder", reason="I wanted to weigh in") == "ok"
-    assert rec["status"] == "pending" and rec["decision"] is None and len(rec["undone_decisions"]) == 1
-    assert "Auto-approval UNDONE by Founder" in rec["outbox"][-1]["text"]
 
 
 def test_confirm_typed_keeps_awaiting_when_record_raises_on_502(monkeypatch):

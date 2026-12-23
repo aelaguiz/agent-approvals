@@ -283,7 +283,6 @@ def test_with_auto_approval_on_a_set_and_a_batch_are_approved_whole(monkeypatch,
      "it is back with its agent after Sam's reply"),
     (lambda: store.update("AP-0001", lambda r: (core.take_replies(r, [("5.0", "why $250?")]), r.update(status="pending"))),
      ["--approve"], "Sam has already answered on v1"),
-    (lambda: call("AP-0001", "--his", "--why", "New spend."), ["--his"], "v1 already has your call"),
     (lambda: call("AP-0001", "--bounce", "--why", "No budget named."), ["--approve"], "v1 already has your call"),
 ])
 def test_a_call_is_refused_with_nothing_recorded_when_the_card_isnt_waiting_on_his_first_answer(
@@ -400,10 +399,9 @@ def test_an_approve_is_refused_on_a_pick_with_none_named_and_from_any_other_sess
         assert "it asks for a pick and names none, so there is nothing for an approval to take" in capsys.readouterr().err
         assert not store.load(rid).get("calls") and store.load(rid)["status"] == "pending"
     call("AP-0001", "--his", "--why", "A design choice is his.")   # leaving it for him is always fine
-    for why, said in (("  ", "Say why"), ("x" * 301, "The why is 301 characters; keep it under 300")):
-        with pytest.raises(SystemExit):
-            call("AP-0004", "--approve", "--why", why)
-        assert said in capsys.readouterr().err
+    with pytest.raises(SystemExit):
+        call("AP-0004", "--approve", "--why", "  ")
+    assert "Say why" in capsys.readouterr().err
     as_session(monkeypatch, "sid-a")
     with pytest.raises(SystemExit):
         call("AP-0004", "--approve", "--why", "Routine.")
@@ -411,15 +409,15 @@ def test_an_approve_is_refused_on_a_pick_with_none_named_and_from_any_other_sess
     assert not store.load("AP-0004").get("calls")
 
 
-@pytest.mark.parametrize("args,status", [(["--approve"], "approved"), (["--bounce"], "bounced")])
-def test_a_card_left_for_him_can_be_approved_or_bounced_on_the_same_version(monkeypatch, slack, args, status):
+@pytest.mark.parametrize("args,status", [(["--approve"], "approved"), (["--bounce"], "bounced"), (["--his"], "pending")])
+def test_a_card_left_for_him_can_be_called_again_on_the_same_version(monkeypatch, slack, args, status):
     be_deputy(live=True)
     card()
     as_session(monkeypatch, "sid-dep")
     call("AP-0001", "--his", "--why", "New spend.")
     call("AP-0001", *args, "--why", "He set a rule for this today.")
     rec = store.load("AP-0001")
-    assert rec["status"] == status and len(rec["versions"]) == 1 and len(to("AP-0001")) == 1
+    assert rec["status"] == status and len(rec["versions"]) == 1 and len(to("AP-0001")) == (status != "pending")
     assert cards.call_on(rec, 1)["why"] == "He set a rule for this today."
 
 
@@ -461,11 +459,6 @@ def test_a_dry_run_call_can_be_made_again_once_auto_approval_is_on_and_only_then
     assert c["status"] == "pending" and c["outbox"] == [] and [x["call"] for x in c["calls"]] == ["approve", "his"]
     opened = txt(cards.card_blocks(c, 1, "open"))
     assert "🤖 Exec · approver left this for you: He asked about this kind today." in opened and "Dry run" not in opened
-    # A card already left for him isn't left again.
-    with pytest.raises(SystemExit):
-        call("AP-0003", "--his", "--why", "Again.")
-    assert "v1 already has your call" in capsys.readouterr().err
-    assert len(store.load("AP-0003")["calls"]) == 2
     # The morning summary counts each card once, by its newest call.
     recs = [store.load(rid) for rid in ("AP-0001", "AP-0002", "AP-0003")]
     blocks, text = digest.summary(store.deputy(), datetime.fromisoformat(a["created"]) - timedelta(hours=1), recs)

@@ -1293,11 +1293,10 @@ def call(rec, what, why, by, live, also=None, urgent=False, *, idempotency_key=N
     # One call a version, except that a dry-run call can be made again once auto-approval is on: a dry run approved
     # nothing, so the card would otherwise wait on the approver for a call that was only ever shown. The new call
     # stands as the call on that version; the dry-run one stays in the events. A call that also sends the card
-    # already took effect in either mode, so it stands. A card left for the approver can still be approved or bounced
-    # while nobody else has it: what its leader teaches next often covers one that is already waiting. It can also be
-    # sent to one more person, once: a card can turn urgent after the call.
-    left = (prior and prior["call"] == "his" and cards.also_on(rec, n) is None
-            and (what != "his" or also is not None and prior.get("also") is None))
+    # already took effect in either mode, so it stands. A card left for the approver can still be approved, bounced or
+    # left again with a better why while nobody else has it: what its leader teaches next often covers one that is
+    # already waiting. It can also be sent to one more person, once: a card can turn urgent after the call.
+    left = prior and prior["call"] == "his" and cards.also_on(rec, n) is None and prior.get("also") is None
     if prior and not left and (prior["live"] or not live or prior.get("also") is not None or prior.get("call") == "bounce"):
         return f"v{n} already has your call"
     c = card(rec)
@@ -1358,29 +1357,6 @@ def call(rec, what, why, by, live, also=None, urgent=False, *, idempotency_key=N
         if choice is not None:
             rec["decision"]["choice"] = choice
         enqueue(rec, "decision", msg_auto(rec, by, why), react_ts=card_ts(rec))
-    return "ok"
-
-
-def undo_auto_approval(rec, by, reason):
-    """Take the deputy's approval back to an open question: the card is pending again and the maker is told to pause."""
-    d = rec.get("decision") or {}
-    if d.get("where") != "deputy" or d.get("verdict") != "approved":
-        return "this card does not have an active deputy auto-approval to undo"
-    reason = (reason or "").strip()
-    if not reason:
-        return "say why this auto-approval is being undone"
-    now = store.iso()
-    undone = {**d, "undone_at": now, "undone_by": by, "undo_reason": reason}
-    rec.setdefault("undone_decisions", []).append(undone)
-    rec["decision"] = None
-    rec["status"] = "pending"
-    rec["card_dirty"] = True
-    store.event(rec, "auto_approval_undone", version=d.get("version"), by=by, reason=reason)
-    enqueue(
-        rec,
-        "feedback",
-        f'{head(rec)} Auto-approval UNDONE by {by}: "{reason}". Pause and wait for {who(rec)}\'s explicit decision.',
-    )
     return "ok"
 
 

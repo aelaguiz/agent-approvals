@@ -2186,9 +2186,6 @@ def cmd_deputy(a):
           + core.also_instruction(target))
 
 
-WHY_MAX = 300
-
-
 def cmd_call(a):
     """The deputy's call on a card's newest version: approve it for the card's leader, or leave it for them. Recorded and
     shown on the card either way; an approve is their yes only when auto-approval is on."""
@@ -2217,8 +2214,6 @@ def cmd_call(a):
     why = (why or "").strip()
     if not why:
         _die("Say why, in one or two sentences for the approver: he reads it on the card and in the morning summary.")
-    if len(why) > WHY_MAX:
-        _die(f"The why is {len(why)} characters; keep it under {WHY_MAX}, one or two sentences.")
     name, live = d["reach"]["agent"], bool(d.get("live"))
     what = "approve" if a.approve else ("bounce" if getattr(a, "bounce", False) else "his")
     idem_key = (getattr(a, "idempotency_key", None) or "").strip() or None
@@ -2277,17 +2272,6 @@ def cmd_call(a):
     print(f"{a.id}: left for {who}; the card shows your why." if what == "his" else
           f"{a.id}: approved for {who}; its agent has his yes, and the card shows your why." if live else
           f"{a.id}: a dry run, so nothing was approved and its agent heard nothing; the card shows you would have approved it.")
-
-
-def cmd_undo(a):
-    """Synchronously undo a deputy auto-approval: the card is open again and its agent is told to pause."""
-    me = reach.capture()
-    by = a.by or me.get("agent") or config.settings()["approver_name"]
-    r = store.update(a.id, lambda rec: core.undo_auto_approval(rec, by, a.why))
-    if r != "ok":
-        _die(f"Not undone: {r}.")
-    core.refresh_and_clear(a.id)
-    print(f"{a.id} auto-approval undone.")
 
 
 def _stamp(iso):
@@ -2992,14 +2976,8 @@ def main(argv=None):
     s.add_argument("--idempotency-key", help="idempotency key so retried deputy calls are no-ops")
     s.add_argument("--also", help="with --his, also send the card to one name from the approver's team")
     s.add_argument("--urgent", action="store_true", help="with --also, send the direct message without waiting for working hours")
-    s.add_argument("--why", required=True, help="reason for the approver, up to 300 characters (use - for standard input)")
+    s.add_argument("--why", required=True, help="reason for the approver, one or two sentences (use - for standard input)")
     s.set_defaults(fn=cmd_call)
-
-    s = sub.add_parser("undo", help="synchronously undo a deputy auto-approval")
-    s.add_argument("id")
-    s.add_argument("--why", required=True, help="why the auto-approval is being undone")
-    s.add_argument("--by", help="approver name recording the undo")
-    s.set_defaults(fn=cmd_undo)
 
     s = sub.add_parser("history", help="cards newest first, each with what happened on it in order")
     s.add_argument("--agent", help="part of the asking agent's name")
