@@ -1004,6 +1004,41 @@ def stretch_target_deadline_if_needed(rec):
     return True
 
 
+def held_over(rec):
+    """What `hold_over` in the hub's settings moves on an open card, as (deadline, return_at), each None when it
+    stays. A closing time the hub worked out moves from the held days to the end of them; one its maker set stays.
+    So does a hand-back that would then come after the card closes."""
+    held = config.settings().get("hold_over")
+    if not held or rec.get("status") not in ("pending", "question") or not rec.get("deadline"):
+        return None, None
+    first, end, until = (store.parse(held[k]) for k in ("from", "to", "until"))
+    deadline = store.parse(rec["deadline"])
+    c = card(rec)
+    makers = c.get("deadline_hours") or rec.get("deadline_minutes")
+    new_deadline = until.astimezone(deadline.tzinfo) if not makers and first <= deadline < end else None
+    new_return = None
+    if cards.handed(rec):
+        return_at = store.parse(cards.also_on(rec, len(rec["versions"]))["return_at"])
+        if first <= return_at < end and (not makers or deadline > until):
+            new_return = until
+            if not makers:   # the approver keeps the card's usual window after the return, as in extend_card_deadline
+                usual = until.astimezone(deadline.tzinfo) + timedelta(hours=cards.TYPES[c["type"]]["hours"])
+                new_deadline = usual if usual > deadline else None
+    return new_deadline, new_return
+
+
+def hold_over_if_needed(rec):
+    deadline, return_at = held_over(rec)
+    if deadline:
+        rec["deadline"] = store.iso(deadline)
+    if return_at:
+        cards.also_on(rec, len(rec["versions"]))["return_at"] = store.iso(return_at)
+    if not (deadline or return_at):
+        return False
+    rec["card_dirty"] = True
+    return True
+
+
 def set_hand_return(rec, send, due):
     send["return_at"] = store.iso(due)
     extend_card_deadline(rec, due)

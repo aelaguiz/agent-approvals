@@ -911,6 +911,8 @@ def _submit_one(card, a, set_pos, thread=None):
         "events": [], "outbox": [], "reach": who, "moves": [], "card_dirty": False,
         "submit_key": submit_key, "hub_posts": True,   # this command leaves a card the hub holds for the hub to post
     }
+    if a.deadline_minutes:
+        rec["deadline_minutes"] = a.deadline_minutes   # its maker set the closing time, so hold_over leaves it alone
     if getattr(a, "they_asked", False):
         rec["they_asked"] = True
     if getattr(a, "allow_parallel", None):
@@ -1570,6 +1572,7 @@ def cmd_revise(a):
         core.settle(r)
         hours = card.get("deadline_hours") or cards.TYPES[card["type"]]["hours"]
         r["deadline"] = store.iso(core.target_deadline(store.now(), hours, r.get("target")))
+        r.pop("deadline_minutes", None)   # the new version's closing time is worked out again
         hold.restart(r)
         r["title"] = card["title"]
         r["card_dirty"] = True

@@ -148,3 +148,85 @@ def test_expiry_wording_clarifies_no_answer_is_not_a_no(target_env):
     assert "No answer is not a no" in multi_msg
     assert "ask again" in multi_msg
     assert "Don't resubmit" not in multi_msg
+
+
+HOLD = {"from": "2026-12-24T00:00-06:00", "to": "2026-12-28T00:00-06:00", "until": "2026-12-28T18:00-06:00"}
+UNTIL = datetime(2026, 12, 28, 18, 0, tzinfo=CT)
+
+
+@pytest.fixture
+def sweep(target_env, monkeypatch):
+    """Runs the hub's sweep over one saved card, at a time, with or without the hold; returns the card after it."""
+    base = config.settings()
+
+    def run(rec, at, hold=HOLD):
+        monkeypatch.setattr(config, "settings", lambda: {**base, **({"hold_over": hold} if hold else {})})
+        monkeypatch.setattr(store, "now", lambda: at.astimezone(timezone.utc))
+        monkeypatch.setattr(store, "all_records", lambda **kw: [rec])
+        hub = listener.Listener.__new__(listener.Listener)
+        monkeypatch.setattr(hub, "try_refresh", lambda *a, **kw: None)
+        monkeypatch.setattr(hub, "warn_unacknowledged", lambda rec: None)
+        monkeypatch.setattr(hub, "broadcast_return", lambda *a: None)
+        monkeypatch.setattr(config, "is_hub", lambda: True)
+        monkeypatch.setattr(listener.groups, "refresh", lambda records: [])
+        store.save(rec)
+        hub.sweep()
+        return store.load(rec["id"])
+    return run
+
+
+def _open(deadline, target=None, **card):
+    rec = _make_rec(target=target, created=datetime(2026, 12, 22, 9, 0, tzinfo=timezone.utc),
+                    deadline=deadline.astimezone(timezone.utc))
+    rec["events"] = [{"kind": "submitted", "at": rec["created"]}]
+    rec["versions"][0]["card"].update(card)
+    return rec
+
+
+def _closes(rec):
+    return store.parse(rec["deadline"]).astimezone(CT)
+
+
+@pytest.mark.parametrize("deadline, moves", [
+    (datetime(2026, 12, 23, 23, 59, 59, tzinfo=CT), False),
+    (datetime(2026, 12, 24, 0, 0, tzinfo=CT), True),
+    (datetime(2026, 12, 27, 23, 59, 59, tzinfo=CT), True),
+    (datetime(2026, 12, 28, 0, 0, tzinfo=CT), False),
+])
+def test_hold_over_moves_only_the_held_days(sweep, deadline, moves):
+    rec = sweep(_open(deadline), datetime(2026, 12, 23, 12, 0, tzinfo=CT))
+    assert _closes(rec) == (UNTIL if moves else deadline) and rec["card_dirty"] is moves
+    assert len(rec["events"]) == 1 and rec["outbox"] == [] and len(rec["versions"]) == 1
+
+
+def test_hold_over_reaches_a_card_the_sweep_finds_already_due(sweep):
+    due = datetime(2026, 12, 25, 9, 0, tzinfo=CT)
+    late = datetime(2026, 12, 25, 9, 1, tzinfo=CT)
+    assert sweep(_open(due), late)["status"] == "pending"
+    assert sweep(_open(due), late, hold=None)["status"] == "expired"
+
+
+def test_hold_over_leaves_a_closing_time_the_maker_set(sweep):
+    due, at = datetime(2026, 12, 25, 9, 0, tzinfo=CT), datetime(2026, 12, 23, 12, 0, tzinfo=CT)
+    assert _closes(sweep(_open(due, deadline_hours=72), at)) == due
+    assert _closes(sweep(dict(_open(due), deadline_minutes=4320), at)) == due
+
+
+def test_hold_over_holds_a_handed_cards_return(sweep):
+    due, back = datetime(2026, 12, 31, 17, 0, tzinfo=CT), datetime(2026, 12, 25, 13, 57, tzinfo=CT)
+
+    def handed(deadline, **card):
+        rec = _open(deadline, **card)
+        rec["also"] = [{"version": 1, "name": "Jordan", "user": "U_PARTNER", "at": rec["created"], "ts": "1.1", "channel": "D1",
+                        "sent_at": rec["created"], "handed": {"by": "U_FOUNDER", "at": rec["created"], "hours": 40},
+                        "return_at": store.iso(back)}]
+        return rec
+    rec = sweep(handed(due, deadline_hours=147), datetime(2026, 12, 25, 14, 0, tzinfo=CT))
+    assert store.parse(rec["also"][0]["return_at"]) == UNTIL and "returned_at" not in rec["also"][0] and _closes(rec) == due
+    assert "returned_at" in sweep(rec, UNTIL)["also"][0]
+    # A card its maker closes inside the held days still comes back first.
+    soon = sweep(handed(datetime(2026, 12, 26, 9, 0, tzinfo=CT), deadline_hours=147), datetime(2026, 12, 24, 14, 0, tzinfo=CT))
+    assert store.parse(soon["also"][0]["return_at"]) == back
+    # When the hub worked out both times, the approver still gets the card's usual 48 hours after it comes back.
+    both = sweep(handed(datetime(2026, 12, 27, 13, 57, tzinfo=CT)), datetime(2026, 12, 25, 14, 0, tzinfo=CT))
+    assert store.parse(both["also"][0]["return_at"]) == UNTIL and _closes(both) == datetime(2026, 12, 30, 18, 0, tzinfo=CT)
