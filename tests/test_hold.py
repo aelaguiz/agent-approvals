@@ -4,10 +4,11 @@ from datetime import timedelta
 from pathlib import Path
 
 import pytest
+from slack_sdk.errors import SlackApiError
 
 from approvals import cards, cli, config, core, digest, hold, listener, slackapi, store
 from samples import SAMPLES, SCREEN
-from test_deputy import APPROVER, as_session, be_deputy, call, to
+from test_deputy import APPROVER, as_session, be_deputy, call, press, to
 from test_kinds import slack  # noqa: F401 (a fixture)
 
 RID = "AP-0001"
@@ -145,16 +146,6 @@ def test_a_dry_run_call_shows_the_card(held):
     assert store.load(RID)["status"] == "pending" and len(held.sent["posts"]) == 1
 
 
-def test_a_post_whose_receipt_was_lost_is_not_made_twice(held, monkeypatch):
-    held()
-    call(RID, "--his", "--version", "1", "--why", "Yours.")
-    store.update(RID, hold.let_go)
-    root = {"ts": "99.1", "blocks": cards.card_blocks(store.load(RID), 1, "open")}
-    monkeypatch.setattr(slackapi, "history", lambda oldest, **kw: [root])
-    held.hub.release_held()
-    assert held.sent["posts"] == [] and store.load(RID)["thread_ts"] == "99.1"
-
-
 def test_a_card_withdrawn_before_its_post_is_not_posted(held, monkeypatch):
     held()
     call(RID, "--his", "--version", "1", "--why", "Yours.")
@@ -170,7 +161,7 @@ def test_a_card_withdrawn_after_slack_took_its_post_is_attached(held, monkeypatc
     held()
     call(RID, "--his", "--version", "1", "--why", "Yours.")
     store.update(RID, hold.let_go)
-    root = {"ts": "99.1", "blocks": cards.card_blocks(store.load(RID), 1, "open")}
+    root = {"ts": "99.1", "blocks": cards.mark_post(store.load(RID), cards.card_blocks(store.load(RID), 1, "open"))}
     as_session(monkeypatch, "sid-a", agent="Pricing")
     cli.main(["withdraw", RID, "Not needed."])
     monkeypatch.setattr(slackapi, "history", lambda oldest, **kw: [root])
@@ -329,3 +320,103 @@ def test_a_named_approver_hears_each_morning_what_was_approved_for_them(held, mo
     posts.clear()
     digest.tick(start.replace(hour=8, minute=1) + timedelta(days=2), target="lee")
     assert len(posts) == 1   # nothing approved since, so only the list
+
+
+def refuse(error, **more):
+    def post(*a, **kw):
+        raise SlackApiError("refused", {"ok": False, "error": error, **more})
+    return post
+
+
+def test_the_morning_summarys_undo_is_not_the_cards_post(held, monkeypatch):
+    held()
+    call(RID, "--his", "--version", "1", "--why", "Yours.")
+    summary = {"ts": "50.1", "blocks": [{"type": "actions", "block_id": "deputy-undo",
+                                         "elements": [cards.button("Undo", f"{RID}|1|pol_undo", "danger")]}]}
+    monkeypatch.setattr(slackapi, "history", lambda oldest, **kw: [summary])
+    held.hub.release_held()
+    assert len(held.sent["posts"]) == 1 and store.load(RID)["thread_ts"] == "100.1"
+
+
+def test_a_post_whose_receipt_was_lost_is_not_made_twice(held, monkeypatch):
+    held()
+    call(RID, "--his", "--version", "1", "--why", "Yours.")
+    monkeypatch.setattr(slackapi, "permalink", lambda ts, **kw: exec("raise KeyboardInterrupt"))   # the hub stops here
+    with pytest.raises(KeyboardInterrupt):
+        held.hub.release_held()
+    monkeypatch.setattr(slackapi, "permalink", lambda ts, **kw: "u")
+    monkeypatch.setattr(slackapi, "history", lambda oldest, **kw: [{"ts": "100.1", "blocks": held.sent["posts"][0]["blocks"]}])
+    held.hub.release_held()
+    assert len(held.sent["posts"]) == 1 and store.load(RID)["thread_ts"] == "100.1"
+
+
+@pytest.mark.parametrize("sample", SAMPLES)
+@pytest.mark.parametrize("mode", ["open", "final"])
+def test_every_kind_of_card_carries_its_own_mark(held, sample, mode):
+    rec = held(sample)
+    if mode == "final":
+        rec.update(status="approved", decision={"verdict": "approved", "by": "Sam", "at": store.iso(), "version": 1})
+    blocks = cards.card_blocks(rec, 1, mode)
+    marked = cards.mark_post(rec, blocks)
+    ids = [b["block_id"] for b in marked if b.get("block_id")]
+    assert cards.is_post_of(rec, {"blocks": marked}) and len(ids) == len(set(ids)) and len(marked) == len(blocks)
+    assert not cards.is_post_of(rec, {"blocks": blocks}) and not cards.is_post_of({"id": "AP-00012"}, {"blocks": marked})
+
+
+def test_a_card_slack_refuses_goes_back_to_its_agent_with_the_reason(held, monkeypatch):
+    held()
+    call(RID, "--his", "--version", "1", "--why", "Yours.")
+    posted = slackapi.post
+    monkeypatch.setattr(slackapi, "post", refuse("invalid_blocks", errors=["must be less than 3001 characters [json-pointer:/blocks/2/text]"]))
+    held.hub.release_held()
+    rec, told = store.load(RID), to(RID)[-1]
+    assert rec["status"] == "bounced" and "to_post" not in rec and not hold.ready(rec)
+    assert "invalid_blocks; must be less than 3001" in told["text"] and f"approvals revise {RID}" in told["text"]
+    held.hub.release_held()
+    assert len(to(RID)) == 1
+    monkeypatch.setattr(slackapi, "post", posted)
+    held(revise=True, changes="Shorter.", answers="correction: it was too long for Slack.")
+    call(RID, "--his", "--version", "2", "--why", "Yours.")
+    held.hub.release_held()
+    assert store.load(RID)["thread_ts"] and len(held.sent["posts"]) == 1
+
+
+def test_a_refused_card_that_was_already_answered_keeps_its_answer(held, monkeypatch):
+    held()
+    call(RID, "--his", "--version", "1", "--why", "Yours.")
+    store.update(RID, hold.let_go)
+    press(RID, "approve")
+    monkeypatch.setattr(slackapi, "post", refuse("msg_blocks_too_long"))
+    held.hub.release_held()
+    rec = store.load(RID)
+    assert rec["status"] == "approved" and not hold.ready(rec) and "answer already on it stands" in to(RID)[-1]["text"]
+
+
+@pytest.mark.parametrize("post", [refuse("service_unavailable"), refuse("invalid_auth"), refuse("channel_not_found"),
+                                  lambda *a, **kw: exec("raise TimeoutError")])
+def test_an_outage_is_retried(held, monkeypatch, post):
+    held()
+    call(RID, "--his", "--version", "1", "--why", "Yours.")
+    monkeypatch.setattr(slackapi, "post", post)
+    held.hub.release_held()
+    rec = store.load(RID)
+    assert rec["to_post"] and rec["status"] == "pending" and not to(RID)
+
+
+def test_a_picture_still_processing_is_retried_and_a_ready_one_is_not(held, monkeypatch):
+    held("creative", gallery=[{"label": "The end card", "image": SCREEN}])
+    call(RID, "--his", "--version", "1", "--why", "A new ad.")
+    monkeypatch.setattr(slackapi, "post", refuse("invalid_blocks"))
+    asked, info = [], {}
+
+    class Client:
+        def files_info(self, file):
+            asked.append(file)
+            return {"file": info}
+    monkeypatch.setattr(slackapi, "client", Client)
+    held.hub.release_held()
+    assert store.load(RID)["to_post"] and asked
+    info["original_w"] = 800
+    held.hub.post_after.clear()
+    held.hub.release_held()
+    assert store.load(RID)["status"] == "bounced"
