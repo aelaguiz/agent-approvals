@@ -124,6 +124,12 @@ def test_a_card_that_closes_soon_waits_half_its_time(held, monkeypatch):
     assert len(held.sent["posts"]) == 1
 
 
+def test_a_closing_time_in_minutes_is_kept_on_the_card_until_its_next_version(held):
+    assert held(args=("--deadline-minutes", "10"))["deadline_minutes"] == 10
+    call(RID, "--bounce", "--version", "1", "--why", "Say what it costs.")
+    assert "deadline_minutes" not in held(revise=True, changes="Costs added.", answers="correction: the cost was missing.")
+
+
 def test_an_answer_from_the_dashboard_ends_the_hold(held):
     held()
     store.update(RID, lambda r: core.take_replies(r, [(None, "What does it cost?")], by=APPROVER))

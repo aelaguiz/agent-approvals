@@ -970,6 +970,10 @@ class Listener:
                 if store.update(rec["id"], core.stretch_target_deadline_if_needed):
                     rec = store.load(rec["id"])
                     log.info("extended targeted card %s deadline to %s", rec["id"], rec["deadline"])
+            if any(core.held_over(rec)):
+                if store.update(rec["id"], core.hold_over_if_needed):
+                    rec = store.load(rec["id"])
+                    log.info("held %s over: closes %s", rec["id"], rec["deadline"])
             if rec["status"] in ("pending", "question") and store.parse(rec["deadline"]) <= store.now():
                 if store.record():
                     self.give_own(rec, "expire", f"expire:{rec['id']}:{rec['deadline']}")
