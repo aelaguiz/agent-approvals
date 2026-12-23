@@ -1177,6 +1177,19 @@ def test_a_yes_a_teammate_already_gave_is_recorded_as_theirs(team, hub, record, 
     assert core.answerer(rec, rec["decision"]) == "Riley"
 
 
+def test_a_teammate_the_deputy_added_is_recorded_before_their_copy_goes_and_never_gets_it(team, hub, record, slack, monkeypatch):
+    card()
+    carried(hub, record, "call:his", via="deputy", words="Riley's to answer.", detail={"live": True, "also": "riley"})
+    assert not latest()[1].get("sent_at")
+    rec = store.load(RID)
+    assert core.record_answer(rec, "approved", "Yes you can send that", "https://example.com/1", said_by=USER) == "ok"
+    store.save(rec)
+    assert core.answerer(rec, rec["decision"]) == "Riley" and "Riley" in to(RID)[-1]["text"]
+    monkeypatch.setattr(store, "now", lambda: NOW + timedelta(hours=6))
+    hub.sweep()
+    assert latest()[1].get("skipped") and not slack.opens
+
+
 def test_a_teammate_who_cant_answer_the_card_cant_be_recorded_as_its_answer(hub):
     rec = card()
     assert core.record_answer(rec, "approved", "Yes", "agent chat", said_by=USER) == "only Sam can answer this card"

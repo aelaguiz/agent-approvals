@@ -733,10 +733,12 @@ def row(rec, part):
 
 def record_answer(rec, verdict, words, where, part=None, choice=None, *, by_owner=False, said_by=None):
     """An answer given somewhere else, as an agent records it (`approvals record`), on the newest version: 'ok', or
-    why it wasn't recorded. It's the approver's unless said_by names a teammate who can answer this card, by Slack
-    user. In a Slack thread or on the pod dashboard, a teammate's newest reply on that version is the answer."""
+    why it wasn't recorded. It's the approver's unless said_by names, by Slack user, a teammate who can answer this
+    card or whom the deputy has added to it, sent or still waiting for their working hours. In a Slack thread or on the pod dashboard, a teammate's newest reply on that version is the answer."""
     n = len(rec["versions"])
-    if said_by and not can_answer(rec, said_by):
+    send = cards.also_on(rec, n) or {}
+    added = send.get("user") == said_by and not any(send.get(k) for k in ("returned_at", "handed_back_at", "skipped"))
+    if said_by and not added and not can_answer(rec, said_by):
         return f"only {who(rec)} can answer this card"
     by = said_by or who(rec)
     where_l = (where or "").strip().lower()

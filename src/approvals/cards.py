@@ -1139,9 +1139,8 @@ def teammate(rec, answer):
     for send in reversed(rec.get("also", [])):
         if send["version"] != n or send["user"] != by:
             continue
-        start = send["at"] if send.get("handed") else send.get("sent_at")
         closed = send.get("closed_at")
-        if start and (not at or at >= datetime.fromisoformat(start)) and (
+        if (not at or at >= datetime.fromisoformat(send["at"])) and (
                 not closed or at and at <= datetime.fromisoformat(closed)):
             return send["name"]
     if by:
