@@ -372,11 +372,11 @@ def history_records(agent=None, type=None, since=None, limit=20, calls=False):
     return h.history(agent, type, since, limit, calls) if h else local_history(agent, type, since, limit, calls)
 
 
-def corrections(card_type):
-    """The open corrections for a card type, each {"id", "title", "says"} as its writer wrote it, from the pod
-    dashboard's record; none where no record keeps the cards."""
+def learnings(card_type):
+    """What the leaders have taught agents, each {"id", "title", "says"}, from the pod dashboard's record; none where no
+    record keeps the cards. The address it is read at still says corrections."""
     h = hub_client()
-    return h.corrections(card_type) if h else local_corrections(card_type)
+    return h.learnings(card_type) if h else local_learnings(card_type)
 
 
 def names(days, *, channel=None, test=False, exclude=None):
@@ -501,22 +501,21 @@ def set_reviewer(rv):
         local_set_reviewer(rv)
 
 
-def deputy():
-    """The one session that hears every card and makes its own call on each, as
-    {"reach", "live", "test", "since", "live_since"}, or None. A standing deputy also has its registered "actor".
-    live: its approve is the approver's yes. Kept in the
-    record when the record holds the cards."""
+def deputy(target=None):
+    """The one session that hears every card addressed to this leader (None: the default approver) and makes its own
+    call on each, as {"reach", "live", "test", "since", "live_since"}, or None. A standing deputy also has its
+    registered "actor". live: its approve is the leader's yes. Kept in the record when the record holds the cards."""
     h = hub_client()
-    return h.deputy() if h else local_deputy()
+    return h.deputy(target) if h else local_deputy(target)
 
 
-def set_deputy(d):
-    """d None: nobody is the deputy."""
+def set_deputy(d, target=None):
+    """d None: this leader has no deputy."""
     h = hub_client()
     if h:
-        h.set_deputy(d)
+        h.set_deputy(d, target)
     else:
-        local_set_deputy(d)
+        local_set_deputy(d, target)
 
 
 def keeps_answers():
@@ -847,8 +846,8 @@ def local_names(days, *, channel=None, test=False, exclude=None):
     return list(names.values())
 
 
-def local_corrections(card_type):
-    return record().corrections(card_type) if record() else []
+def local_learnings(card_type):
+    return record().learnings(card_type) if record() else []
 
 
 def local_delete(rid):
@@ -893,16 +892,23 @@ def local_set_reviewer(rv):
         core.requeue_role("reviewer")
 
 
-def local_deputy():
-    return record().who()["deputy"] if record() else _read_role(config.DEPUTY)
+def local_deputies():
+    """Every deputy, keyed by the card target it answers for, "" being the default approver's."""
+    return record().who()["deputies"] if record() else _read_role(config.DEPUTY) or {}
 
 
-def local_set_deputy(d):
-    prev = _role_session(local_deputy())
+def local_deputy(target=None):
+    return local_deputies().get(target or "")
+
+
+def local_set_deputy(d, target=None):
+    prev = _role_session(local_deputy(target))
     if record():
-        record().set_deputy(d)
+        record().set_deputy(d, target)
     else:
-        _write_role(config.DEPUTY, d)
+        with locked():
+            deputies = {**local_deputies(), target or "": d}
+            _write_role(config.DEPUTY, {key: role for key, role in deputies.items() if role} or None)
     if (sid := _role_session(d)) and sid != prev:
         from . import core
         core.requeue_role("deputy")
@@ -968,8 +974,8 @@ def local_inbox_count(session_id):
     """Count undelivered answers for a recorded session id without handing any out."""
     from . import core
     families = local_forks()
-    roles = {to: bool(role) and session_id == role["reach"].get("session_id")
-             for to, role in (("reviewer", local_reviewer()), ("deputy", local_deputy()))}
+    here = lambda role: bool(role) and session_id == role["reach"].get("session_id")
+    reviews, deputies = here(local_reviewer()), local_deputies()
     count = 0
     for rec in local_all(shared=True):
         r = rec.get("reach") or {}
@@ -978,7 +984,8 @@ def local_inbox_count(session_id):
         count += sum(1 for i in rec.get("outbox", [])
                      if not i.get("delivered_at") and not i.get("seen_by_agent") and not i.get("job_decision_obsolete_at")
                      and not core.suppressed(rec, i)
-                     and (roles.get(i["to"], False) if i.get("to") else own))
+                     and (own if not i.get("to") else reviews if i["to"] == "reviewer"
+                          else here(deputies.get(rec.get("target") or ""))))
     return count
 
 
@@ -1276,13 +1283,13 @@ class Record:
         self.call("POST", f"/api/pod/cards/answers/{answer_id}/refused", {"words": words})
 
     def who(self):
-        """Who decides, the team and the deputy, in the shape of the hub's settings (with "team_order")."""
+        """Who decides, the team and the deputies, in the shape of the hub's settings (with "team_order")."""
         return self.call("GET", "/api/pod/cards/who")[1]
 
-    def set_deputy(self, d):
-        self.call("PUT", "/api/pod/cards/deputy", {"deputy": d})
+    def set_deputy(self, d, target=None):
+        self.call("PUT", "/api/pod/cards/deputy", {"deputy": d, **({"target": target} if target else {})})
 
-    def corrections(self, card_type):
+    def learnings(self, card_type):
         code, body = self.call("GET", f"/api/pod/cards/corrections/{quote(card_type, safe='')}")
         if code != 200:
             raise StoreError(f"the record ({self.url}) runs a version without corrections; update it first")
@@ -1342,62 +1349,6 @@ class Record:
             raise StoreError(f"the record refused POST /api/pod/cards/alarm: {code} {body}")
         return body
 
-    def _policy_call(self, path, payload):
-        """POST to /api/pod/agent/policies/* carrying X-Agent-Token (POD_DASHBOARD_AGENT_TOKEN) and X-Hub-Token."""
-        headers = {
-            "X-Hub-Token": self.token,
-            "X-Agent-Token": os.environ.get("POD_DASHBOARD_AGENT_TOKEN") or self.token,
-            "Content-Type": "application/json",
-            "User-Agent": "agent-approvals/1.0",
-        }
-        req = urllib.request.Request(f"{self.url}{path}", data=json.dumps(payload).encode(), headers=headers, method="POST")
-        try:
-            with urllib.request.urlopen(req, timeout=HUB_TIMEOUT) as r:
-                status, raw = r.status, r.read()
-        except urllib.error.HTTPError as e:
-            status, raw = e.code, e.read()
-        except (urllib.error.URLError, OSError) as e:
-            raise StoreError(f"the record ({self.url}) didn't answer {path}: {e}")
-        try:
-            body = json.loads(raw) if raw else {}
-        except ValueError:
-            body = None
-        if not isinstance(body, dict):
-            if status == 200:
-                raise StoreError(f"The record returned an invalid response for {path}.")
-            body = {"error": raw.decode("utf-8", "replace")}
-        return status, body
-
-    def verify_policy(self, pol_id, pol_version=None, *, card_id=None, card_version=None, deputy_member=None):
-        """Verify live in the record via POST /api/pod/agent/policies/verify-auto."""
-        payload = {"card_id": card_id, "card_version": card_version, "pol_id": pol_id,
-                   "pol_version": pol_version, "deputy_member": deputy_member}
-        code, body = self._policy_call("/api/pod/agent/policies/verify-auto", {k: v for k, v in payload.items() if v is not None})
-        if code in (403, 409):
-            raise Refused((body or {}).get("error") or (body or {}).get("reason") or f"Policy {pol_id} refused ({code}).")
-        if code != 200:
-            raise StoreError((body or {}).get("error") or f"Policy {pol_id} verification failed ({code}).")
-        if body.get("allowed") is not True:
-            raise Refused(body.get("reason") or f"The record did not verify policy {pol_id} for auto-approval.")
-        return body
-
-    def demote_policy(self, pol_id, card_id, reason, *, card_version=None, pol_version=None, by=None, by_user=None, turning_edge=None):
-        """Synchronously demote pol_id to demoted_paused via POST /api/pod/agent/policies/undo (RQ-1721 A4)."""
-        payload = {"card_id": card_id, "card_version": card_version, "pol_id": pol_id,
-                   "pol_version": pol_version, "reason": reason}
-        if by_user:
-            payload["by_user"] = by_user
-        elif by:
-            payload["by_member"] = by
-        if turning_edge:
-            payload["turning_edge"] = turning_edge
-        code, body = self._policy_call("/api/pod/agent/policies/undo", payload)
-        if code in (404, 409):
-            raise Refused((body or {}).get("error") or f"The decision for {card_id} changed.")
-        if code != 200:
-            raise StoreError((body or {}).get("error") or f"Synchronous demotion of {pol_id} failed ({code}).")
-        return body
-
     def put_file(self, name, data, length=None):
         """Keep one picture or video, named by its sha256 and extension; True when the record has it."""
         if length is None:
@@ -1423,20 +1374,3 @@ class _RecordAsHub:
 
     def put(self, rec, rev, media=None):
         return record().put(rec, rev, media) is not None
-
-
-def verify_policy(pol_id, pol_version=None, *, card_id=None, card_version=None, deputy_member=None):
-    """Module-level policy gate delegating to the live Record when configured."""
-    rec = record()
-    if rec is None:
-        return None
-    return rec.verify_policy(pol_id, pol_version, card_id=card_id, card_version=card_version, deputy_member=deputy_member)
-
-
-def demote_policy(pol_id, card_id, reason, *, card_version=None, pol_version=None, by=None, by_user=None, turning_edge=None):
-    """Module-level synchronous 1-strike Undo demotion delegating to the live Record."""
-    rec = record()
-    if rec is None:
-        return None
-    return rec.demote_policy(pol_id, card_id, reason, card_version=card_version, pol_version=pol_version,
-                             by=by, by_user=by_user, turning_edge=turning_edge)

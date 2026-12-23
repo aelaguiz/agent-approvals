@@ -14,15 +14,15 @@ def test_feature_is_first_class_card_type_and_in_primitive_check_types():
     assert section.startswith("## feature\n")
 
 
-def test_guide_feature_loads_feature_corrections_and_visual_check(monkeypatch, capsys):
+def test_guide_feature_loads_learnings_and_visual_check(monkeypatch, capsys):
     monkeypatch.setattr(cli, "_prep_seat", lambda explicit=None: "feature-lead")
     monkeypatch.setattr(store, "record_prep_run", lambda *a, **kw: None)
     monkeypatch.setattr(
         store,
-        "corrections",
+        "learnings",
         lambda card_type: [
             {
-                "id": "C-900",
+                "id": "LN-900",
                 "title": "Show today beside proposed on real rendered screens",
                 "says": "Always attach real rendered screens beside today's screen.",
             }
@@ -32,7 +32,7 @@ def test_guide_feature_loads_feature_corrections_and_visual_check(monkeypatch, c
     )
     cli.cmd_guide(types.SimpleNamespace(type="feature"))
     out = capsys.readouterr().out
-    assert "C-900" in out
+    assert "LN-900" in out
     assert "## feature" in out
     assert "Visual surface check (PROC-152)" in out
     assert reader.GUIDE_PRIMITIVE_QUESTIONS in out

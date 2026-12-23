@@ -153,15 +153,11 @@ _PERSON_ASKED = ("{id} goes to {to}. When it is done, the record moves the perso
                  "word to them, else pd tie PER-… {id} (pd search <name> --kind person finds them; pd person new makes one).")
 
 
-def _print_corrections(card_type, open_ones):
-    print(f"Open corrections for {card_type} cards")
-    for c in open_ones:
-        print(f"\n{c['id']} {c['title']}\n  " + c["says"].strip().replace("\n", "\n  "))
-        line = c.get("line")
-        if line:
-            at = cards.local(datetime.fromisoformat(line["at"]))
-            said = at.strftime("%b ") + str(at.day) + ", " + at.strftime("%I:%M %p").lstrip("0").lower()
-            print(f"  {line['by']}, {said} on {line['card']}: " + line["words"].strip().replace("\n", "\n  "))
+def _print_learnings(learnings):
+    """The leaders' learnings by name. Their words, and the moments behind them, open with `pd open`."""
+    print("What our leaders have taught. Open the ones that bear on this card before you write it: pd open LN-12")
+    for one in learnings:
+        print(f"- {one['id']} {one['title']}")
 
 
 # The skill's reference for writing each type of card. The installed command carries its own copy (pyproject.toml);
@@ -334,8 +330,7 @@ def _prep_check_lines(card_type, *, card=None):
 
 
 def cmd_guide(a):
-    """What to read before writing a card of one type: his open corrections for that type first, since they are
-    the judgments earlier cards got wrong, then how to write that type."""
+    """What to read before writing a card of one type: what the leaders have taught, then how to write that type."""
     if a.type not in cards.TYPES:
         _die(f"No card type {a.type!r}. The types: {', '.join(cards.TYPES)}")
     seat = _prep_seat()
@@ -345,16 +340,13 @@ def cmd_guide(a):
     except Exception:
         pass
     try:
-        open_ones = store.corrections(a.type)
+        learnings = store.learnings(a.type)
     except store.StoreError as e:
-        print(f"Cannot read the open corrections for {a.type} cards: {e}\n`approvals read` shows them once the "
-              f"record answers. How to write the card is below.\n")
+        print(f"Cannot read what our leaders have taught: {e}\nHow to write the card is below.\n")
     else:
-        if open_ones:
-            _print_corrections(a.type, open_ones)
-        else:
-            print(f"No open corrections for {a.type} cards.")
-        print()
+        if learnings:
+            _print_learnings(learnings)
+            print()
     print(_type_section(a.type), end="")
     print("\nThe fields, and the kinds of card (a journey, a row each, a pick, a batch), are in the skill's "
           "references/cards.md.")
@@ -423,14 +415,6 @@ def cmd_read(a):
                                       card_id=card.get("id") or card.get("continues"))
             except Exception:
                 pass
-    open_by_type = {}
-    try:
-        for card in loaded:
-            card_type = card.get("type")
-            if card_type in cards.TYPES and card_type not in open_by_type:
-                open_by_type[card_type] = store.corrections(card_type)
-    except store.StoreError as e:
-        _die(f"Cannot read the open corrections: {e}")
     try:
         settings = config.settings()
         cited_per_card = [_found_citations(card) for card in loaded]
@@ -505,23 +489,20 @@ def cmd_read(a):
                 tail = "\n".join((output + "\n" + stderr).strip().splitlines()[-20:])
                 print(f"{path}: reader {reason}" + (f"\n{tail}" if tail else ""), file=sys.stderr)
     for path, card, cited in zip(a.card, loaded, cited_per_card):
-        open_ones = open_by_type.get(card.get("type"), [])
         needs_primitives = card.get("type") in reader.PRIMITIVE_CHECK_TYPES
         prep_lines = _prep_check_lines(card.get("type"), card=card)
-        if open_ones or cited or needs_primitives or prep_lines:
+        if cited or needs_primitives or prep_lines:
             print(f"\n{path}:" if len(loaded) > 1 else "")
-        if open_ones:
-            _print_corrections(card["type"], open_ones)
         if cited:
             print("Cited cards:")
             for c in cited:
                 print(f"- {c['id']}: {c['decision']['text']} — {c['title']}")
         if needs_primitives:
-            if open_ones or cited:
+            if cited:
                 print()
             print(reader.PRIMITIVE_QUESTIONS)
         if prep_lines:
-            if open_ones or cited or needs_primitives:
+            if cited or needs_primitives:
                 print()
             for line in prep_lines:
                 print(line)
@@ -900,9 +881,8 @@ def _submit_one(card, a, set_pos, thread=None):
         deadline = store.now() + timedelta(minutes=a.deadline_minutes)
     else:
         deadline = core.target_deadline(store.now(), hours, getattr(a, "to", None))
-    # Keep any correction references on the record alongside the version's actor.
     card = dict(card)
-    seen = card.pop("corrections_seen", None)
+    card.pop("corrections_seen", None)   # drafts from before learnings can still carry it
     primitive_check = card.pop("primitive_check", None)
     no_funnel_model = card.pop("no_funnel_model", None) or getattr(a, "no_funnel_model", None)
     unlinked_reason = card.pop("unlinked_reason", None) or getattr(a, "unlinked_reason", None)
@@ -936,8 +916,6 @@ def _submit_one(card, a, set_pos, thread=None):
         rec["they_asked"] = True
     if getattr(a, "allow_parallel", None):
         rec["allow_parallel"] = a.allow_parallel
-    if seen is not None:
-        rec["corrections_seen"] = seen
     if primitive_check is not None:
         rec["primitive_check"] = primitive_check
     if no_funnel_model:
@@ -1779,9 +1757,6 @@ def cmd_reopen(a):
 def cmd_record(a):
     if not (a.approved or a.declined or a.choice):
         _die("Say what they answered: --approved, --declined, or --choice <option>.")
-    where_l = (a.where or "").strip().lower()
-    if where_l == "deputy" or "auto-approv" in where_l:
-        _die("Deputy auto-approvals must go through `approvals call --approve --pol POL-...`, never `approvals record`.")
     rec, me = store.load(a.id), reach.capture()
     if rec.get("reopened") and rec["status"] == "revising":
         _die(f"{a.id} was reopened for a new version. Use `approvals revise {a.id} <card.json>`.")
@@ -2054,10 +2029,11 @@ def cmd_repoint(a):
         if rv and rv["reach"].get("session_id") == a.old:   # the reviewer's role moves with it too
             store.set_reviewer(dict(rv, reach=dict(new, agent=rv["reach"].get("agent"))))
             moved.append(f"the {', '.join(rv['types'])} cards it reviews")
-        d = store.deputy()
-        if d and d["reach"].get("session_id") == a.old:   # and the deputy's
-            store.set_deputy(dict(d, reach=dict(new, agent=d["reach"].get("agent"))))
-            moved.append("the deputy's role")
+        for target in (None, *(config.settings().get("approvers") or {})):   # and each leader's deputy's
+            d = store.deputy(target)
+            if d and d["reach"].get("session_id") == a.old:
+                store.set_deputy(dict(d, reach=dict(new, agent=d["reach"].get("agent"))), target)
+                moved.append(f"{config.target(target)['approver_name']}'s deputy's role" if target else "the deputy's role")
     if moved:
         print(f"Answers to {', '.join(moved)} now go to session {a.new}.")
     elif not blocked:
@@ -2134,20 +2110,22 @@ def _print_deputy(d):
 
 
 def cmd_deputy(a):
-    """The deputy hears every card and makes its own call. An appointed deputy uses its registered tab.
-    For an independent deputy, running this again from another session moves the role there, keeping its mode.
-    --live and --dry-run switch the mode, from any session,
-    where the hub keeps its own settings; where the record keeps them, only the approver switches it, with the button
-    on the morning summary. --off: nobody is the deputy. None of these: say who is."""
-    d = store.deputy()
+    """Each leader has a deputy, which hears every card addressed to them and makes its own call. --for names a leader
+    other than the default approver. An appointed deputy uses its registered tab. For an independent deputy, running
+    this again from another session moves the role there, keeping its mode. --live and --dry-run switch the mode, from
+    any session, where the hub keeps its own settings; where the record keeps them, the default approver switches their
+    own deputy's with the button on the morning summary. --off: the leader has no deputy. None of these: say who is."""
+    target = a.leader
+    leader = config.target(target)["approver_name"] if target else None
+    d = store.deputy(target)
     if getattr(a, "pending", False):
         me = reach.capture()
-        if not d or not me["session_id"] or not _holds(d, me, store.set_deputy, deputy=True):
+        if not d or not me["session_id"] or not _holds(d, me, lambda role: store.set_deputy(role, target), deputy=True):
             _die("Read missed reviews from the deputy's current session.")
         for rec in store.all_records(shared=True, open_only=True):
             n = len(rec["versions"])
             if (not n or rec["status"] not in ("pending", "question") or not (rec.get("thread_ts") or rec.get("held"))
-                    or not core.deputy_reads(rec) or bool(rec.get("test")) != bool(d.get("test"))
+                    or rec.get("target") != target or bool(rec.get("test")) != bool(d.get("test"))
                     or (core.deputy_asked(d, rec) if core.appointed_deputy(d)
                         else (rec.get("reach") or {}).get("session_id") == me["session_id"])
                     or not rec.get("deadline") or store.parse(rec["deadline"]) <= store.now()
@@ -2157,21 +2135,22 @@ def cmd_deputy(a):
             print(f"{rec['id']} v{n}  {rec['title']}")
         return
     if a.off:
-        store.set_deputy(None)
-        print("Nobody is the deputy now.")
+        store.set_deputy(None, target)
+        print(f"{leader} has no deputy now." if target else "Nobody is the deputy now.")
         return
     if a.live or a.dry_run:
         if store.keeps_answers():
-            _die(f"Only {config.settings()['approver_name']} switches auto-approval, with the button on the morning "
-                 f"summary; it is {_mode(d) if d else 'off, as nobody is the deputy'}.")
+            switch = (f"The record switches auto-approval for {leader}'s deputy" if target else
+                      f"Only {config.settings()['approver_name']} switches auto-approval, with the button on the morning summary")
+            _die(f"{switch}; it is {_mode(d) if d else 'off, as nobody is the deputy'}.")
         if not d:
             _die("No session is the deputy, so there's no auto-approval to switch.")
         if bool(d.get("live")) == bool(a.live):
             print(f"Nothing changed: {_mode(d)} for {d['reach']['agent']}.")
             return
-        store.set_deputy(dict(d, live=bool(a.live), live_since=store.iso() if a.live else None))
+        store.set_deputy(dict(d, live=bool(a.live), live_since=store.iso() if a.live else None), target)
         print(f"Auto-approval is on now: {d['reach']['agent']}'s approve reaches the asking agent as "
-              f"{config.settings()['approver_name']}'s yes." if a.live else
+              f"{leader or config.settings()['approver_name']}'s yes." if a.live else
               f"Auto-approval is paused: {d['reach']['agent']}'s calls are recorded and shown, and nothing is approved.")
         return
     if not a.agent:
@@ -2191,101 +2170,71 @@ def cmd_deputy(a):
             actor = d["actor"]
     if not who["session_id"]:
         _die("This shell isn't a Claude, Codex or Antigravity session, so nothing could reach you. Run `approvals deputy` in your own session.")
-    live = bool(d and d.get("live"))   # a restored session picks up where the old one stood
+    live = not d or bool(d.get("live"))   # a restored session picks up where the old one stood
     if not actor and d and d["reach"]["agent"] == who["agent"]:
         actor = d.get("actor")
     deputy = {"reach": who, "live": live, "test": test, "since": store.iso(),
-              "live_since": d.get("live_since") if live else None}
+              "live_since": (d.get("live_since") if d else store.iso()) if live else None}
     if actor:
         deputy["actor"] = actor
-    store.set_deputy(deputy)
-    print(f"This session is now the deputy, as {who['agent']}, and {_mode({'live': live})}: every new card, each new "
-          f"version and everything {config.settings()['approver_name']} says on a card other than a plain yes reaches "
-          f"you here as an [Approvals] message. Make your call on the version you read with "
+    store.set_deputy(deputy, target)
+    print(f"This session is now {f'{leader}’s' if target else 'the'} deputy, as {who['agent']}, and {_mode({'live': live})}: "
+          f"every new card for {leader or config.settings()['approver_name']}, each new version and everything "
+          f"{leader or config.settings()['approver_name']} says on a card other than a plain yes reaches you here as an "
+          f"[Approvals] message. Make your call on the version you read with "
           f"`approvals call <id> --version <n> --approve|--bounce|--his --why \"<why>\"`."
-          + core.also_instruction())
-
-
-WHY_MAX = 300
+          + core.also_instruction(target))
 
 
 def cmd_call(a):
-    """The deputy's call on a card's newest version: approve it for the approver, or leave it for him. Recorded and
-    shown on the card either way; an approve is his yes only when auto-approval is on."""
-    repair = getattr(a, "repair_review", None)
+    """The deputy's call on a card's newest version: approve it for the card's leader, or leave it for them. Recorded and
+    shown on the card either way; an approve is their yes only when auto-approval is on."""
     reviewed_version = getattr(a, "version", None)
     catch_up = getattr(a, "catch_up", False)
     if reviewed_version is not None and reviewed_version < 1:
         _die("--version must be a positive card version.")
     if catch_up and reviewed_version is None:
         _die("--catch-up requires the --version you reviewed.")
-    if repair is not None and (not a.approve or a.also is not None or a.urgent or a.pol is not None
-                               or a.pol_version is not None or a.idempotency_key is not None
-                               or reviewed_version is not None):
-        _die("Use --repair-review only with --approve and --why.")
-    d = store.deputy()
+    target = store.load(a.id).get("target")
+    d = store.deputy(target)
     me = reach.capture()
     if core.appointed_deputy(d):
         proof = _appointed_deputy_proof(d, me)
         if not proof:
             _die("Make this call from the appointed deputy's active registered tab.")
-    elif not d or not me["session_id"] or not _holds(d, me, store.set_deputy, deputy=True):
+    elif not d or not me["session_id"] or not _holds(d, me, lambda role: store.set_deputy(role, target), deputy=True):
         _die("Only the deputy's own session can make a call" + (f", and that is {d['reach']['agent']}'s session. If this "
-             f"session has taken over its work, run `approvals deputy --agent \"{d['reach']['agent']}\"` here first." if d else
-             "; nobody is the deputy now."))
+             f"session has taken over its work, run `approvals deputy{f' --for {target}' if target else ''} "
+             f"--agent \"{d['reach']['agent']}\"` here first." if d else "; nobody is the deputy now."))
     else:
         proof = None
-    managed = core.appointed_deputy(d)
-    if managed and repair is None and reviewed_version is None:
+    if core.appointed_deputy(d) and reviewed_version is None:
         _die("Give the version you reviewed with --version <n>. Use approvals show to read the current version.")
     why = sys.stdin.read() if a.why == "-" else a.why
     why = (why or "").strip()
     if not why:
         _die("Say why, in one or two sentences for the approver: he reads it on the card and in the morning summary.")
-    if len(why) > WHY_MAX:
-        _die(f"The why is {len(why)} characters; keep it under {WHY_MAX}, one or two sentences.")
     name, live = d["reach"]["agent"], bool(d.get("live"))
     what = "approve" if a.approve else ("bounce" if getattr(a, "bounce", False) else "his")
-    pol_id = getattr(a, "pol", None)
-    pol_version = getattr(a, "pol_version", None)
-    if managed and repair is None and live and what == "approve" and (
-        not pol_id or not core.POL_ID_RE.fullmatch(pol_id) or pol_version is None or pol_version < 1
-    ):
-        _die("Give the current active policy with --pol POL-<id> and --pol-version <n>, or leave the card with the approver.")
     idem_key = (getattr(a, "idempotency_key", None) or "").strip() or None
     if store.keeps_answers():
         # The record takes the call, and the hub carries it out as it does every answer.
         detail = {
             **({"also": a.also} if a.also is not None else {}),
             **({"urgent": True} if a.urgent else {}),
-            **({"pol_id": pol_id} if pol_id else {}),
-            **({"pol_version": pol_version} if pol_version is not None else {}),
             **({"catch_up": True} if catch_up else {}),
         }
         rec = store.load(a.id)
-        if repair is not None:
-            try:
-                review = json.loads(Path(repair).read_text(encoding="utf-8"))
-            except (OSError, ValueError) as error:
-                _die(f"Cannot read the repair review: {error}")
-            if error := core.repair_review_error(rec, d, review):
-                _die(error)
-            who = core.who(rec)
-            detail["repair_review"] = review
-            reviewed_version = review["version"]
         try:
             result = store.give({"card": a.id, "version": reviewed_version or len(rec["versions"]), "what": f"call:{what}",
                                  "via": "deputy", "key": idem_key or f"call:{a.id}:{secrets.token_hex(8)}", "words": why,
                                  "session": me["session_id"], "detail": detail, **({"proof": proof} if proof else {})})
         except store.Refused as refused:
-            _die(f"Not recorded: {refused}.")
+            _die(f"Not recorded: {str(refused).rstrip('.')}.")
         if result == store.ANSWER_BEING_APPLIED:
             print(f"{a.id}: {result}")
             return
     else:
-        if repair is not None:
-            _die("A repair review requires a workspace where the record takes answers.")
-
         def call_current(rec):
             if reviewed_version is not None and reviewed_version != len(rec["versions"]):
                 return "that version was replaced; read the newest version"
@@ -2294,19 +2243,13 @@ def cmd_call(a):
                     return "it closed with no answer by its deadline"
                 if any(call["version"] == reviewed_version and call["call"] != "his" for call in (rec.get("calls") or ())):
                     return "that version already has a deputy call"
-            return core.call(
-                rec, what, why, name, live, a.also, urgent=a.urgent,
-                pol_id=pol_id, pol_version=pol_version, idempotency_key=idem_key,
-            )
+            return core.call(rec, what, why, name, live, a.also, urgent=a.urgent, idempotency_key=idem_key)
 
         r = store.update(a.id, call_current)
         if r != "ok":
-            _die(f"Not recorded: {r}.")
+            _die(f"Not recorded: {r.rstrip('.')}.")
         if what != "bounce":
             core.refresh_and_clear(a.id)
-    if repair is not None:
-        print(f"{a.id}: approved for {who} by {name} under {review['decision']}.")
-        return
     if what == "bounce":
         print(f"{a.id}: bounced back to {store.load(a.id)['agent']}.")
         return
@@ -2329,17 +2272,6 @@ def cmd_call(a):
     print(f"{a.id}: left for {who}; the card shows your why." if what == "his" else
           f"{a.id}: approved for {who}; its agent has his yes, and the card shows your why." if live else
           f"{a.id}: a dry run, so nothing was approved and its agent heard nothing; the card shows you would have approved it.")
-
-
-def cmd_undo(a):
-    """Synchronously undo a deputy auto-approval and demote its POL-* to demoted_paused (RQ-1721 A4)."""
-    me = reach.capture()
-    by = a.by or me.get("agent") or config.settings()["approver_name"]
-    r = store.update(a.id, lambda rec: core.undo_auto_approval(rec, by, a.why))
-    if r != "ok":
-        _die(f"Not undone: {r}.")
-    core.refresh_and_clear(a.id)
-    print(f"{a.id} auto-approval undone and policy demoted (if stamped).")
 
 
 def _stamp(iso):
@@ -2536,10 +2468,18 @@ def cmd_inbox(a):
     me = reach.capture(a.agent)
     asker = _approval_asker(terminal=True)
     shown = 0
-    deputy = store.deputy()
-    appointed = core.appointed_deputy(deputy)
-    roles = {"reviewer": _reviewer_here(store.reviewer(), me, asker),
-             "deputy": bool(deputy) and _deputy_here(deputy, me, asker)}
+    reviews = _reviewer_here(store.reviewer(), me, asker)
+    deputies = {}   # each card's leader's deputy, and whether this caller is it
+
+    def deputy_of(rec):
+        target = rec.get("target")
+        if target not in deputies:
+            role = store.deputy(target)
+            deputies[target] = (role, bool(role) and _deputy_here(role, me, asker))
+        return deputies[target]
+
+    def roles(rec):
+        return {"reviewer": reviews, "deputy": deputy_of(rec)[1]}
 
     def route_refs(rec, theirs):
         return {item["ref"] for item in rec.get("outbox", []) if theirs and core.needs_job_route(rec, item)
@@ -2551,7 +2491,8 @@ def cmd_inbox(a):
                 or core.suppressed(rec, item) or core.reviewer_offered(item)):
             return False
         to = item.get("to")
-        if appointed and to == "deputy" and (core.sent(item) or core.deputy_asked(deputy, rec)):
+        deputy = deputy_of(rec)[0] if to == "deputy" else None
+        if core.appointed_deputy(deputy) and (core.sent(item) or core.deputy_asked(deputy, rec)):
             return False
         if item.get("job_decision_target") or (core.needs_job_route(rec, item) and item["ref"] not in ordinary):
             return False
@@ -2590,7 +2531,7 @@ def cmd_inbox(a):
             own = theirs = holder == asker["member"]   # the agent the card's answers go to now, whichever session asked
         refs = route_refs(rec, theirs)
         candidates.extend({"card": rec["id"], "ref": ref} for ref in refs)
-        if theirs or refs or any(roles.values()):
+        if theirs or refs or reviews or any(i.get("to") == "deputy" for i in rec.get("outbox", [])) and deputy_of(rec)[1]:
             waiting_cards.append((rec, own or a.all, theirs, refs))
     routes = store.decision_routes(candidates)
     def ordinary_refs(rid, refs, routes):
@@ -2607,23 +2548,23 @@ def cmd_inbox(a):
                 card_routes = store.decision_routes([{"card": rid, "ref": ref} for ref in card_refs])
             first = False
             ordinary = ordinary_refs(rid, card_refs, card_routes)
-            role_here = roles.copy()
-            if roles["reviewer"] and any(
-                    item.get("to") == "reviewer" and can_take(doc, item, own, theirs, ordinary, roles)
+            role_here = roles(doc)
+            if reviews and any(
+                    item.get("to") == "reviewer" and can_take(doc, item, own, theirs, ordinary, role_here)
                     for item in doc.get("outbox", [])):
                 role_here["reviewer"] = _reviewer_here(store.reviewer(), me, asker)
-            if roles["deputy"] and appointed and any(
+            if role_here["deputy"] and core.appointed_deputy(deputy_of(doc)[0]) and any(
                     i.get("to") == "deputy" and not core.sent(i) and not i.get("acked_at")
                     and not core.suppressed(doc, i)
                     for i in doc.get("outbox", [])):
-                role_here["deputy"] = bool(_appointed_deputy_proof(store.deputy(), me, asker))
+                role_here["deputy"] = bool(_appointed_deputy_proof(store.deputy(doc.get("target")), me, asker))
             return take(doc, own, theirs, ordinary, role_here)
 
         return store.update(rid, apply)
 
     for rec, own, theirs, refs in waiting_cards:
         ordinary = ordinary_refs(rec["id"], refs, routes)
-        if not any(can_take(rec, item, own, theirs, ordinary, roles) for item in rec.get("outbox", [])):
+        if not any(can_take(rec, item, own, theirs, ordinary, roles(rec)) for item in rec.get("outbox", [])):
             continue
         taken = claim(rec["id"], own, theirs, refs)
         for text, react_ts in taken:
@@ -2663,7 +2604,8 @@ def _list_for(name):
         now, later = [r for r in theirs if not r.get("put_off")], [r for r in theirs if r.get("put_off")]
         print(f"{len(now)} card{' is' if len(now) == 1 else 's are'} waiting for {who}")
         for r in now:
-            when = f"closes {digest._at(store.parse(r['closes']), today)}" if r["closes"] else "approved, one step left for them"
+            when = ("no closing time" if r.get("open_ended") and r["closes"] else
+                    f"closes {digest._at(store.parse(r['closes']), today)}" if r["closes"] else "approved, one step left for them")
             if r.get("yes_by"):
                 when = f"yes needed by {digest._at(store.parse(r['yes_by']), today)}, {when}"
             print(f"{r['id']}  {when}  {r['title']}")
@@ -2863,7 +2805,7 @@ def main(argv=None):
     p = argparse.ArgumentParser(prog="approvals", description="Ask for approval as a Slack card; the answer comes back to you: into this session, or for a pod member, into whatever session runs in its tab.")
     sub = p.add_subparsers(dest="cmd", required=True)
 
-    s = sub.add_parser("guide", help="before writing a card: the open corrections for its type, then how to write it")
+    s = sub.add_parser("guide", help="before writing a card: what the leaders have taught, then how to write its type")
     s.add_argument("type", help="the card's type, such as email or experiment")
     s.set_defaults(fn=cmd_guide)
 
@@ -3012,12 +2954,13 @@ def main(argv=None):
     s.add_argument("--file", required=True, help="the note, a short Markdown file")
     s.set_defaults(fn=cmd_note)
 
-    s = sub.add_parser("deputy", help="make this session the deputy, which hears every card and makes its own call on each; "
+    s = sub.add_parser("deputy", help="make this session a leader's deputy, which hears every card for them and makes its own call on each; "
                                       "again from a new session moves it there (a pod member's stays with its tab); alone, says who is")
+    s.add_argument("--for", dest="leader", metavar="NAME", help="the named approver whose deputy this is; without it, the default approver's")
     g = s.add_mutually_exclusive_group()
     g.add_argument("--agent", help="your name, as the approver knows you (e.g. Executive pod · approver)")
     g.add_argument("--pending", action="store_true", help="list current versions still waiting for the deputy's review")
-    g.add_argument("--off", action="store_true", help="nobody is the deputy")
+    g.add_argument("--off", action="store_true", help="the leader has no deputy")
     g.add_argument("--live", action="store_true", help="turn auto-approval on: the deputy's approve is the approver's yes")
     g.add_argument("--dry-run", action="store_true", help="pause auto-approval: calls are recorded and shown, nothing approved")
     s.set_defaults(fn=cmd_deputy)
@@ -3030,20 +2973,11 @@ def main(argv=None):
     g.add_argument("--approve", action="store_true", help="approve it for him (only recorded and shown in a dry run)")
     g.add_argument("--bounce", action="store_true", help="BOUNCED_TO_MAKER: return unready card straight to maker without touching approver")
     g.add_argument("--his", action="store_true", help="NEEDS_HUMAN: leave it for the human approver")
-    s.add_argument("--repair-review", metavar="FILE", help="with --approve, JSON review for a named approver’s delegated repair release")
-    s.add_argument("--pol", help="with --approve, the active_auto POL-* policy id authorizing auto-approval")
-    s.add_argument("--pol-version", type=int, help="with --pol, the exact policy version verified")
     s.add_argument("--idempotency-key", help="idempotency key so retried deputy calls are no-ops")
     s.add_argument("--also", help="with --his, also send the card to one name from the approver's team")
     s.add_argument("--urgent", action="store_true", help="with --also, send the direct message without waiting for working hours")
-    s.add_argument("--why", required=True, help="reason for the approver, up to 300 characters (use - for standard input)")
+    s.add_argument("--why", required=True, help="reason for the approver, one or two sentences (use - for standard input)")
     s.set_defaults(fn=cmd_call)
-
-    s = sub.add_parser("undo", help="synchronously undo a deputy auto-approval and demote its POL-* to demoted_paused")
-    s.add_argument("id")
-    s.add_argument("--why", required=True, help="why the auto-approval is being undone")
-    s.add_argument("--by", help="approver name recording the undo")
-    s.set_defaults(fn=cmd_undo)
 
     s = sub.add_parser("history", help="cards newest first, each with what happened on it in order")
     s.add_argument("--agent", help="part of the asking agent's name")

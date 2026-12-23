@@ -122,6 +122,8 @@ def test_a_card_already_left_for_the_approver_can_go_to_one_more_person_once(tea
                                             ("--his", "riley", "lead")])
 def test_unavailable_also_is_refused_with_the_configured_names(team, slack, capsys, flag, name, target):
     before = card(target=target)
+    if target:
+        store.set_deputy(store.deputy(), target)
     with pytest.raises(SystemExit):
         call(RID, flag, "--also", name, "--why", WHY)
     assert "Configured names: morgan, riley" in capsys.readouterr().err
@@ -331,8 +333,7 @@ def test_the_open_dm_reuses_the_card_without_the_source_quote_or_deputy_line(tea
     assert "Original request" in txt(blocks) and "Approver's original words" not in txt(blocks)
     assert "left this for you" not in txt(blocks)
     assert "Your yes covers" in txt(blocks) and "image" in [b["type"] for b in blocks]
-    assert f"{RID}|1|pol_train" not in values(blocks)
-    assert set(values(blocks)) == (set(values(cards.card_blocks(rec, 1))) - {f"{RID}|1|pol_train"}) | {f"{RID}|1|notmine"}
+    assert set(values(blocks)) == set(values(cards.card_blocks(rec, 1))) | {f"{RID}|1|notmine"}
     assert blocks == cards.also_blocks(rec, send)
 
 
@@ -400,11 +401,11 @@ def test_cli_submitted_50_block_card_stays_within_limit_after_deputy_leave_and_h
     for _ts, blocks, _kw in slack.posts:
         assert len(blocks) <= cards.BLOCKS_MAX
 
-    # Verify the first deputy-leave #approvals update preserved all sections, deputy note, footer, and pol_train.
+    # Verify the first deputy-leave #approvals update preserved all sections, deputy note and footer.
     first_update = orig_updates[0]
     assert all(f"*Section {i}*" in txt(first_update) for i in range(room))
     assert "Needs founder call." in txt(first_update) and f"{RID} · v1" in txt(first_update)
-    assert f"{RID}|1|approve" in values(first_update) and f"{RID}|1|pol_train" in values(first_update)
+    assert f"{RID}|1|approve" in values(first_update)
 
     # Verify the final handed #approvals update after sweep preserves handoff timing, footer, controls, and content.
     final_update = orig_updates[-1]
@@ -413,14 +414,14 @@ def test_cli_submitted_50_block_card_stays_within_limit_after_deputy_leave_and_h
     if team_answers_any:
         assert all(f"*Section {i}*" in txt(final_update) for i in range(room))
         assert "Needs founder call." in txt(final_update)
-        assert f"{RID}|1|approve" in values(final_update) and f"{RID}|1|pol_train" in values(final_update)
+        assert f"{RID}|1|approve" in values(final_update)
     else:
         assert f"{RID}|1|mine" in values(final_update) and f"{RID}|1|see" in values(final_update)
 
-    # Verify the emitted teammate DM preserved all sections and usable controls without approver-only pol_train.
+    # Verify the emitted teammate DM preserved all sections and usable controls.
     dm_blocks = slack.posts[-1][1]
     assert all(f"*Section {i}*" in txt(dm_blocks) for i in range(room))
-    assert f"{RID}|1|approve" in values(dm_blocks) and f"{RID}|1|pol_train" not in values(dm_blocks)
+    assert f"{RID}|1|approve" in values(dm_blocks)
 
     # 2. Handed-back primary card must also stay <= 50 with all sections, deputy note, handback note, and controls.
     rec = store.load(RID)
@@ -431,7 +432,7 @@ def test_cli_submitted_50_block_card_stays_within_limit_after_deputy_leave_and_h
     assert all(f"*Section {i}*" in txt(cb_handed_back) for i in range(room))
     assert "Needs founder call." in txt(cb_handed_back) and "handed it back" in txt(cb_handed_back)
     assert f"{RID} · v1" in txt(cb_handed_back)
-    assert f"{RID}|1|approve" in values(cb_handed_back) and f"{RID}|1|pol_train" in values(cb_handed_back)
+    assert f"{RID}|1|approve" in values(cb_handed_back)
 
 
 @pytest.mark.parametrize("state,line", [

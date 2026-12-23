@@ -33,7 +33,7 @@ def test_process_notices_keep_original_refs_and_batch_around_missing_recipients(
     monkeypatch.setattr(config, "hub", lambda: "hub")
     monkeypatch.setattr(store, "hub_client", lambda: None)
     monkeypatch.setattr(store, "reviewer", lambda: None)
-    monkeypatch.setattr(store, "deputy", lambda: None)
+    monkeypatch.setattr(store, "deputy", lambda target=None: None)
     monkeypatch.setattr(slackapi, "react", lambda *args, **kwargs: None)
     docs = {}
     for number in range(1, 23):
@@ -208,7 +208,7 @@ def test_job_and_process_receive_the_same_original_reply_independently(monkeypat
     monkeypatch.setattr(store, "load", lambda _: rec)
     monkeypatch.setattr(store, "update", lambda _, fn: fn(rec))
     monkeypatch.setattr(store, "reviewer", lambda: None)
-    monkeypatch.setattr(store, "deputy", lambda: None)
+    monkeypatch.setattr(store, "deputy", lambda target=None: None)
     monkeypatch.setattr(slackapi, "react", lambda *args, **kwargs: None)
     monkeypatch.setattr(store, "decision_routes", lambda items, **kw: {
         key: {**native, "process_notice": process}

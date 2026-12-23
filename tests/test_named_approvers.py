@@ -106,7 +106,7 @@ def test_legacy_and_missing_target(named, monkeypatch):
     assert channels == ["CTEST"]
 
 
-def test_deputy_does_not_hear_or_call_other_persons_card(named, monkeypatch, capsys):
+def test_the_default_deputy_does_not_hear_another_persons_card(named, monkeypatch, capsys):
     deputy = {"reach": {"agent": "Deputy", "session_id": "sid-dep", "machine": "testbox"}, "live": True, "test": False}
     store.set_deputy(deputy)
     monkeypatch.setattr(reach, "capture", lambda *a: {"agent": "Deputy", "session_id": "sid-dep", "machine": "testbox"})
@@ -114,7 +114,6 @@ def test_deputy_does_not_hear_or_call_other_persons_card(named, monkeypatch, cap
     store.save(rec)
     store.update(rec["id"], lambda r: core.tell_deputy(r, "new card"))
     assert not store.load(rec["id"])["outbox"]
-    assert core.call(rec, "approve", "ok", "Deputy", True) == "this card is for a different approver"
     cli.main(["show", rec["id"]])
     assert rec["id"] in capsys.readouterr().out
     cli.main(["history"])
@@ -236,8 +235,7 @@ def test_poll_resolves_each_watched_approver_once_per_pass(named, monkeypatch):
 
 
 @pytest.mark.parametrize("what", ["his", "bounce"])
-def test_deputy_leaves_a_view_on_a_named_card_it_never_held(named, monkeypatch, what):
-    """A card posted before the hub held named approvers' cards has no mark; only an approval needs one."""
+def test_a_view_on_a_named_card_already_posted_redraws_it_in_place(named, monkeypatch, what):
     now = datetime(2026, 10, 26, 8, tzinfo=timezone.utc)
     rec = make_rec(SAMPLES["money"], id="AP-0002", target="alex", deadline=store.iso(now.replace(hour=20)), thread_ts="2.0",
                    reach={"session_id": "sid-asker"})
@@ -248,14 +246,12 @@ def test_deputy_leaves_a_view_on_a_named_card_it_never_held(named, monkeypatch, 
     monkeypatch.setattr(slackapi, "post", lambda blocks, text, **kw: posts.append((blocks, text, kw)) or "3.0")
     monkeypatch.setattr(slackapi, "message_url", lambda ts, **kw: f"https://slack.test/{ts}")
     asked = lambda *a: store.update(rec["id"], lambda r: core.call(r, *a, "Deputy", True))
-    assert asked("approve", "ok") == "this card is for a different approver"
     assert asked(what, "Costs <$40> a month.") == "ok"
-    assert asked("approve", "ok") != "ok"
     core.refresh_and_clear(rec["id"], only_dirty=True)
     saved = store.load(rec["id"])
     assert posts == [] and {(e["channel"], e["ts"]) for e in edits} == {("CALEX", "2.0")}   # drawn again in place
     assert "Costs &lt;$40&gt; a month." in json.dumps(edits, default=str)
-    assert "deputy_reads" not in saved and not saved.get("held") and not saved.get("to_post") and not saved["decision"]
+    assert not saved.get("held") and not saved.get("to_post") and not saved["decision"]
     assert saved["status"] == ("pending" if what == "his" else "bounced")
     assert [i["kind"] for i in saved["outbox"]] == ([] if what == "his" else ["bounced"])   # its maker only
 

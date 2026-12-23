@@ -10,7 +10,7 @@ from approvals import cli, hub, reader, store
 
 def test_guide_records_and_ignores_failures(monkeypatch, capsys):
     calls = []
-    monkeypatch.setattr(store, "corrections", lambda _: [])
+    monkeypatch.setattr(store, "learnings", lambda _: [])
     monkeypatch.setattr(cli.reach, "capture", lambda explicit=None: {"agent": "editor"})
     monkeypatch.setattr(store, "record_prep_run", lambda *args, **kw: calls.append((args, kw)) or True)
     cli.main(["guide", "budget"])
@@ -36,7 +36,7 @@ def test_read_records_each_typed_card_and_ignores_failures(tmp_path, monkeypatch
         path.write_text(json.dumps(card))
         files.append(str(path))
     monkeypatch.setattr(cli.reach, "capture", lambda explicit=None: {"agent": explicit or "reviewer"})
-    monkeypatch.setattr(store, "corrections", lambda _: [])
+    monkeypatch.setattr(store, "learnings", lambda _: [])
     monkeypatch.setattr(cli, "_found_citations", lambda card: [])
     monkeypatch.setattr(cli, "_suggest_names", lambda *args, **kw: None)
     monkeypatch.setattr(reader, "brief", lambda *args, **kw: "brief")

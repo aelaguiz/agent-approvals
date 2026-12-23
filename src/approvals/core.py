@@ -169,18 +169,13 @@ def enqueue(rec, kind, text, react_ts=None, to=None, member=None, by=None, decis
     return ref
 
 
-def deputy_reads(rec):
-    """The deputy reads and may answer this card: the default approver's, or a named approver's the hub held for it."""
-    return rec.get("target") is None or bool(rec.get("deputy_reads"))
-
-
 def tell_deputy(rec, news, *, kind="deputy"):
-    """Every card reaches the deputy, which makes its own call on each: when it's posted, at each new version, with
-    everything the approver says or does on it other than a plain yes (which it reads from the record), and when its
-    agent withdraws it. A new card can wait a set time for its call (hold.py). TEST cards reach only a deputy set up in a test run, and the
-    deputy's own cards don't come back to it."""
-    d = store.deputy()
-    if not deputy_reads(rec) or not d or bool(rec.get("test")) != bool(d.get("test")):
+    """Every card reaches its leader's deputy, which makes its own call on each: when it's posted, at each new version,
+    with everything the approver says or does on it other than a plain yes (which it reads from the record), and when
+    its agent withdraws it. A new card can wait a set time for its call (hold.py). TEST cards reach only a deputy set
+    up in a test run, and a deputy's own cards don't come back to it."""
+    d = store.deputy(rec.get("target"))
+    if not d or bool(rec.get("test")) != bool(d.get("test")):
         return
     if deputy_asked(d, rec):
         return
@@ -246,7 +241,7 @@ def make_your_call(rec):
         also = also_instruction(rec.get("target"))
     call = f"approvals call {rid} --version {n}"
     return (f'Read v{n} with `approvals show {rid}` and save its pictures with `approvals pictures {rid}`. '
-            f'After reviewing it, use `{call} --approve --pol <POL-id> --pol-version <n> --why "<why>"`, '
+            f'After reviewing it, use `{call} --approve --why "<why>"`, '
             f'`{call} --bounce --why "<what is missing>"`, or `{call} --his --why "<why>"`. '
             f'If the card has moved on, review the current version first.'
             + also + " " + one_line(cards.stands_line(cards.stands_for(rec, card(rec)))))
@@ -742,8 +737,6 @@ def record_answer(rec, verdict, words, where, part=None, choice=None, *, by_owne
         return f"only {who(rec)} can answer this card"
     by = said_by or who(rec)
     where_l = (where or "").strip().lower()
-    if where_l == "deputy" or "auto-approv" in where_l:
-        return "deputy auto-approvals must go through `approvals call --approve --pol POL-...`, never `approvals record`"
     if not said_by and where_l in ("slack thread", "pod dashboard", "dashboard"):
         reply = next((e for e in reversed(rec.get("events", [])) if e["kind"] in ("feedback", "answer", "comment")), {})
         if reply.get("version") == n and cards.teammate(rec, reply):
@@ -1269,105 +1262,12 @@ def put_off(rec):
     return f"put off by {who(rec)} until {day:%b} {day.day}"
 
 
-POL_ID_RE = re.compile(r"^POL-\d+$")
-
-
-REPAIR_PR = re.compile(r"https://github[.]com/([A-Za-z0-9][A-Za-z0-9-]*)/((?![.]{1,2}/)[A-Za-z0-9_.-]+)/pull/([1-9][0-9]*)")
-REPAIR_CHECKS = {"code_reviewed", "checks_passed", "broken_case_verified_on_card", "no_exclusions"}
-REPAIR_FIELDS = REPAIR_CHECKS | {"decision", "card", "version", "target", "pr", "head", "evidence", "scope"}
-
-
-def repair_review_error(rec, deputy, review):
-    """Check the receipt against the version in hand. The record verifies the grant and the linked PR."""
-    prefix = re.escape(rec.get("id", "").partition("-")[0])
-    if (not isinstance(review, dict) or review.keys() != REPAIR_FIELDS
-            or any(review[k] is not True for k in REPAIR_CHECKS)
-            or any(not isinstance(review[k], str) for k in REPAIR_FIELDS - REPAIR_CHECKS - {"version", "target"})
-            or (not isinstance(review["target"], str)
-                and not (prefix == "CJ" and review["target"] is None and rec.get("target") is None))
-            or review["scope"] != "repair_release_only"
-            or not re.fullmatch(rf"(?:{prefix}-0*|D-)[1-9][0-9]*", review["decision"])
-            or type(review["version"]) is not int):
-        return "The repair review needs the exact delegation, release scope and all four verified checks."
-    n = len(rec["versions"])
-    target = review["target"]
-    if (not n or target != rec.get("target") or target == ""
-            or review["card"] != rec["id"] or review["version"] != n):
-        return "The repair review must name this card, its current version and its named approver."
-    reach = deputy.get("reach") or {}
-    if (config.is_test_run() or deputy.get("live") is not True or deputy.get("test") is not False
-            or rec.get("test") is not False or not rec.get("agent")
-            or not reach.get("agent") or not reach.get("session_id") or reach["agent"] == rec.get("agent")
-            or reach["session_id"] == (rec.get("reach") or {}).get("session_id")):
-        return "Only the live deputy can review another agent's real repair release."
-    c = card(rec)
-    card_type = rec.get("type")
-    if (rec.get("status") != "pending" or card_type not in ("feature", "content") or c.get("type") != card_type
-            or any(c.get(k) for k in ("options", "parts", "items", "own_yes", "offer"))
-            or rec.get("sleep") or rec.get("offer") or cards.also_on(rec, n) or _not_callable(rec, n)):
-        return "A repair review covers a single pending release with no other decision or hold."
-    try:
-        if store.parse(rec.get("deadline")) <= store.now():
-            return "The release deadline has passed."
-    except (ValueError, TypeError):
-        return "The repair release needs a valid deadline."
-    pr, qa = review["pr"], review["evidence"]
-    links = [x[1] for x in c.get("links") or [] if isinstance(x, list) and len(x) == 2]
-    if (not REPAIR_PR.fullmatch(pr)
-            or not re.fullmatch(r"[0-9a-f]{40}", review["head"])
-            or not re.fullmatch(r"https://[a-zA-Z0-9.-]+(?:/[^\s<>|]*)?", qa)
-            or pr == qa or pr not in links or qa not in links):
-        return "Use the full PR head and separate HTTPS links for the PR and the broken-case QA on this card."
-
-
-def _accepted_repair(rec):
-    """Use the pending answer itself, never a review or approval flag supplied by a caller."""
-    source = store.record()
-    answer_id = store.ANSWER.get()
-    if not source or not answer_id:
-        return "A repair approval needs an answer accepted by the record."
-    a = next((row for row in source.answers() if row["id"] == answer_id), None)
-    if (not a or a["card"] != rec["id"] or a["version"] != len(rec["versions"])
-            or a.get("via") != "deputy" or a.get("what") != "call:approve"
-            or not isinstance(a.get("words"), str) or not a["words"].strip()
-            or a.get("items") is not None or a.get("until_at") is not None):
-        return "The record has no pending repair approval for this version."
-    detail = a.get("detail")
-    d = store.deputy() or {}
-    if (not isinstance(detail, dict) or detail.keys() != {"repair_review", "deputy_agent", "live"}
-            or detail["live"] is not True or detail["deputy_agent"] != (d.get("reach") or {}).get("agent")):
-        return "The record must confirm this repair approval came from the current live deputy."
-    review = detail["repair_review"]
-    if error := repair_review_error(rec, d, review):
-        return error
-    return a
-
-
-def call(rec, what, why, by, live, also=None, urgent=False, *, pol_id=None, pol_version=None, idempotency_key=None):
+def call(rec, what, why, by, live, also=None, urgent=False, *, idempotency_key=None):
     """The deputy's 3-state call on the newest version:
-    - "approve": auto-approve for the approver (live requires verified active_auto POL-* when pol_id is passed)
+    - "approve": auto-approve for the approver
     - "bounce": BOUNCED_TO_MAKER — return unready card straight to maker without touching the approver's screen
     - "his": NEEDS_HUMAN — leave for the human approver (optionally with --also).
     Returns 'ok', or why nothing was recorded."""
-    return _call(rec, what, why, by, live, also, urgent, pol_id=pol_id, pol_version=pol_version,
-                 idempotency_key=idempotency_key)
-
-
-def carry_repair(rec):
-    return _call(rec, "approve", None, None, True, from_record=True)
-
-
-def _call(rec, what, why, by, live, also=None, urgent=False, *, pol_id=None, pol_version=None,
-          idempotency_key=None, from_record=False):
-    repair_review = None
-    if from_record:
-        if what != "approve" or not live or any(x is not None for x in (also, pol_id, pol_version, idempotency_key)) or urgent:
-            return "The record can only carry a single repair approval."
-        accepted = _accepted_repair(rec)
-        if isinstance(accepted, str):
-            return accepted
-        why, by = accepted["words"], accepted["detail"]["deputy_agent"]
-        repair_review = accepted["detail"]["repair_review"]
     if idempotency_key:
         if any(c.get("idempotency_key") == idempotency_key for c in rec.get("calls") or ()):
             return "ok"
@@ -1384,20 +1284,8 @@ def _call(rec, what, why, by, live, also=None, urgent=False, *, pol_id=None, pol
         names = ", ".join(sorted(team)) or "none"
         if what != "his" or also not in team or rec.get("target") is not None:
             return f"--also takes a team name with --his on a card for {config.settings()['approver_name']}. Configured names: {names}"
-    # The deputy may leave a view on any named approver's card, or send it back; its yes needs the hub's mark or a repair.
-    if what == "approve" and not deputy_reads(rec) and repair_review is None:
-        return "this card is for a different approver"
-    if pol_id is not None:
-        pol_id = str(pol_id).strip()
-        if not POL_ID_RE.match(pol_id):
-            return f"invalid policy id {pol_id!r}; expected POL-<number>"
-        if pol_version is not None:
-            try:
-                pol_version = int(pol_version)
-                if pol_version < 1:
-                    raise ValueError
-            except (TypeError, ValueError):
-                return f"invalid policy version {pol_version!r}; expected a positive integer"
+    if what == "approve" and rec.get("type") == "learning":
+        return "A learning is its leader's to approve. Leave it with them."
     bad = _not_callable(rec, n)
     if bad:
         return bad
@@ -1405,11 +1293,10 @@ def _call(rec, what, why, by, live, also=None, urgent=False, *, pol_id=None, pol
     # One call a version, except that a dry-run call can be made again once auto-approval is on: a dry run approved
     # nothing, so the card would otherwise wait on the approver for a call that was only ever shown. The new call
     # stands as the call on that version; the dry-run one stays in the events. A call that also sends the card
-    # already took effect in either mode, so it stands. A card left for the approver can still be approved or bounced
-    # while nobody else has it: a new policy often covers one that is already waiting. It can also be sent to one more
-    # person, once: a card can turn urgent after the call.
-    left = (prior and prior["call"] == "his" and cards.also_on(rec, n) is None
-            and (what != "his" or also is not None and prior.get("also") is None))
+    # already took effect in either mode, so it stands. A card left for the approver can still be approved, bounced or
+    # left again with a better why while nobody else has it: what its leader teaches next often covers one that is
+    # already waiting. It can also be sent to one more person, once: a card can turn urgent after the call.
+    left = prior and prior["call"] == "his" and cards.also_on(rec, n) is None and prior.get("also") is None
     if prior and not left and (prior["live"] or not live or prior.get("also") is not None or prior.get("call") == "bounce"):
         return f"v{n} already has your call"
     c = card(rec)
@@ -1422,23 +1309,10 @@ def _call(rec, what, why, by, live, also=None, urgent=False, *, pol_id=None, pol
         if (c.get("options") and not c.get("pick")) or any(p.get("options") and not p.get("pick") for _, p in open_rows):
             return "it asks for a pick and names none, so there is nothing for an approval to take"
         choice = c.get("pick") if c.get("options") else None
-        if live and pol_id is not None:
-            try:
-                proof = store.verify_policy(pol_id, pol_version, card_id=rec.get("id"), card_version=n, deputy_member=by)
-            except (store.Refused, store.StoreError) as err:
-                return str(err)
-            if not isinstance(proof, dict) or proof.get("allowed") is not True:
-                return f"The record did not verify policy {pol_id}. The card is still open for the approver."
     now = store.now()
     extra = {"also": also} if also is not None else {}
-    if repair_review is not None:
-        extra["repair_review"] = repair_review
     if urgent:
         extra["urgent"] = True
-    if pol_id is not None:
-        extra["pol_id"] = pol_id
-    if pol_version is not None:
-        extra["pol_version"] = pol_version
     if idempotency_key:
         extra["idempotency_key"] = idempotency_key
     rec.setdefault("calls", []).append({"version": n, "call": what, "why": why, "by": by, "at": store.iso(now), "live": live, **extra})
@@ -1479,54 +1353,10 @@ def _call(rec, what, why, by, live, also=None, urgent=False, *, pol_id=None, pol
         rec["decision"] = {
             "verdict": "approved", "version": n, "by": by, "where": "deputy", "approved_by_role": "deputy",
             "why": why, "words": None, "at": store.iso(),
-            **({"repair_review": repair_review} if repair_review is not None else {}),
-            **({"pol_id": pol_id} if pol_id is not None else {}),
-            **({"pol_version": pol_version} if pol_version is not None else {}),
         }
         if choice is not None:
             rec["decision"]["choice"] = choice
         enqueue(rec, "decision", msg_auto(rec, by, why), react_ts=card_ts(rec))
-    return "ok"
-
-
-def undo_auto_approval(rec, by, reason, *, user=None):
-    """Synchronous 1-strike founder Undo on a deputy auto-approved card (RQ-1721 A4):
-    demotes the stamped POL-* to demoted_paused BEFORE mutating the card, then reverts status to pending
-    and notifies the maker to pause."""
-    d = rec.get("decision") or {}
-    if d.get("where") != "deputy" or d.get("verdict") != "approved":
-        return "this card does not have an active deputy auto-approval to undo"
-    reason = (reason or "").strip()
-    if not reason:
-        return "say why this auto-approval is being undone"
-    pol_id = d.get("pol_id")
-    pol_version = d.get("pol_version")
-    if pol_id:
-        try:
-            receipt = store.demote_policy(
-                pol_id, rec["id"], reason, card_version=d.get("version"), pol_version=pol_version,
-                by=by, **({"by_user": user} if user else {}),
-            )
-        except store.Refused as err:
-            return str(err)
-        except store.StoreError as err:
-            return f"The record could not confirm that policy {pol_id} was paused. {err}"
-        if not isinstance(receipt, dict) or receipt.get("demoted") is not True:
-            return f"The record did not confirm that policy {pol_id} was paused. The approval is still in effect."
-    now = store.iso()
-    undone = {**d, "undone_at": now, "undone_by": by, "undo_reason": reason}
-    rec.setdefault("undone_decisions", []).append(undone)
-    rec["decision"] = None
-    rec["status"] = "pending"
-    rec["card_dirty"] = True
-    store.event(rec, "auto_approval_undone", version=d.get("version"), by=by, pol_id=pol_id,
-                pol_version=pol_version, reason=reason)
-    pol_note = f" Policy {pol_id} has been immediately demoted to demoted_paused." if pol_id else ""
-    enqueue(
-        rec,
-        "feedback",
-        f'{head(rec)} Auto-approval UNDONE by {by}: "{reason}".{pol_note} Pause and wait for {who(rec)}\'s explicit decision.',
-    )
     return "ok"
 
 
@@ -2222,24 +2052,22 @@ def decision_candidates(records):
     return candidates
 
 
-def needs_deputy_for_delivery(records):
-    """A possibly deliverable deputy notice needs the current role, even if its retry time is in the future."""
-    return any(
-        item.get("to") == "deputy" and not item.get("delivered_at") and not suppressed(rec, item)
-        for rec in records if deputy_reads(rec) for item in rec.get("outbox", ())
-    )
+def deputy_targets(records):
+    """The leaders whose deputy may have a notice to deliver: each one's current role is needed, even if the retry
+    time is in the future."""
+    return {rec.get("target") for rec in records for item in rec.get("outbox", ())
+            if item.get("to") == "deputy" and not item.get("delivered_at") and not suppressed(rec, item)}
 
 
-def to_deliver(records, machine, reviewer=None, deputy=None, decision_routes=None, *, inbox_wakes=True):
+def to_deliver(records, machine, reviewer=None, deputies=None, decision_routes=None, *, inbox_wakes=True):
     """What one machine delivers now: [request id, ref] of each request's next message that is due, for sessions
     on that machine, and its next message for the reviewer (and
-    for the deputy) when that session is on that machine; and [request id, ref, reach] of strays, messages the machine
+    for its leader's deputy) when that session is on that machine; and [request id, ref, reach] of strays, messages the machine
     on the card couldn't deliver because the session wasn't there, for whichever machine has it to take."""
     due_now, strays = [], []
     cutoff = store.now() - timedelta(days=STRAY_DAYS)
     one_machine = not config.settings().get("hub")   # every card is this machine's, whatever name it gave then
     decision_routes = decision_routes or {}
-    deputy_target = deputy_destination(deputy)
     for rec in records:
         # An already delivered notice cannot be due, need a return receipt, or be claimed as a stray.
         # Most of the shared snapshot is delivery history, and every remote machine polls this path.
@@ -2264,13 +2092,14 @@ def to_deliver(records, machine, reviewer=None, deputy=None, decision_routes=Non
             if destination == machine:
                 due_now.append([rec["id"], item["ref"]])
         for to, role in (("reviewer", reviewer if inbox_wakes else None),
-                         ("deputy", deputy if deputy_reads(rec) else None)):
+                         ("deputy", (deputies or {}).get(rec.get("target")))):
             if not role:
                 continue
             item = next_item(rec, to)
             if not item or not due(item):
                 continue
             current_deputy = to == "deputy" and appointed_deputy(role)
+            deputy_target = deputy_destination(role) if current_deputy else None
             here = (deputy_target and deputy_target["machine"] == machine if current_deputy
                     else one_machine or role["reach"].get("machine") == machine)
             if here:

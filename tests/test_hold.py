@@ -226,6 +226,7 @@ def test_a_held_card_that_is_posted_by_an_older_command_is_let_go(held):
 def to_lee():
     s = json.loads(config.CONFIG.read_text())
     config.CONFIG.write_text(json.dumps(dict(s, approvers={"lee": {"approver": "ULEE", "approver_name": "Lee", "channel": "CLEE"}})))
+    store.set_deputy(store.deputy(), "lee")   # here one tab is both leaders' deputy
     return "--to", "lee"
 
 
@@ -244,8 +245,8 @@ def test_a_card_for_the_wrong_person_goes_back_and_reaches_only_the_right_one(he
 
 def test_a_named_approvers_card_waits_for_the_deputy_too(held):
     rec = held(args=to_lee())
-    assert rec["held"] and rec["deputy_reads"] and to(RID, "deputy")[0]["kind"] == "posted"
-    assert core.needs_deputy_for_delivery([rec])
+    assert rec["held"] and to(RID, "deputy")[0]["kind"] == "posted"
+    assert core.deputy_targets([rec]) == {"lee"}
     call(RID, "--his", "--version", "1", "--why", "New to sellers.")
     held.hub.release_held()
     assert store.load(RID)["thread_ts"] and {p["channel"] for p in held.sent["posts"]} == {"CLEE"}
@@ -275,13 +276,13 @@ def test_cards_the_deputy_will_not_read_first_post_at_once(held, monkeypatch, wh
         start = hold.start
         monkeypatch.setattr(hold, "start", lambda rec: start(rec | {"thread": {"channel": "DLEE", "approver": True}}))
     rec = held(args=args)
-    assert rec["thread_ts"] and not {"held", "deputy_reads"} & rec.keys()
+    assert rec["thread_ts"] and "held" not in rec
 
 
 def test_a_command_cannot_hold_a_card_or_let_the_deputy_answer_it(held):
     config.CONFIG.write_text(json.dumps({k: v for k, v in json.loads(config.CONFIG.read_text()).items() if k != "hold_minutes"}))
     for posts in (True, False):
-        rec = {"target": "lee", "held": {"minutes": 15}, "deputy_reads": True, "hub_posts": posts}
+        rec = {"target": "lee", "held": {"minutes": 15}, "hub_posts": posts}
         hold.start(rec)
         assert rec == {"target": "lee"}
 
@@ -300,23 +301,19 @@ def test_the_list_says_who_put_a_card_off(held, capsys):
         assert core.put_off(dict(store.load(RID), **change)) is None
 
 
-@pytest.mark.parametrize("holds", [True, False])
-def test_a_named_approver_hears_each_morning_what_was_approved_for_them(held, monkeypatch, holds):
+def test_a_named_approver_hears_each_morning_what_was_approved_for_them(held, monkeypatch):
     held(args=to_lee())
     start = store.now().replace(hour=9, minute=0)
     monkeypatch.setattr(store, "now", lambda: start)
     call(RID, "--approve", "--version", "1", "--why", "A tested repair.")
-    store.set_deputy(dict(store.deputy(), live=False))   # paused since
-    if not holds:
-        config.CONFIG.write_text(json.dumps(dict(json.loads(config.CONFIG.read_text()), hold_minutes=None)))
+    store.set_deputy(dict(store.deputy("lee"), live=False), "lee")   # paused since
     monkeypatch.setattr(slackapi, "message_url", lambda ts, **kw: "https://slack.test/list")
     posts = held.sent["posts"]
     posts.clear()
     digest.tick(start.replace(hour=8, minute=1) + timedelta(days=1), target="lee")
-    assert {p["channel"] for p in posts} == {"CLEE"} and len(posts) == (2 if holds else 1)
-    if holds:
-        assert posts[1]["text"] == "🤖 1 card was approved for you since yesterday morning"
-        assert "A tested repair." in json.dumps(posts[1]["blocks"]) and "deputy|0|" not in json.dumps(posts[1]["blocks"])
+    assert {p["channel"] for p in posts} == {"CLEE"} and len(posts) == 2
+    assert posts[1]["text"] == "🤖 1 card was approved for you since yesterday morning"
+    assert "A tested repair." in json.dumps(posts[1]["blocks"]) and "deputy|0|" not in json.dumps(posts[1]["blocks"])
     posts.clear()
     digest.tick(start.replace(hour=8, minute=1) + timedelta(days=2), target="lee")
     assert len(posts) == 1   # nothing approved since, so only the list
@@ -326,16 +323,6 @@ def refuse(error, **more):
     def post(*a, **kw):
         raise SlackApiError("refused", {"ok": False, "error": error, **more})
     return post
-
-
-def test_the_morning_summarys_undo_is_not_the_cards_post(held, monkeypatch):
-    held()
-    call(RID, "--his", "--version", "1", "--why", "Yours.")
-    summary = {"ts": "50.1", "blocks": [{"type": "actions", "block_id": "deputy-undo",
-                                         "elements": [cards.button("Undo", f"{RID}|1|pol_undo", "danger")]}]}
-    monkeypatch.setattr(slackapi, "history", lambda oldest, **kw: [summary])
-    held.hub.release_held()
-    assert len(held.sent["posts"]) == 1 and store.load(RID)["thread_ts"] == "100.1"
 
 
 def test_a_post_whose_receipt_was_lost_is_not_made_twice(held, monkeypatch):

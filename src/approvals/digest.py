@@ -63,7 +63,7 @@ def _put_off(rec, day):
 
 
 def _on_list(rec, day):
-    return waiting(rec) and not _put_off(rec, day)
+    return waiting(rec) and not cards.open_ended(rec) and not _put_off(rec, day)
 
 
 def by_leader(records):
@@ -72,7 +72,7 @@ def by_leader(records):
     can leave it out. An approved card with a step only they can take has neither time, and comes last."""
     day = cards.local(store.now()).date()
     rows = [{"id": r["id"], "title": r["title"], "agent": r["agent"], "for": config.card_target(r)["approver_name"],
-             "closes": r["deadline"] if r["status"] in WAITING else None, **({"yes_by": r["yes_by"]} if r["status"] in WAITING and _yes_by(r) else {}),
+             "closes": r["deadline"] if r["status"] in WAITING else None, **({"open_ended": True} if cards.open_ended(r) else {}), **({"yes_by": r["yes_by"]} if r["status"] in WAITING and _yes_by(r) else {}),
              **({"put_off": core.put_off(r) or "put off"} if _put_off(r, day) else {})}
             for r in records if _ours(r) and waiting(r)]
     return sorted(rows, key=lambda row: (not row["closes"], row["closes"] and store.parse(row.get("yes_by") or row["closes"])))
@@ -247,8 +247,8 @@ def _line(rec, day, detail=None, team=False, *, dashboard_links=False):
     if detail is None:
         asked = "❓ asked you a question · " if rec["status"] == "question" else ""
         needed = f" · *yes needed by {_at(by, day)}*" if (by := _yes_by(rec)) else ""
-        detail = (f"{asked}since {_at(waiting_since(rec), day)}{needed}"
-                  f" · expires {_at(datetime.fromisoformat(rec['deadline']), day)}")
+        expires = "" if cards.open_ended(rec) else f" · expires {_at(datetime.fromisoformat(rec['deadline']), day)}"
+        detail = f"{asked}since {_at(waiting_since(rec), day)}{needed}{expires}"
         buttons = [_buttons(rec)]
         call = cards.call_on(rec, n) if rec.get("target") is not None else None   # a named approver's list only
         if call and call["call"] == "his":
@@ -394,11 +394,10 @@ def _tick(now, asked, target=None):
                  len(new["listed"]), len(new["closed"]))
         if st:
             _retire(st, new, **kw)
-        # A named approver gets one where the deputy reads their new cards first (hold.py).
-        if morning and (target is None or config.file_settings()["hold_minutes"]):
+        if morning:
             try:
                 summary_records = [r for r in all_records if _in_workspace(r) and r.get("target") == target]
-                rendered = summary(store.deputy(), eight - timedelta(days=1), summary_records, until=eight, named=target is not None)
+                rendered = summary(store.deputy(target), eight - timedelta(days=1), summary_records, until=eight, named=target is not None)
                 if rendered:
                     slackapi.post(*rendered, sender=sender, **kw) if sender else slackapi.post(*rendered, **kw)
                     log.info("the deputy's summary posted")
@@ -537,8 +536,8 @@ def summary(d, since, records, until=None, named=False):
     current: (blocks, text), or None when there's no deputy or it made no call. With auto-approval on, every card it
     approved; in a dry run, every card it would have approved and what the approver did instead. Only facts from the
     records, grouped by card owner. When `until` is given, only calls/sends in `[since, until)` are counted.
-    A named approver's comes only when the deputy approved something for them, and without the switch and policy
-    undo buttons, which are the default approver's."""
+    A named approver's comes only when their deputy approved something for them, and without the switch, which is the
+    default approver's."""
     if not d:
         return None
     latest = {}
@@ -618,15 +617,4 @@ def summary(d, since, records, until=None, named=False):
         more += left
     if more:
         body.append(cards.ctx(f"…and {more} more"))
-    # PL-1500 Step 3.1: 1-tap Undo buttons on the live morning digest for auto-approved cards with a stamped POL-*.
-    if live and not named:
-        undo_elems = []
-        for r, c in sorted(yeses, key=lambda x: x[0]["id"]):
-            pol_id = (r.get("decision") or {}).get("pol_id")
-            if pol_id and not r.get("taken_back") and cards.auto_approved(r):
-                undo_elems.append(cards.button(f"Undo {r['id']} ({pol_id})", f"{r['id']}|{c['version']}|pol_undo", "danger"))
-                if len(undo_elems) >= 5:
-                    break
-        if undo_elems:
-            body.append({"type": "actions", "block_id": "deputy-undo", "elements": undo_elems})
     return top + body + ([] if named else [_switch(live)]), headline.replace("*", "")
