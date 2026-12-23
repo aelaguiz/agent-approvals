@@ -29,7 +29,7 @@ from datetime import datetime, timedelta, timezone
 from slack_sdk.socket_mode import SocketModeClient
 from slack_sdk.socket_mode.response import SocketModeResponse
 
-from . import cards, config, core, digest, groups, hold, pods, router, slackapi, store, transcripts
+from . import cards, config, core, deputy_dm, digest, groups, hold, pods, router, slackapi, store, transcripts
 from . import reach as reach_of
 from .record_outage import RecordOutage
 
@@ -166,6 +166,7 @@ class Listener:
         self.in_flight = set()
         self.awaiting = {}                # (request id, ref) -> (runtime, session id, monotonic time typed)
         self.post_after = {}              # card id -> monotonic time a failed post of it is tried again
+        self.dm_after = {}                # the same for its deputy's direct message
         self.next_poll = {}               # thread_ts -> monotonic time it is next due
         self.watched_snapshot = (None, [])  # shared snapshot, sorted thread activity
         self.stop = threading.Event()
@@ -953,6 +954,7 @@ class Listener:
         alarm_unposted says so."""
         for rec in store.all_records(shared=True):
             rid = rec["id"]
+            self.keep_deputy_dm(rec)
             if rec.get("held") and hold.due(rec):
                 if reason := store.update(rid, hold.let_go):
                     log.info("%s goes to %s: %s", rid, core.who(rec), reason)
@@ -965,6 +967,17 @@ class Listener:
             except Exception:
                 log.exception("posting %s failed, will retry", rid)
                 self.post_after[rid] = time.monotonic() + 60
+
+    def keep_deputy_dm(self, rec):
+        """The deputy's copy of a learning card. It never holds up the card; a failure is tried again each minute."""
+        rid = rec["id"]
+        if self.dm_after.get(rid, 0) > time.monotonic():
+            return
+        try:
+            deputy_dm.keep(rec)
+        except Exception as e:
+            log.warning("%s: the deputy's direct message failed, will retry: %s", rid, e)
+            self.dm_after[rid] = time.monotonic() + 60
 
     def send_also(self, rec, send):
         rid, n = rec["id"], send["version"]
@@ -1767,7 +1780,11 @@ class Listener:
             detail = a.get("detail") or {}
             channel = detail.get("channel") or config.card_target(rec)["channel"]
             try:
-                slackapi.ephemeral(user, refused, detail.get("thread_ts") or rec.get("thread_ts"), channel_id=channel)
+                copy = rec.get("deputy_dm")
+                if copy and channel == copy["channel"]:   # only its deputy's app can write there
+                    deputy_dm.tell(copy, user, refused)
+                else:
+                    slackapi.ephemeral(user, refused, detail.get("thread_ts") or rec.get("thread_ts"), channel_id=channel)
             except Exception as e:
                 log.warning("telling %s that answer %s was refused failed: %s", user, a["id"], e)
         return refused

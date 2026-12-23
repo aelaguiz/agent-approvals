@@ -88,6 +88,8 @@ make install MACHINE=laptop
 
 Tokens stay in their own files (or in `SLACK_BOT_TOKEN` / `APPROVALS_RECORD_TOKEN` environment variables in a container); the config only points at them.
 
+A card of type `learning` is also sent to its approver as a direct message from that approver's deputy's own Slack app, with the card's words, its yes and no, and "Reply here to change it." The hub reads those apps' bot tokens from `APPROVALS_DEPUTY_SLACK_TOKENS`, a JSON object from a card's `target` (`""` for the workspace approver) to a token, and redraws the message as the card changes. With no token for a target, no message is sent. Each such app needs the `chat:write` and `im:write` bot scopes and interactivity on, and whatever holds its Socket Mode connection passes button presses to the pod dashboard's record, so this works where the record keeps the cards.
+
 ### When the record keeps the cards
 
 With `record_url` set, the pod dashboard's record is where every answer lands, and the hub carries each one out:
