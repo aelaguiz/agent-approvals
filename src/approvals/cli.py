@@ -2192,11 +2192,11 @@ def cmd_deputy(a):
             actor = d["actor"]
     if not who["session_id"]:
         _die("This shell isn't a Claude, Codex or Antigravity session, so nothing could reach you. Run `approvals deputy` in your own session.")
-    live = bool(d and d.get("live"))   # a restored session picks up where the old one stood
+    live = not d or bool(d.get("live"))   # a restored session picks up where the old one stood
     if not actor and d and d["reach"]["agent"] == who["agent"]:
         actor = d.get("actor")
     deputy = {"reach": who, "live": live, "test": test, "since": store.iso(),
-              "live_since": d.get("live_since") if live else None}
+              "live_since": (d.get("live_since") if d else store.iso()) if live else None}
     if actor:
         deputy["actor"] = actor
     store.set_deputy(deputy, target)

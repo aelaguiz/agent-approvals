@@ -53,7 +53,8 @@ def test_the_role_is_taken_moved_with_its_mode_switched_and_ended(monkeypatch, c
     me = as_session(monkeypatch, "sid-1")
     cli.main(["deputy", "--agent", "Exec · approver"])
     d = store.deputy()
-    assert config.DEPUTY.exists() and d["reach"]["session_id"] == "sid-1" and d["live"] is False and d["test"] is False
+    assert config.DEPUTY.exists() and d["reach"]["session_id"] == "sid-1" and d["live"] and d["live_since"] and d["test"] is False
+    cli.main(["deputy", "--dry-run"])
     cli.main(["deputy", "--live"])
     assert store.deputy()["live"] and store.deputy()["live_since"] and "Auto-approval is on now" in capsys.readouterr().out
     me["session_id"] = "sid-2"   # a restored session takes the role where the old one stood

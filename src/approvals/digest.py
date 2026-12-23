@@ -63,7 +63,7 @@ def _put_off(rec, day):
 
 
 def _on_list(rec, day):
-    return waiting(rec) and not _put_off(rec, day)
+    return waiting(rec) and not cards.open_ended(rec) and not _put_off(rec, day)
 
 
 def by_leader(records):
