@@ -139,7 +139,8 @@ def card_text(c):
     return "\n".join(L)
 
 
-# Mirrors the single prose home in skills/approvals/SKILL.md ("How the approver reads, and how to write for it").
+# Mirrors the single prose home in skills/approvals/references/writing-a-card.md
+# ("How the approver reads, and how to write for it").
 ASK_TEXT = """Read the card once, top to bottom, as him. Then print exactly this, and nothing else:
 
 HE WOULD STOP AT:
