@@ -492,3 +492,22 @@ def test_a_card_with_the_team_says_when_its_yes_is_needed_and_comes_first(slack,
     text = text_of(slack[0][0][0])
     assert text.index("With your team") < text.index("Card 2") < text.index("Card 1")
     assert text.count("yes needed by") == 1
+
+
+def test_a_card_put_off_stays_off_the_list_until_the_day_chosen(slack):
+    posted, updated = slack
+    day = timedelta(days=1)
+    asleep = card(1, deadline=MON_8AM + 5 * day)
+    until = MON_8AM + 2 * day + timedelta(hours=1)   # Wednesday 9 am, after that morning's list
+    store.save(dict(asleep, sleep={"until": store.iso(until), "by": "UAPPROVER", "at": store.iso(MON_8AM)}))
+    card(2, deadline=MON_8AM + 5 * day)
+    digest.tick(MON_8AM)
+    assert "1 card is waiting on you" in text_of(posted[0][0]) and "Card 1" not in text_of(posted[0][0])
+    digest.tick(MON_8AM + 2 * day)
+    assert "2 cards are waiting on you" in text_of(posted[1][0]) and "Card 1" in text_of(posted[1][0])
+
+    # Put off while it's on the list: crossed off there, and out of the count.
+    store.update("AP-0002", lambda r: r.update(sleep={"until": store.iso(MON_8AM + 4 * day), "by": "UAPPROVER", "at": store.iso(until)}))
+    digest.tick(MON_8AM + 2 * day + timedelta(hours=2))
+    text = text_of(updated[-1][1])
+    assert "1 of 2 still waiting on you" in text and "You put it off until Oct 30" in text
