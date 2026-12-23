@@ -92,6 +92,8 @@ layer, a fallback path, a flag or a mode, ask what real failure it prevents.
   77,000-character version was losing its last quarter that way. Move text
   that only some cards or roles need into `references/`, with a line near the
   top of `SKILL.md` saying when to open it.
+  Every character left in it is also carried on each later step, so what an
+  agent needs only while writing a card is in `references/writing-a-card.md`.
   Edit it with `$skill-authoring` and `$prompt-authoring`: teach agents why,
   with a few varied examples, rather than adding if-then rules. Keep
   `agents/openai.yaml` in line with `SKILL.md`, and never write tests that
