@@ -334,3 +334,32 @@ def test_backfill_survives_a_record_that_protects_the_proposal_json(slack, tmp_p
     assert "Continues AP-1571" in json.dumps(slack[2][-1][1])
 
 
+
+
+def test_yes_by_is_set_on_submit_revise_and_an_open_card_without_a_version_or_message(slack, tmp_path, capsys):
+    _, posts, updates, notes = slack
+    submit(tmp_path, "--yes-by", "2026-12-24 12:00", about="PL-72")
+    assert store.load(RID)["yes_by"] == "2026-12-24T12:00:00+00:00"   # the test config's timezone is UTC
+
+    before, counts = store.load(RID), (len(posts), len(updates), len(notes))
+    cli.main(["status", RID, "--yes-by", "2026-12-23T15:00-06:00"])
+    rec = store.load(RID)
+    assert rec == dict(before, yes_by="2026-12-23T15:00:00-06:00")    # the closing time, versions, outbox: all as they were
+    assert (len(posts), len(updates), len(notes)) == counts
+    assert "Dec 23 9:00 pm" in capsys.readouterr().out
+    cli.main(["status", RID, "--yes-by", "none"])
+    assert store.load(RID) == {k: v for k, v in before.items() if k != "yes_by"}
+
+    assert "takes a date and time" in refuse(["status", RID, "--yes-by", "Thursday noon"], capsys)
+    cli.main(["status", RID, "--yes-by", "2026-12-23 15:00"])
+    revise(tmp_path)
+    assert store.load(RID)["yes_by"] == "2026-12-23T15:00:00+00:00"   # the next version keeps it
+    cli.main(["revise", RID, payload(tmp_path / "r3.json", revision=True, title="Another title"), "--yes-by", "2026-12-26 09:00"])
+    assert store.load(RID)["yes_by"] == "2026-12-26T09:00:00+00:00"
+
+
+def test_a_card_reopened_for_another_decision_starts_without_the_old_yes_by(slack, tmp_path):
+    submit(tmp_path, "--yes-by", "2026-12-24 12:00", about="PL-72")
+    settle("approved")
+    revise(tmp_path)
+    assert "yes_by" not in store.load(RID)

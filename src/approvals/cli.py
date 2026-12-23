@@ -17,6 +17,7 @@ from contextlib import ExitStack
 from datetime import datetime, timedelta
 from pathlib import Path
 from uuid import uuid4
+from zoneinfo import ZoneInfo
 
 from . import cards, clock_guard, config, core, goal_guard, hold, journey, pictures, pods, reach, reader, slackapi, store, transcripts
 
@@ -788,6 +789,22 @@ def _addressee(loaded, flag):
     return named.pop()
 
 
+def _yes_by_time(text):
+    """'2026-12-24 12:00' in the workspace's time zone (an offset in the text wins) as the record keeps it, or 'none'."""
+    if text.strip().lower() == "none":
+        return "none"
+    at = datetime.fromisoformat(text.strip())
+    return store.iso(at if at.tzinfo else at.replace(tzinfo=ZoneInfo(config.settings()["timezone"])))
+
+
+def _set_yes_by(rec, at):
+    """Only the approver's morning list reads it: when the card closes, its versions and its messages stay as they are."""
+    if at == "none":
+        rec.pop("yes_by", None)
+    else:
+        rec["yes_by"] = at
+
+
 def cmd_submit(a):
     """One card, or several as a set: each its own decision, posted one after another, each showing "1 of 3"."""
     if len(a.card) > 1 and "-" in a.card:
@@ -913,6 +930,8 @@ def _submit_one(card, a, set_pos, thread=None):
     }
     if a.deadline_minutes:
         rec["deadline_minutes"] = a.deadline_minutes   # its maker set the closing time, so hold_over leaves it alone
+    if getattr(a, "yes_by", None):
+        _set_yes_by(rec, a.yes_by)
     if getattr(a, "they_asked", False):
         rec["they_asked"] = True
     if getattr(a, "allow_parallel", None):
@@ -1533,6 +1552,7 @@ def cmd_revise(a):
     media = _media(card, n, _prepare_media(card, version))
     reply = bool(a.answer) or _answers_a_reply(rec)
     publication_key = uuid4().hex
+    yes_by = getattr(a, "yes_by", None)
     version["revision_post"] = {"key": publication_key, "draft_hash": draft_hash, "answer": a.answer, "reply": reply,
                                 "new_round": new_round, "had_thread": bool(rec.get("thread_ts")), "done": False}
 
@@ -1573,6 +1593,10 @@ def cmd_revise(a):
         hours = card.get("deadline_hours") or cards.TYPES[card["type"]]["hours"]
         r["deadline"] = store.iso(core.target_deadline(store.now(), hours, r.get("target")))
         r.pop("deadline_minutes", None)   # the new version's closing time is worked out again
+        if yes_by:
+            _set_yes_by(r, yes_by)
+        elif new_round:
+            r.pop("yes_by", None)   # it was for the last decision
         hold.restart(r)
         r["title"] = card["title"]
         r["card_dirty"] = True
@@ -1796,8 +1820,9 @@ def cmd_status(a):
         _die(f"{a.id} cannot continue itself. Name the earlier approval.")
     if a.text == "-":
         a.text = sys.stdin.read().strip()
-    if not a.text and not a.headline and a.part_of is None and not a.stands_alone and not prior:
-        _die("Say what happened, or give a --headline, --part-of, --stands-alone or --continues.")
+    yes_by = getattr(a, "yes_by", None)
+    if not a.text and not a.headline and a.part_of is None and not a.stands_alone and not prior and not yes_by:
+        _die("Say what happened, or give a --headline, --part-of, --stands-alone, --continues or --yes-by.")
     frame = a.part_of if a.part_of is not None else (None if a.stands_alone else core.UNSET)
     kind = ("next" if a.next else "on_you" if a.on_you else "waiting" if a.waiting_on else
             "their_answer" if a.their_answer else "done")
@@ -1820,6 +1845,8 @@ def cmd_status(a):
             core.add_continuity_line(rec, prior)
             store.event(rec, "continued", continues=prior, version=len(rec["versions"]))
             rec["card_dirty"] = True
+        if yes_by:
+            _set_yes_by(rec, yes_by)
         if reporting:
             _refresh_owner(rec, me)
             core.mark_acked(rec)
@@ -1828,6 +1855,11 @@ def cmd_status(a):
     r = store.update(a.id, fn)
     if r != "ok":
         _die(f"{a.id} {r}; nothing added.")
+    if yes_by:
+        print(f"{a.id}: the morning list goes by when the card closes." if yes_by == "none" else
+              f"{a.id}: the morning list goes by {_stamp(yes_by)}, when the yes is needed, if that's before the card closes.")
+        if not reporting and not prior:
+            return   # nothing on the card changed
     core.refresh_and_clear(a.id)
     rec = store.load(a.id)
     if a.text and kind == "on_you":
@@ -2824,6 +2856,7 @@ def main(argv=None):
     s.add_argument("--allow-future-time", action="store_true", help="allow explicit same-day future clock times in card text (for genuine schedules/deadlines)")
     s.add_argument("--test", action="store_true", help=argparse.SUPPRESS)
     s.add_argument("--deadline-minutes", type=int, help=argparse.SUPPRESS)
+    s.add_argument("--yes-by", metavar="WHEN", help="when you need the yes, if that's before the card closes, e.g. '2026-12-24 12:00' (workspace time); the approver's morning list goes by it. 'none' takes it off")
     s.set_defaults(fn=cmd_submit)
 
     s = sub.add_parser("recover", help="attach a missing Slack receipt to an existing request by original ID without posting a second card")
@@ -2843,6 +2876,7 @@ def main(argv=None):
     s.add_argument("--allow-future-time", action="store_true", help="allow explicit same-day future clock times in card text (for genuine schedules/deadlines)")
     s.add_argument("--new-version", action="store_true",
                    help="deliberately replace a saved version instead of resuming its interrupted publication")
+    s.add_argument("--yes-by", metavar="WHEN", help="when you need the yes, if that's before the card closes, e.g. '2026-12-24 12:00' (workspace time); the approver's morning list goes by it. 'none' takes it off")
     s.set_defaults(fn=cmd_revise)
 
     s = sub.add_parser("answer", help="answer the approver's question in the thread, verdict first; hands the card back to him without a new version")
@@ -2912,6 +2946,7 @@ def main(argv=None):
     f = s.add_mutually_exclusive_group()
     f.add_argument("--part-of", help="the initiative the card belongs to, in the approver's words; sets its frame line in place")
     f.add_argument("--stands-alone", action="store_true", help="say on the card that it belongs to no initiative")
+    s.add_argument("--yes-by", metavar="WHEN", help="when you need the yes, if that's before the card closes, e.g. '2026-12-24 12:00' (workspace time); the approver's morning list goes by it. 'none' takes it off")
     s.set_defaults(fn=cmd_status)
 
     s = sub.add_parser("inbox", help="answers waiting for you")
@@ -3054,6 +3089,11 @@ def main(argv=None):
             config.use(config.choose(rid))
         except config.ConfigError as e:
             _die(str(e))
+    if getattr(a, "yes_by", None):
+        try:
+            a.yes_by = _yes_by_time(a.yes_by)
+        except ValueError:
+            p.error(f"--yes-by takes a date and time such as '2026-12-24 12:00', or none; got {a.yes_by!r}")
     slackapi.POST_AS = None
     if a.cmd in POSTS and not (a.cmd == "deputy" and a.pending):
         try:

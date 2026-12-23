@@ -445,3 +445,50 @@ def test_video_options_hide_one_tap_pick_buttons_on_the_morning_list(slack):
     shaped(1, options=[{"name": "Run clip A", "video": "a.mp4"}, {"name": "Run clip B", "video": "b.mp4"}], pick="Run clip A")
     digest.tick(MON_8AM)
     assert buttons_of(posted[0][0]) == [[("Deny", "AP-0001|1|decline"), ("Remove", "AP-0001|1|remove")]]
+
+
+def needed(rec, by):
+    store.save(dict(rec, yes_by=store.iso(by)))
+
+
+def test_a_card_goes_by_when_its_yes_is_needed_if_that_is_before_it_closes(slack):
+    posted, updated = slack
+    day = timedelta(days=1)
+    card(1, deadline=MON_8AM + day)
+    card(2, deadline=MON_8AM + timedelta(hours=9))
+    needed(card(3, deadline=MON_8AM + 5 * day), MON_8AM.replace(hour=15, minute=0, second=0))
+    needed(card(4, deadline=MON_8AM + 5 * day), MON_8AM.replace(hour=12, minute=0, second=0) + day)
+    needed(card(5, deadline=MON_8AM + 3 * day), MON_8AM + 4 * day)   # needed after it closes: no effect
+    digest.tick(MON_8AM)
+    text = text_of(posted[0][0])
+    order = ["Needed or expires today", "Card 3", "Card 2", "Needed or expires tomorrow", "Card 1", "Card 4", "Later", "Card 5"]
+    assert [text.index(x) for x in order] == sorted(text.index(x) for x in order)
+    assert "*yes needed by 3:00 pm* · expires Sat 8:00 am" in text and "*yes needed by Tue 12:00 pm*" in text
+    assert text.count("yes needed by") == 2
+
+    # Answered, its line is crossed off where it stood.
+    store.update("AP-0003", lambda r: r.update(status="approved", decision={"verdict": "approved", "at": store.iso(MON_8AM)}))
+    digest.tick(MON_8AM + timedelta(minutes=5))
+    text = text_of(updated[-1][1])
+    assert text.index("Needed or expires today") < text.index("Card 3") < text.index("Card 2") and "~<" in text
+
+
+def test_a_list_with_no_needed_by_time_keeps_its_headings(slack):
+    card(1)
+    card(2, deadline=MON_8AM + timedelta(days=1))
+    digest.tick(MON_8AM)
+    text = text_of(slack[0][0][0])
+    assert "🔴 *Expires today*" in text and "🟡 *Expires tomorrow*" in text and "eeded" not in text
+
+
+def test_a_card_with_the_team_says_when_its_yes_is_needed_and_comes_first(slack, monkeypatch):
+    monkeypatch.setattr(digest.cards, "hand_menu", lambda rec, n: None)
+    send = {"name": "Riley", "user": "URILEY", "version": 1, "ts": "9.9", "handed": {"by": "U", "at": store.iso(MON_8AM)},
+            "at": store.iso(MON_8AM), "return_at": store.iso(MON_8AM + timedelta(days=2))}
+    for n, by in ((1, None), (2, MON_8AM + timedelta(hours=2))):
+        rec = dict(card(n, deadline=MON_8AM + timedelta(days=3 + n)), also=[send])
+        needed(rec, by) if by else store.save(rec)
+    digest.tick(MON_8AM)
+    text = text_of(slack[0][0][0])
+    assert text.index("With your team") < text.index("Card 2") < text.index("Card 1")
+    assert text.count("yes needed by") == 1
