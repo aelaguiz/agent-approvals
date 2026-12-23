@@ -1827,6 +1827,20 @@ def also_blocks(rec, send):
     return blocks + [link]
 
 
+def learning_dm_blocks(rec, open_):
+    """The leader's direct message copy of a learning card: the card's words, its yes and no while it can be answered,
+    and what became of it after. A change is a reply there, which its deputy hears, so there is no button for one."""
+    n = len(rec["versions"])
+    card = rec["versions"][-1]["card"]
+    blocks = _card_blocks(rec, n, "view", origin_quote=False, deputy=False)[:-1]   # all but the footer
+    if not open_:
+        return [header(_final_head(rec, card)), *blocks[1:], *_timeline_blocks(rec, card)]
+    row = [b for b in _buttons(rec, n) if b.get("value", "").rsplit("|", 1)[-1] in ("approve", "decline")]
+    return [md("*One new learning for you*"), *blocks,
+            {"type": "actions", "block_id": f"ap|{rec['id']}|{n}|deputy", "elements": row},
+            ctx("Reply here to change it.")]
+
+
 def _replaced_blocks(rec, n):
     """A version a later one replaced shrinks to one line, so the thread holds one whole card, the newest, and what's
     new is plain to see. The version as it was opens from its button."""
