@@ -350,6 +350,14 @@ def list_records(open_only=False):
              "agent": r["agent"], "title": r["title"], **put_off(r)} for r in recs]
 
 
+def by_leader():
+    """The cards waiting on each approver, worked out where the records are kept: sending every open card took 17 s."""
+    from . import digest
+    h = hub_client()
+    rows = h.by_leader() if h else None
+    return digest.by_leader(open_records() if h else local_all(shared=True)) if rows is None else rows
+
+
 def put_off(rec):
     """The list's note that a leader put the card off, for a row that has one."""
     from . import core

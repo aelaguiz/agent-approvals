@@ -66,6 +66,16 @@ def _on_list(rec, day):
     return waiting(rec) and not _put_off(rec, day)
 
 
+def by_leader(records):
+    """One short row for each card waiting on its approver, soonest to close first, by the morning list's own rule. A
+    card they put off keeps its note, so whoever counts can leave it out."""
+    day = cards.local(store.now()).date()
+    rows = [{"id": r["id"], "title": r["title"], "agent": r["agent"], "for": config.card_target(r)["approver_name"],
+             "closes": r["deadline"], **({"put_off": core.put_off(r) or "put off"} if _put_off(r, day) else {})}
+            for r in records if _ours(r) and waiting(r)]
+    return sorted(rows, key=lambda row: store.parse(row["closes"]))
+
+
 def _in_workspace(rec):
     """Real cards in a real run; TEST cards only in a test run."""
     return bool(rec.get("test")) == config.is_test_run()
