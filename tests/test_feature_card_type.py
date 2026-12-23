@@ -38,7 +38,7 @@ def test_guide_feature_loads_feature_corrections_and_visual_check(monkeypatch, c
     assert reader.GUIDE_PRIMITIVE_QUESTIONS in out
 
 
-def test_read_with_type_feature_runs_6_intuition_preflight_and_lists_artifacts(tmp_path, monkeypatch):
+def test_read_with_type_feature_checks_its_words_and_lists_linked_records(tmp_path, monkeypatch):
     prep_file = tmp_path / "prep_runs.json"
     monkeypatch.setenv("APPROVALS_PREP_FILE", str(prep_file))
     monkeypatch.setattr(cli, "_prep_seat", lambda explicit=None: "feature-lead")
@@ -73,9 +73,9 @@ def test_read_with_type_feature_runs_6_intuition_preflight_and_lists_artifacts(t
     assert len(seen_briefs) == 1
     brief = seen_briefs[0]
     assert "[feature card]" in brief
-    assert "<feature_artifacts>" in brief
-    assert "image: /tmp/mock_rematch.png" in brief
+    assert "<linked_records>" in brief
+    assert "/tmp/mock_rematch.png" not in brief.split("<linked_records>")[1]
     assert "PL-1569" in brief
     assert "RQ-1812" in brief
-    assert "FEATURE CARD 6-INTUITION PRE-FLIGHT & GATE 6 AUDIT" in brief
+    assert "FEATURE CARD CHECK" in brief
     assert "Do NOT block clean v1 work" in brief
