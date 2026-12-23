@@ -96,8 +96,20 @@ def _at(dt, day):
     return d.strftime("%b ") + str(d.day) + " " + t
 
 
+def _yes_by(rec):
+    """When its maker needs the yes, if that's before the card closes. An answered card keeps it, so its line is crossed
+    off where it stood."""
+    by = rec.get("yes_by") and store.parse(rec["yes_by"])
+    return by if by and by < store.parse(rec["deadline"]) else None
+
+
+def _due(rec):
+    """What the list goes by: the time the yes is needed, else when the card closes."""
+    return _yes_by(rec) or store.parse(rec["deadline"])
+
+
 def _group(rec, day):
-    d = cards.local(datetime.fromisoformat(rec["deadline"])).date()
+    d = cards.local(_due(rec)).date()
     return 0 if d <= day else 1 if d == day + timedelta(days=1) else 2
 
 
@@ -192,6 +204,8 @@ def _line(rec, day, detail=None, team=False, *, dashboard_links=False):
         send = cards.also_on(rec, n)
         name = cards.esc(send["name"])
         detail = f"with {name} since {_at(store.parse(send['at']), day)}"
+        if by := _yes_by(rec):
+            detail += f" · *yes needed by {_at(by, day)}*"
         if response := cards.responded(rec, send):
             detail += f" · {name} responded {_at(store.parse(response['at']), day)}"
         else:
@@ -205,7 +219,8 @@ def _line(rec, day, detail=None, team=False, *, dashboard_links=False):
     buttons = []
     if detail is None:
         asked = "❓ asked you a question · " if rec["status"] == "question" else ""
-        detail = (f"{asked}since {_at(waiting_since(rec), day)}"
+        needed = f" · *yes needed by {_at(by, day)}*" if (by := _yes_by(rec)) else ""
+        detail = (f"{asked}since {_at(waiting_since(rec), day)}{needed}"
                   f" · expires {_at(datetime.fromisoformat(rec['deadline']), day)}")
         buttons = [_buttons(rec)]
     return [cards.md(f"{emoji} {link}  *{_title(rec)}*"), cards.ctx(f"{owner_prefix}{detail}{rlink_suffix}")] + buttons
@@ -243,9 +258,11 @@ def render(st, records):
     # Each line in order, a heading riding with the first line under it so it never shows alone.
     chunks = []
     for g, label in enumerate(GROUPS):
-        rows = sorted((r for r in listed if _group(r, day) == g), key=lambda r: r["deadline"])
+        rows = sorted((r for r in listed if _group(r, day) == g), key=_due)
+        if g < 2 and any(_yes_by(r) for r in rows):
+            label = label.replace("Expires", "Needed or expires")
         chunks += [("listed", ([cards.md(label)] if i == 0 else []) + _line(r, day, dashboard_links=use_dashboard_links)) for i, r in enumerate(rows)]
-    for i, r in enumerate(sorted(team, key=lambda r: r["deadline"])):
+    for i, r in enumerate(sorted(team, key=_due)):
         chunks.append(("team", ([cards.md("⏳ *With your team*")] if i == 0 else []) + _line(r, day, team=True, dashboard_links=use_dashboard_links)))
     for i, r in enumerate(sorted(closed, key=lambda r: r["deadline"])):
         head = [{"type": "divider"}, cards.md("⏰ *Closed with no answer since the last list*"),
