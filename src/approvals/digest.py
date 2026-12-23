@@ -67,14 +67,15 @@ def _on_list(rec, day):
 
 
 def by_leader(records):
-    """One short row for each card waiting on its approver, soonest to close first, by the morning list's own rule. A
-    card they put off keeps its note, so whoever counts can leave it out. An approved card with a step only they can
-    take has no closing time, and comes last."""
+    """One short row for each card waiting on its approver, by the morning list's own rule and in its order: whichever
+    comes first, the time its yes is needed or the time it closes. A card they put off keeps its note, so whoever counts
+    can leave it out. An approved card with a step only they can take has neither time, and comes last."""
     day = cards.local(store.now()).date()
     rows = [{"id": r["id"], "title": r["title"], "agent": r["agent"], "for": config.card_target(r)["approver_name"],
-             "closes": r["deadline"] if r["status"] in WAITING else None, **({"put_off": core.put_off(r) or "put off"} if _put_off(r, day) else {})}
+             "closes": r["deadline"] if r["status"] in WAITING else None, **({"yes_by": r["yes_by"]} if r["status"] in WAITING and _yes_by(r) else {}),
+             **({"put_off": core.put_off(r) or "put off"} if _put_off(r, day) else {})}
             for r in records if _ours(r) and waiting(r)]
-    return sorted(rows, key=lambda row: (not row["closes"], row["closes"] and store.parse(row["closes"])))
+    return sorted(rows, key=lambda row: (not row["closes"], row["closes"] and store.parse(row.get("yes_by") or row["closes"])))
 
 
 def _in_workspace(rec):
