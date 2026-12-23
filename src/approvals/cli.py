@@ -2650,7 +2650,30 @@ def cmd_show(a):
     print(json.dumps(out, indent=1, ensure_ascii=False))
 
 
+def _list_for(name):
+    """Each leader's waiting cards, or one leader's, counted as their morning list counts them."""
+    from . import digest
+    names = [t["approver_name"] for t in config.targets().values()]
+    picked = [n for n in names if name.casefold() in ("everyone", n.casefold())]
+    if not picked:
+        _die(f"No cards go to {name!r}. Use {', '.join(names)}, or --for alone for everyone.")
+    rows, today = store.by_leader(), cards.local(store.now()).date()
+    for who in picked:
+        theirs = [r for r in rows if r["for"] == who]
+        now, later = [r for r in theirs if not r.get("put_off")], [r for r in theirs if r.get("put_off")]
+        print(f"{len(now)} card{' is' if len(now) == 1 else 's are'} waiting for {who}")
+        for r in now:
+            when = f"closes {digest._at(store.parse(r['closes']), today)}" if r["closes"] else "approved, one step left for them"
+            print(f"{r['id']}  {when}  {r['title']}")
+        if later:
+            print(f"Not counted, because {who} put them off:")
+            for r in later:
+                print(f"{r['id']}  {r['put_off']}  {r['title']}")
+
+
 def cmd_list(a):
+    if a.whose:
+        return _list_for(a.whose)
     for rec in store.list_records(open_only=a.open):
         v = rec["versions"] if isinstance(rec["versions"], int) else len(rec["versions"])
         print(f'{rec["id"]}  {rec.get("put_off") or rec["status"]:9}  v{v}  {rec["agent"]}: {rec["title"]}')
@@ -3043,6 +3066,8 @@ def main(argv=None):
 
     s = sub.add_parser("list")
     s.add_argument("--open", action="store_true")
+    s.add_argument("--for", dest="whose", nargs="?", const="everyone", metavar="NAME",
+                   help="only the cards waiting for this leader's answer, with a count and when each closes; no name lists every leader's")
     s.set_defaults(fn=cmd_list)
 
     s = sub.add_parser("purge-tests", help=argparse.SUPPRESS)

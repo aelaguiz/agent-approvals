@@ -822,6 +822,17 @@ def test_list_records_filters_open_and_projects_summary_on_hub(hubbox):
     assert open_id in open_ids and done_id not in open_ids
 
 
+def test_list_for_a_leader_reads_short_rows_and_still_works_with_an_older_hub(hubbox, monkeypatch):
+    rec = make_rec(dict(SAMPLES["money"]), status="pending")
+    rec.update(thread_ts="1.1", test=config.is_test_run())
+    rid = store.create(rec)["id"]
+    store.create(make_rec(dict(SAMPLES["money"]), status="done"))
+    rows = hub.Client().by_leader()
+    assert [r["id"] for r in rows] == [rid] and set(rows[0]) == {"id", "title", "agent", "for", "closes"}
+    monkeypatch.setattr(hub.Client, "by_leader", lambda self: None)
+    assert store.by_leader() == rows
+
+
 def test_create_refuses_duplicate_submit_key_within_15_minutes(hubbox):
     """TL-412: retrying a submit after a hub timeout must not create a second duplicate card."""
     first = make_rec(dict(SAMPLES["money"]), status="pending")

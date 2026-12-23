@@ -258,3 +258,34 @@ def test_deputy_leaves_a_view_on_a_named_card_it_never_held(named, monkeypatch, 
     assert "deputy_reads" not in saved and not saved.get("held") and not saved.get("to_post") and not saved["decision"]
     assert saved["status"] == ("pending" if what == "his" else "bounced")
     assert [i["kind"] for i in saved["outbox"]] == ([] if what == "his" else ["bounced"])   # its maker only
+
+
+def test_list_for_one_leader_counts_what_waits_on_them(named, capsys):
+    def card(title, to=None, status="pending", closes="2030-01-0{}T18:00:00+00:00", day=2, **more):
+        rec = make_rec(dict(SAMPLES["money"]), status=status)
+        rec.update({"title": title, "thread_ts": f"{len(store.all_records())}.1", "test": config.is_test_run(),
+                    "deadline": closes.format(day)}, **({"target": to} if to else {}), **more)
+        return store.create(rec)["id"]
+    late, soon = card("late", "alex", day=5), card("soon", "alex", day=3)
+    asked = card("asked", "alex", status="question", day=4)
+    later = card("later", "alex", sleep={"until": "2029-12-30T15:00:00+00:00", "at": store.iso()})
+    mine = card("mine")
+    for status in ("approved", "expired", "withdrawn", "done", "declined"):
+        card(status, "alex", status=status)
+    card("never posted", "alex", thread_ts=None)
+    step = card("one tap left", "alex", status="approved", day=1,
+                timeline=[{"kind": "on_you", "text": "One tap from you.", "at": "2029-12-01T15:00:00+00:00"}])
+
+    cli.main(["list", "--for", "Alex"])
+    out = capsys.readouterr().out.splitlines()
+    assert out[0] == "4 cards are waiting for Alex"
+    assert [line.split()[0] for line in out[1:4]] == [soon, asked, late] and "closes Jan 3" in out[1]
+    assert out[4].startswith(f"{step}  approved, one step left for them  ")
+    assert out[5] == "Not counted, because Alex put them off:" and out[6].startswith(later) and len(out) == 7
+
+    cli.main(["list", "--for"])
+    out = capsys.readouterr().out
+    assert "1 card is waiting for " + config.target()["approver_name"] in out and mine in out and "for Alex" in out
+    with pytest.raises(SystemExit):
+        cli.main(["list", "--for", "nobody"])
+    assert "Alex" in capsys.readouterr().err

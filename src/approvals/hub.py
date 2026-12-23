@@ -251,6 +251,10 @@ class Client:
         q = {"summary": "1", **({"open": "1"} if open_only else {})}
         return self.call("GET", "/records?" + urlencode(q))[1]["records"]
 
+    def by_leader(self):
+        """None from a hub without this list, whose short list has no such rows."""
+        return self.call("GET", "/records?" + urlencode({"summary": "1", "by_leader": "1"}))[1].get("by_leader")
+
     def history(self, agent, type, since, limit, calls):
         q = {k: v for k, v in (("agent", agent), ("type", type), ("since", since), ("limit", limit), ("calls", 1 if calls else None)) if v}
         code, body = self.call("GET", "/history?" + urlencode(q))
@@ -537,6 +541,9 @@ class Handler(BaseHTTPRequestHandler):
                     if q.get("session"):
                         want = q["session"][0]
                         recs = [r for r in recs if (r.get("reach") or {}).get("session_id") == want]
+                    if q.get("by_leader"):
+                        from . import digest
+                        return self._send(200, {"by_leader": digest.by_leader(recs)})
                     if q.get("summary"):
                         recs = [{"id": r["id"], "status": r["status"], "versions": len(r["versions"]),
                                  "agent": r["agent"], "title": r["title"], **store.put_off(r)} for r in recs]
