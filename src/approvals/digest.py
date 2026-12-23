@@ -55,9 +55,11 @@ def waiting(rec):
 
 
 def _put_off(rec, day):
-    """The approver put it off until a day after the list's. On the day they chose it's back, from that morning's list."""
-    until = (rec.get("sleep") or {}).get("until")
-    return bool(until) and rec["status"] in WAITING and cards.local(store.parse(until)).date() > day
+    """The approver put it off until a day after the list's. On the day they chose it's back, from that morning's list,
+    and a version posted since is back at once: they put off the one they saw."""
+    sleep, revised = rec.get("sleep") or {}, _last(rec, "revised")
+    return (bool(sleep.get("until")) and rec["status"] in WAITING and cards.local(store.parse(sleep["until"])).date() > day
+            and not (revised and revised > store.parse(sleep["at"])))
 
 
 def _on_list(rec, day):

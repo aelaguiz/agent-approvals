@@ -511,3 +511,12 @@ def test_a_card_put_off_stays_off_the_list_until_the_day_chosen(slack):
     digest.tick(MON_8AM + 2 * day + timedelta(hours=2))
     text = text_of(updated[-1][1])
     assert "1 of 2 still waiting on you" in text and "You put it off until Oct 30" in text
+
+    # A version posted since is a new ask, so it's back, until the approver puts that one off too.
+    revised = until + timedelta(hours=3)
+    store.update("AP-0002", lambda r: r["events"].append({"kind": "revised", "at": store.iso(revised), "version": 2}))
+    digest.tick(revised)
+    assert "2 cards are waiting on you" in text_of(updated[-1][1])
+    store.update("AP-0002", lambda r: r["sleep"].update(at=store.iso(revised + timedelta(hours=1))))
+    digest.tick(revised + timedelta(hours=1))
+    assert "1 of 2 still waiting on you" in text_of(updated[-1][1])
