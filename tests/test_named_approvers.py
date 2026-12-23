@@ -121,6 +121,21 @@ def test_deputy_does_not_hear_or_call_other_persons_card(named, monkeypatch, cap
     assert rec["id"] in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("target", ["alex", None])
+def test_a_named_approvers_list_shows_the_deputys_view(named, monkeypatch, target):
+    now = datetime(2026, 10, 26, 8, tzinfo=timezone.utc)
+    call = {"version": 1, "call": "his", "why": "Costs <$40> a month.", "by": "Deputy", "at": store.iso(now), "live": True}
+    due = store.iso(now.replace(hour=20))
+    store.save(make_rec(SAMPLES["money"], id="AP-0001", target=target, deadline=due, thread_ts="1.0", calls=[call]))
+    store.save(make_rec(SAMPLES["money"], id="AP-0002", target=target, deadline=due, thread_ts="2.0"))
+    posts = []
+    monkeypatch.setattr(slackapi, "post", lambda blocks, text, **kw: posts.append((blocks, kw)) or "9.0")
+    monkeypatch.setattr(slackapi, "message_url", lambda ts, **kw: f"https://slack.test/{ts}")
+    digest.tick(now, target=target)
+    shown = json.dumps(posts[0][0], ensure_ascii=False)
+    assert shown.count("Deputy left this for you: Costs &lt;$40&gt; a month.") == (1 if target else 0)
+
+
 def test_morning_and_requested_lists_are_separate(named, monkeypatch):
     now = datetime(2026, 10, 26, 8, tzinfo=timezone.utc)
     old = make_rec(SAMPLES["money"], id="AP-0001", deadline=store.iso(now))
