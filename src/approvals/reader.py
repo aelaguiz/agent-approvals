@@ -212,45 +212,23 @@ _PRIMITIVE_AUDIT_PROMPT = (
 )
 
 FEATURE_PREFLIGHT_PROMPT = (
-    "\n\nFEATURE CARD 6-INTUITION PRE-FLIGHT & GATE 6 AUDIT (PL-1569 / I-1397): "
-    "This is a `feature` card (feature deck, design direction, or build go-ahead). "
-    "Check all six intuitions against the card, its attached rendered images/video, its Slide-2 journey strip "
-    "(when multi-step), and any linked `PL-…`/`RQ-…` records (never treat `card.json` prose alone as proof): "
-    "(1) real player/user problem grounded in evidence, not invented mechanics; "
-    "(2) plainest whole design that fits the existing product grain without adding clutter or parallel copies; "
-    "(3) today shown beside proposed on real rendered screens/video with exact wording; "
-    "(4) end-to-end journey coherence (Slide-2 flow, edge/empty/error states, and no orphaned step); "
-    "(5) honest stakes, downsides, and what a yes covers vs does not cover; "
-    "(6) build readiness — if a yes triggers software or host changes, linked `PL-…` and `RQ-…` match what the mocks show. "
+    "\n\nFEATURE CARD CHECK (I-1397): This is a `feature` card (feature deck, design direction, or build go-ahead). "
+    "Check from its words: "
+    "(1) a real problem for a player or user, with what shows it, not an invented mechanic; "
+    "(2) honest stakes and downsides, and what a yes covers and does not cover; "
+    "(3) if a yes starts building software or changing a host, the card names its `PL-…` plan and its `RQ-…` requirements. "
+    "How it looks, and whether it is the right design, is judged before the card by someone who can open the pictures, so leave that alone. "
     "Do NOT block clean v1 work: settled premises already decided by the approver, pure design-direction picks "
     "without premature build plans, or focused single-screen tweaks with no multi-step journey."
 )
 
 
-def _feature_artifacts_block(card):
-    """Collect attached visual paths and linked PL-/RQ- references on a feature card for Gate 6 pre-flight."""
-    lines_out = []
-    media = []
-    if card.get("image"):
-        media.append(f"image: {card['image']}")
-    if card.get("video"):
-        media.append(f"video: {card['video']}")
-    for p in cards.pictures(card):
-        media.append(f"picture: {p}")
-    for v in cards.embedded_videos(card):
-        media.append(f"embedded_video: {v}")
-    for entry in journey.entries(card):
-        label = entry.get("label") or entry.get("caption") or ""
-        path = entry.get("image") or entry.get("video") or ""
-        media.append(f"journey: {label} ({path})".strip())
-    if media:
-        lines_out.append("RENDERED MEDIA:\n" + "\n".join(f"  - {m}" for m in media))
-    else:
-        lines_out.append("RENDERED MEDIA: none attached on card.json")
+def _linked_records_block(card):
+    """The plans and requirements a feature card names, so the reader can see when a build ask names none."""
     blob = card_text(card) + " " + str(card.get("evidence") or "") + " " + str(card.get("about") or "")
     linked_ids = sorted(set(re.findall(r"\b(?:PL|RQ)-\d+\b", blob)))
-    lines_out.append("LINKED PLAN/REQUIREMENTS: " + (", ".join(linked_ids) if linked_ids else "none named on card"))
-    return "<feature_artifacts>\n" + "\n".join(lines_out) + "\n</feature_artifacts>\n\n"
+    return ("<linked_records>\nLINKED PLAN/REQUIREMENTS: " + (", ".join(linked_ids) if linked_ids else "none named on card")
+            + "\n</linked_records>\n\n")
 
 
 GOOGLE_SHEET_URL_RE = re.compile(r"https://docs\.google\.com/spreadsheets/d/[A-Za-z0-9_-]{10,}")
@@ -474,7 +452,7 @@ def brief(card, settings, cited=None):
             out += "<maker_primitive_check>\n" + "\n".join(pc_lines) + "\n</maker_primitive_check>\n\n"
             suffix += _PRIMITIVE_AUDIT_PROMPT
     if card.get("type") == "feature":
-        out += _feature_artifacts_block(card)
+        out += _linked_records_block(card)
         suffix += FEATURE_PREFLIGHT_PROMPT
     if card.get("type") == "experiment":
         out += _experiment_model_block(card)

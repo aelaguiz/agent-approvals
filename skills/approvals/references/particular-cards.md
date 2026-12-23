@@ -20,7 +20,7 @@ When a card breaks a total into parts, pull the total and every part from canoni
 
 ## Feature cards
 
-For `feature` cards (`approvals guide feature` + `approvals read --type feature` or `"type": "feature"`), the reader also runs the 6-intuition `PROC-2` Gate 6 pre-flight and must inspect actual rendered images/video, the Slide-2 journey strip, and linked `PL-…`/`RQ-…` bodies rather than `card.json` text alone, while letting clean v1 work (settled premises, pure design picks, focused single-screen tweaks) pass unblocked.
+For `feature` cards (`approvals guide feature` + `approvals read --type feature` or `"type": "feature"`), the reader also checks from the card's words that the problem is real and shown, that the stakes and what a yes covers are plain, and that a card asking to build names its `PL-…` and `RQ-…`. It can't open pictures, so whether the design is right is judged before the card, by the design process (at Poker Skill, `PROC-152`). Clean v1 work (settled premises, pure design picks, focused single-screen tweaks) passes unblocked.
 
 ## Money cards
 
