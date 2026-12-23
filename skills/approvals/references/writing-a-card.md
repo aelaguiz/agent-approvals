@@ -23,7 +23,7 @@ This is for `CJ-*` cards only. On December 22 and 23, pieces of January's market
 
 **Before you post, look for an open card on the same plan,** yours or a teammate's (`approvals list --open`). If the leader hasn't started on it, add your piece there as a new version (`approvals show CJ-…` for the card as it stands, then `approvals revise`). A piece goes up when it's ready and never waits for the ones that aren't.
 
-- **Started means** the leader has commented, asked something, pressed a button or put the card off. From then on nothing new goes on it. The piece waits for that answer, as it does on any card.
+- **Started means** the leader has commented, asked something, pressed a button or put the card off. From then on nothing new goes on it. The piece waits for that answer, as it does on any card. If it would miss its own date waiting, post it in time as its own card, with a first line naming the open one.
 - **Each piece gets its own answer.** Add it as its own row, so a no to one leaves the others standing. Most pieces fit a row: what it adds, its picture and what it's worth. One more dated email in a run he has already seen, or one more row on the home page, is that size. Only when he has to read the piece word for word to decide, as with a new kind of email, does it go up as its own card, with the same `part_of` and a first line naming the open one.
 - **Adding a piece never moves the time** an answer is needed by for what's already there.
 - **Only the same plan joins.** Two emails in January's run are one plan. A price and a page design are two decisions, even when both serve January, and so are two fixes for Leo. A new idea is its own card, posted the day it's ready.
