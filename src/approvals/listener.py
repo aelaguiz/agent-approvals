@@ -69,7 +69,7 @@ class SlackConnection(SocketModeClient):
     """
 
     def __init__(self, *args, **kwargs):
-        self._reconnecting = threading.RLock()     # closing the old connection can ask for a reconnect on this thread
+        self._reconnecting = threading.Lock()
         super().__init__(*args, **kwargs)
 
     def connect_to_new_endpoint(self, force=False):
