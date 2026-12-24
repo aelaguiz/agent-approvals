@@ -235,6 +235,10 @@ def ensure_submitted(rec):
 def make_your_call(rec):
     rid = rec["id"]
     n = len(rec["versions"])
+    if appointed_deputy(store.deputy(rec.get("target"))):
+        return (f"Read v{n} with `approvals show {rid}`, save its pictures with `approvals pictures {rid}` and look at them. "
+                f"Then answer beside the card with `pd deputy answer {rid}`, which prints what to fill in. "
+                + one_line(cards.stands_line(cards.stands_for(rec, card(rec)))))
     send = cards.also_on(rec, n)
     if send and send.get("handed"):
         name = send["name"]

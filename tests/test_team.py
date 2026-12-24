@@ -142,6 +142,13 @@ def test_the_deputy_instructions_list_names_only_for_the_default_approvers_team(
     assert "--also" not in core.make_your_call(rec)
 
 
+def test_a_deputy_the_record_appointed_is_told_to_answer_beside_the_card(team):
+    rec = card()
+    store.set_deputy(dict(store.deputy(), actor="area-approver", member="M-3"))
+    told = core.make_your_call(rec)
+    assert f"`pd deputy answer {RID}`" in told and "approvals call" not in told
+
+
 def test_the_deputy_instructions_explain_urgent_delivery(team):
     assert ("A card sent this way waits for that person's working hours; add --urgent to send it at once when it can't."
             in core.also_instruction())
