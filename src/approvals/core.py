@@ -67,25 +67,27 @@ def resolved_decision(rec):
         if parts and all(a.get("where") == "deputy" for a in parts):
             name = next((a["by"] for a in parts if a.get("by")), "the deputy")
             return dict(kind="deputy", name=name, text=f"parts approved for {who(rec)} by his deputy, {name} (deputy)")
-        approved = dict.fromkeys(_approval_by(rec, a) for a in parts)
+        approved = dict.fromkeys((*_approval_by(rec, a), cards.recorded(rec, a)) for a in parts)
         if len(approved) == 1:
-            (kind, name), = approved
-            return dict(kind=kind, name=name, text=f"parts approved by {name}")
+            (kind, name, kept), = approved
+            return dict(kind=kind, name=name, text=f"parts approved, {kept}" if kept else f"parts approved by {name}")
         if approved:
-            names = ", ".join(f"{name} (deputy for {who(rec)})" if kind == "deputy" else name
-                              for kind, name in approved)
+            names = ", ".join(f"{name} (deputy for {who(rec)})" if kind == "deputy" else
+                              f"{name} ({kept})" if kept else name for kind, name, kept in approved)
             return dict(kind="several", name=None, text=f"parts approved by {names}")
         if not d:
             return dict(kind="unapproved", name=None, text=status)
 
     source = f" ({where})" if where else ""
+    kept = cards.recorded(rec, d)
     if verdict == "approved":
         kind, name = _approval_by(rec, d)
         text = (f"approved for {who(rec)} by his deputy, {name} (deputy)" if kind == "deputy"
-                else f"approved by {name}{source}")
+                else f"approved, {kept}{source}" if kept else f"approved by {name}{source}")
         return dict(kind=kind, name=name, text=text)
     name = (d.get("by") or "the deputy") if where == "deputy" else answerer(rec, d)
-    return dict(kind="unapproved", name=name, text=verdict if verdict == "expired" else f"{verdict} by {name}{source}")
+    return dict(kind="unapproved", name=name, text=verdict if verdict == "expired" else
+                f"{verdict}, {kept}{source}" if kept else f"{verdict} by {name}{source}")
 
 
 def approved_by_text(rec):
@@ -288,6 +290,14 @@ def quoted_words(words, member=None):
     return f' {whose} words: "{one_line(words)}".' if words else ""
 
 
+def recorded_words(rec, a, outcome):
+    """How a message about a recorded answer opens: who recorded it, the words it rests on and where they were said,
+    then what it was recorded as. Whoever reads it can see that nobody answered on the card itself."""
+    kept = cards.recorded(rec, a)
+    words = f': "{one_line(a["words"])}"' if a.get("words") else ""
+    return f'{kept[0].upper()}{kept[1:]}{words} ({a["where"]}). That is recorded as {outcome}.'
+
+
 def ack_step(rec, what):
     return f'First acknowledge it in the thread, in your own words, with what you understood and {what}: `approvals ack {rec["id"]} "<your acknowledgement>"`.'
 
@@ -360,9 +370,13 @@ def msg_decision(rec, verdict, where, choice=None, items=None, edited=None, memb
     t = cards.when(store.now())
     c = card(rec)
     name = member or who(rec)
+    d = rec.get("decision")
+    kept = cards.recorded(rec, d)
     if verdict == "approved" and choice is not None:
         o = next(o for o in c["options"] if o["name"] == choice)
-        return (f'{head(rec)} {name} picked {choice}' + (f' ("{o["title"]}")' if o.get("title") else "") + f' ({where}, {t}). '
+        picked = f'{choice}' + (f' ("{o["title"]}")' if o.get("title") else "")
+        said = recorded_words(rec, d, f"a yes to {picked}") if kept else f"{name} picked {picked} ({where}, {t})."
+        return (f'{head(rec)} {said} '
                 f'{ack_step(rec, "what you are about to do")} {take_step(f"the step the card describes for {choice}")} Then {done_step(rec)}{_from_note(c)}')
     if verdict == "approved" and items is not None:
         names = [cards.item_name(it) for it in c["items"]]
@@ -378,10 +392,12 @@ def msg_decision(rec, verdict, where, choice=None, items=None, edited=None, memb
                 f'here they are as a JSON string: {json.dumps(edited, ensure_ascii=False)}. {ack_step(rec, "what you are about to do")} '
                 f'Then take the step the card describes, with those words (what comes after it stays yours), and {done_step(rec)}{_from_note(c)}')
     if verdict == "approved":
-        return (f'{head(rec)} {name} approved it ({where}, {t}). {ack_step(rec, "what you are about to do")} '
+        said = recorded_words(rec, d, "a yes") if kept else f"{name} approved it ({where}, {t})."
+        return (f'{head(rec)} {said} {ack_step(rec, "what you are about to do")} '
                 f'{take_step("the step as the card describes it")} Then {done_step(rec)}{_from_note(c)}')
     if verdict == "declined":
-        return (f'{head(rec)} {name} declined it ({where}, {t}). {ack_step(rec, "that you are dropping it")} '
+        said = recorded_words(rec, d, "a no") if kept else f"{name} declined it ({where}, {t})."
+        return (f'{head(rec)} {said} {ack_step(rec, "that you are dropping it")} '
                 "Then drop this proposal and don't send it again. If what it was for still matters, the next proposal is a "
                 "different one, and whether it reaches him as a card depends on where he stands on the thing it belongs to: "
                 "find that out before you promise him one.")
@@ -390,13 +406,13 @@ def msg_decision(rec, verdict, where, choice=None, items=None, edited=None, memb
             f'No answer is not a no — if this still matters, ask again (reopen and revise this card, or a reply in the thread reopens it).')
 
 
-def late_first(rec, text, name):
+def late_first(rec, text, name, kept=None):
     """An answer on a card that had closed with no answer at its deadline: the message says so first, since its
     agent may have gone another way since."""
     h = head(rec)
     deadline, now = cards.when(store.parse(rec["deadline"])), cards.when(store.now())
     return (f"{h} This answer came after the deadline: the card closed with no answer at {deadline}, "
-            f"and {name} answered at {now}.{text[len(h):]}")
+            f"and {'this was recorded' if kept else f'{name} answered'} at {now}.{text[len(h):]}")
 
 
 def msg_removed(rec):
@@ -437,15 +453,20 @@ def msg_part(rec, j, a):
     top = f'{head(rec)} part {j} of {n_parts} "{p["title"]}":'
     scope = f'This answer is for part {j} only; {_others(rec, {j})}.'
     name = answerer(rec, a)
+    kept = cards.recorded(rec, a)
     if a["verdict"] == "approved":
-        return (f'{top} {name} approved this part ({where}, {t}). {scope} {ack_step(rec, "what you are about to do")} '
+        said = recorded_words(rec, a, "a yes to this part") if kept else f"{name} approved this part ({where}, {t})."
+        return (f'{top} {said} {scope} {ack_step(rec, "what you are about to do")} '
                 f'{take_step(f"the step part {j} describes")} Then post its progress with `approvals status {rid} "<what happened>" --part {j}`, '
                 f'and run `approvals done {rid} "<what you did and how you checked it>"` once every approved part is real.')
     if a["verdict"] == "chose":
-        return (f'{top} {name} chose "{a["choice"]}" for this part ({where}, {t}). {scope} {ack_step(rec, "what you are about to do")} '
+        said = (recorded_words(rec, a, f'a yes to "{a["choice"]}" for this part') if kept
+                else f'{name} chose "{a["choice"]}" for this part ({where}, {t}).')
+        return (f'{top} {said} {scope} {ack_step(rec, "what you are about to do")} '
                 f'{take_step("that step")} Then post its progress with `approvals status {rid} "<what happened>" --part {j}`.')
     if a["verdict"] == "declined":
-        return (f'{top} {name} declined this part ({where}, {t}). {scope} {ack_step(rec, "that you are dropping it")} '
+        said = recorded_words(rec, a, "a no to this part") if kept else f"{name} declined this part ({where}, {t})."
+        return (f'{top} {said} {scope} {ack_step(rec, "that you are dropping it")} '
                 f'Then drop part {j} only, and don\'t send it again.')
     return (f'{top} {name} asked for a change to this part ({where}, {t}): "{one_line(a.get("words") or "")}". {scope} '
             f'{ack_step(rec, "what you will change")} Then post the next version with `approvals revise {rid} <card.json>`, changing part {j} only '
@@ -519,7 +540,8 @@ def card_ts(rec):
     return rec["versions"][-1].get("copy_ts") or rec["thread_ts"]
 
 
-def decide(rec, n, verdict, by, where="button", words=None, choice=None, items=None, edited=None, again=False, tell=False):
+def decide(rec, n, verdict, by, where="button", words=None, choice=None, items=None, edited=None, again=False, tell=False,
+           recorder=None):
     """Returns 'ok', 'stale', 'withdrawn' or 'already'. A decision belongs to the version it was made on, so
     a later version can be decided afresh. A pick (choice), a batch picked in a pop-up (items) and a yes with the
     approver's own words (edited) are yeses that say exactly what to do. On a set, a decision answers every open row.
@@ -533,13 +555,16 @@ def decide(rec, n, verdict, by, where="button", words=None, choice=None, items=N
     member = cards.teammate(rec, {"by": by, "version": n})
     name = member or who(rec)
     actor = {"by": by} if member else {}
+    kept = _recording(rec, recorder, name, where)
     if card(rec).get("parts"):
         rows = cards.open_rows(rec)
         if not rows:
             if not (again and verdict == "approved" and rec["status"] == "revising" and _rows_decided(rec, n)):
                 return "already"
-            store.event(rec, "decision", verdict=verdict, version=n, where=where, words=words, **actor)
-            news = f'{name} let the card go ahead as its rows were decided ({where_said(where)}).{quoted_words(words, member)}'
+            store.event(rec, "decision", verdict=verdict, version=n, where=where, words=words, **actor, **kept)
+            news = (recorded_words(rec, dict(kept, where=where, words=words), "a yes to go ahead as its rows were decided")
+                    if kept else
+                    f'{name} let the card go ahead as its rows were decided ({where_said(where)}).{quoted_words(words, member)}')
             tell_reviewer(rec, news)
             if words or member:
                 tell_deputy(rec, news)
@@ -549,8 +574,10 @@ def decide(rec, n, verdict, by, where="button", words=None, choice=None, items=N
             # The deputy's yes on a row that asks for a pick takes the pick the card names for it.
             pick = p.get("pick") if where == "deputy" and verdict == "approved" and p.get("options") else None
             r = answer_part(rec, n, j, "chose" if pick else verdict, by, where=where, words=words, choice=pick,
-                            tell=tell or where == "button", review=False)
-        news = f'{name} {verdict} every part still open ({where_said(where)}).{quoted_words(words, member)}'
+                            tell=tell or where == "button", review=False, recorder=recorder)
+        news = (recorded_words(rec, dict(kept, where=where, words=words),
+                               f"a {'yes' if verdict == 'approved' else 'no'} to every part still open") if kept else
+                f'{name} {verdict} every part still open ({where_said(where)}).{quoted_words(words, member)}')
         tell_reviewer(rec, news)
         if verdict != "approved" or words or member:
             tell_deputy(rec, news)
@@ -561,21 +588,22 @@ def decide(rec, n, verdict, by, where="button", words=None, choice=None, items=N
         return "already"
     late = cards.answers_late(rec)
     end_sleep(rec)
-    rec["decision"] = {"verdict": verdict, "version": n, "by": by, "where": where, "words": words, "at": store.iso()}
+    rec["decision"] = {"verdict": verdict, "version": n, "by": by, "where": where, "words": words, "at": store.iso(),
+                       **kept}
     rec["decision"].update({k: v for k, v in (("choice", choice), ("items", items), ("edited", edited)) if v is not None})
     rec["status"] = verdict
     rec["open_question"] = None
     rec["card_dirty"] = True
-    store.event(rec, "decision", verdict=verdict, version=n, where=where, words=words, choice=choice, items=items, edited=edited, **actor)
+    store.event(rec, "decision", verdict=verdict, version=n, where=where, words=words, choice=choice, items=items, edited=edited, **actor, **kept)
     if tell or where in ("button", "pop-up"):
         how = where_said(where)
         if where == "pop-up":
             how = f"picked in a pop-up {said_in()}" if items is not None else f"Edit the words {said_in()}"
         notice = msg_decision(rec, verdict, how, choice, items, edited, member)
-        if tell:
+        if tell and not kept:
             notice += quoted_words(words, member)
         if late:
-            notice = late_first(rec, notice, name)
+            notice = late_first(rec, notice, name, kept)
         enqueue(rec, "decision", notice,
                 react_ts=card_ts(rec), member=member, by=by, decision_event=len(rec["events"]) - 1)
     edited_words = f"{member}'s edited words" if member else "his own edited words"
@@ -583,12 +611,23 @@ def decide(rec, n, verdict, by, where="button", words=None, choice=None, items=N
             f'approved items {", ".join(map(str, items))} of {len(card(rec)["items"])}' if items is not None else
             f"approved it with {edited_words}" if edited is not None else f"{verdict} it")
     news = f"{name} {what} ({where_said(where)}, {cards.when(store.now())}).{quoted_words(edited or words, member)}"
+    if kept:
+        news = recorded_words(rec, rec["decision"], "a no" if verdict == "declined" else
+                              f"a yes to {choice}" if choice is not None else "a yes")
     tell_reviewer(rec, news)
     plain = (verdict == "approved" and not words and edited is None and choice is None
              and (items is None or len(items) == len(card(rec).get("items") or [])))
     if (not plain or member) and where != "deputy":   # the deputy isn't told of its own approval
         tell_deputy(rec, news)
     return "ok"
+
+
+def _recording(rec, recorder, whose, where):
+    """What an answer an agent recorded keeps: who recorded it, as far as is known, and the words every screen shows
+    for it. {} for an answer given here."""
+    if recorder is None:
+        return {}
+    return {"recorded_by": recorder, "recorded": cards.recorded_from(recorder.get("name"), whose, where, store.iso())}
 
 
 def _rows_decided(rec, n):
@@ -598,7 +637,8 @@ def _rows_decided(rec, n):
     return all(a and a.get("version") == n and a["verdict"] in ("approved", "declined", "chose") for a in got)
 
 
-def answer_part(rec, n, j, verdict, by, where="button", words=None, choice=None, tell=True, review=True, again=False):
+def answer_part(rec, n, j, verdict, by, where="button", words=None, choice=None, tell=True, review=True, again=False,
+                recorder=None):
     """One row of a set answered on its own: approved, declined, chosen ('chose'), or sent back ('change').
     Returns 'ok', 'stale', 'withdrawn', 'already' or 'gone' (no such row). review=False: the caller tells the
     reviewer once for all the rows it answers. again: as in decide(), the approver's answer to a reply on a set
@@ -615,11 +655,13 @@ def answer_part(rec, n, j, verdict, by, where="button", words=None, choice=None,
         return "already"
     a = {"verdict": verdict, "version": n, "by": by, "where": where, "at": store.iso()}
     a.update({k: v for k, v in (("words", words), ("choice", choice)) if v is not None})
+    member = cards.teammate(rec, a)
+    kept = _recording(rec, recorder, member or who(rec), where)
+    a.update(kept)
     answers[pid] = a
     end_sleep(rec)
-    member = cards.teammate(rec, a)
     store.event(rec, "part", part=j, verdict=verdict, version=n, where=where, words=words, choice=choice,
-                **({"by": by} if member else {}))
+                **({"by": by} if member else {}), **kept)
     if tell:
         kind = "feedback" if verdict == "change" else "decision"
         enqueue(rec, kind, msg_part(rec, j, a), react_ts=card_ts(rec), member=member, by=by,
@@ -628,6 +670,9 @@ def answer_part(rec, n, j, verdict, by, where="button", words=None, choice=None,
         what = {"approved": "approved", "declined": "declined", "chose": f'chose "{choice}" for',
                 "change": "asked for a change to"}[verdict]
         news = f'{member or who(rec)} {what} part {j} "{parts[j - 1]["title"]}" ({where_said(where)}).{quoted_words(words, member)}'
+        if kept:
+            said = {"approved": "a yes to", "declined": "a no to", "chose": f'a yes to "{choice}" for'}[verdict]
+            news = recorded_words(rec, a, f'{said} part {j} "{parts[j - 1]["title"]}"')
         tell_reviewer(rec, news)
         if verdict != "approved" or words or member:
             tell_deputy(rec, news)
@@ -678,6 +723,10 @@ def settle(rec):
                else "expired" if set(states) == {"expired"} else "declined")
     last = max(answers.values(), key=lambda a: a["at"])
     rec["decision"] = {"verdict": verdict, "version": len(rec["versions"]), "by": last.get("by"), "where": "rows", "words": None, "at": last["at"]}
+    # The card's own line says it was recorded only when every row's answer was, the same way.
+    kept = {(a.get("recorded"), json.dumps(a.get("recorded_by"))) for a in answers.values()}
+    if last.get("recorded") and len(kept) == 1:
+        rec["decision"].update(recorded=last["recorded"], recorded_by=last["recorded_by"])
     rec["status"] = verdict
     rec["open_question"] = None
 
@@ -728,10 +777,13 @@ def row(rec, part):
     return next((j for j, p in enumerate(parts, 1) if cards.part_id(p, j) == part), 0)
 
 
-def record_answer(rec, verdict, words, where, part=None, choice=None, *, by_owner=False, said_by=None):
+def record_answer(rec, verdict, words, where, part=None, choice=None, *, by_owner=False, said_by=None, recorder=None):
     """An answer given somewhere else, as an agent records it (`approvals record`), on the newest version: 'ok', or
     why it wasn't recorded. It's the approver's unless said_by names, by Slack user, a teammate who can answer this
-    card or whom the deputy has added to it, sent or still waiting for their working hours. In a Slack thread or on the pod dashboard, a teammate's newest reply on that version is the answer."""
+    card or whom the deputy has added to it, sent or still waiting for their working hours. In a Slack thread or on the pod dashboard, a teammate's newest reply on that version is the answer.
+    recorder: who recorded it ({"member", "name"}), which the answer keeps and every message and card says; {} when
+    nobody could tell. The card's maker hears of an answer somebody else recorded, a yes or a no."""
+    recorder = recorder or {}
     n = len(rec["versions"])
     send = cards.also_on(rec, n) or {}
     added = send.get("user") == said_by and not any(send.get(k) for k in ("returned_at", "handed_back_at", "skipped"))
@@ -744,19 +796,19 @@ def record_answer(rec, verdict, words, where, part=None, choice=None, *, by_owne
         if reply.get("version") == n and cards.teammate(rec, reply):
             by = reply["by"]
     # A recorder outside the work cannot acknowledge on its owner's behalf.
-    tell = verdict == "approved" and not by_owner
+    tell = not by_owner
     if part:
         j = row(rec, part)
         if not j:
             return f"there is no row {part}"
         result = answer_part(rec, n, j, "chose" if choice else verdict, by, where=where, words=words, choice=choice,
-                             tell=tell, again=True)
+                             tell=tell, again=True, recorder=recorder)
         if result == "ok" and not tell:
             mark_acked(rec)
         return result
     if choice and choice not in [o["name"] for o in rec["versions"][-1]["card"].get("options") or []]:
         return f"{choice} isn't one of this card's options"
-    result = decide(rec, n, verdict, by=by, where=where, words=words, choice=choice, again=True, tell=tell)
+    result = decide(rec, n, verdict, by=by, where=where, words=words, choice=choice, again=True, tell=tell, recorder=recorder)
     if result == "ok" and not tell:
         mark_acked(rec)
     return result

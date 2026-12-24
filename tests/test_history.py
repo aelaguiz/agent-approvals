@@ -24,7 +24,7 @@ def test_history_reads_removed_rows_from_the_answered_version(capsys):
             '(stored as declined, exact button label unavailable)') in out
     assert ('part 2 [stairs] "Move the stair sign" on v1 · Sam selected "Move it" '
             '(stored as approved, exact button label unavailable)') in out
-    assert 'part 3 [desk] "Move the desk sign" on v1 · Sam declined (recorded answer)' in out
+    assert 'part 3 [desk] "Move the desk sign" on v1 · declined (recorded answer), recorded from Sam\'s words' in out
     assert '"The desk sign belongs here."' in out
     assert "Try it later" not in out
     assert store.load(rec["id"]) == rec
@@ -60,9 +60,9 @@ def test_history_reports_unknown_labels_for_approve_all_and_missing_versions(cap
     cli.main(["history"])
 
     out = capsys.readouterr().out
-    assert out.count("Sam recorded as approved (Approve all, exact button label unavailable)") == 2
+    assert out.count("Sam approved it (Approve all, exact button label unavailable)") == 2
     assert 'selected "Move' not in out
-    assert "part 1 (row title unavailable) on v0 · Sam recorded as declined (exact button label unavailable)" in out
+    assert "part 1 (row title unavailable) on v0 · Sam declined it (exact button label unavailable)" in out
 
     expired = rec_for(card, id="AP-0002")
     core.expire(expired)

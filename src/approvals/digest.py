@@ -176,6 +176,9 @@ def _outcome(rec, day):
         return f"🤖 Auto-approved by {cards.esc(d['by'])}, {_at(datetime.fromisoformat(d['at']), day)}"
     member = cards.teammate(rec, d)
     who = cards.esc(member) if member else "You"
+    if s in ("approved", "declined", "done") and (kept := cards.recorded(rec, d)):
+        verdict = "❌ Declined" if d["verdict"] == "declined" else "✅ Approved"
+        return f"{verdict}, {cards.esc(kept)}, {_at(datetime.fromisoformat(d['at']), day)}"
     if s in ("approved", "done"):
         return f"✅ {who} approved it, {_at(datetime.fromisoformat(d['at']), day)}" if d.get("at") else "✅ Approved"
     if s == "declined":
@@ -500,6 +503,13 @@ def switched(blocks, live, at):
     return keep + [dict(line, block_id="deputy-mode"), _switch(live)]
 
 
+def _recorded_outcome(rec, e):
+    """An answer an agent recorded, naming the part it is about, or None for one given on the card."""
+    kept = cards.recorded(rec, e)
+    what = f" part {e['part']}" if e.get("part") else ""
+    return kept and f"{'❌ declined' if e['verdict'] == 'declined' else '✅ approved'}{what}, {cards.esc(kept)}"
+
+
 def _what_he_did(rec, n):
     """What the approver did on version n of a card the deputy would have approved, and which count it goes in:
     approved without a word (A), replied on or declined (B), still open or withdrawn (C)."""
@@ -513,6 +523,8 @@ def _what_he_did(rec, n):
     his = [e for e in rec.get("events") or [] if e["at"] >= posted and (
         e["kind"] in ("feedback", "answer", "comment")
         or e["kind"] in ("decision", "part") and e.get("version") == n and e.get("verdict") != "expired")]
+    if kept := [words for e in his if e.get("version") == n and (words := _recorded_outcome(rec, e))]:
+        return "; ".join(kept) + ("; the card is still open" if rec["status"] in ("pending", "question") else ""), "B"
     if config.settings()["team_answers_any"]:
         for e in his:
             if e.get("version") == n and (member := cards.teammate(rec, e)):
@@ -548,8 +560,10 @@ def _team_outcome(rec, send):
             if config.settings()["team_answers_any"] and (member := cards.teammate(rec, answers[0])):
                 return f"{cards.esc(member)} answered first"
             return "you answered first"
-        verdict = next((e["verdict"] for e in answers if e.get("by") == send["user"] and "verdict" in e), None)
-        return {"approved": "✅ approved it", "chose": "✅ approved it", "declined": "❌ declined it"}.get(verdict, "💬 replied")
+        answer = next((e for e in answers if e.get("by") == send["user"] and "verdict" in e), {})
+        return _recorded_outcome(rec, answer) or {
+            "approved": "✅ approved it", "chose": "✅ approved it", "declined": "❌ declined it"}.get(
+            answer.get("verdict"), "💬 replied")
     if n != len(rec["versions"]):
         return "A newer version replaced this one."
     if cards.removed(rec):

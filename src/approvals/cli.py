@@ -1799,25 +1799,28 @@ def cmd_record(a):
         if not said_by:
             _die(f"Nobody who answers cards is called {a.by!r}; configured names: {', '.join(sorted(people))}")
     by_owner = _owns_card(rec, me)
+    recorder = _approval_asker(terminal=True)
     what = f"part {a.part} " if a.part else ""
     said = f"{a.id} {what}recorded as {'picked ' + a.choice if a.choice else verdict} ({a.where})."
     if store.keeps_answers():
         # The record takes it, and the hub carries it out as it does every answer.
         detail = {"where": a.where, **({"choice": a.choice} if a.choice else {"verdict": verdict}),
                   **({"part": a.part} if a.part else {}), **({"said_by": said_by} if said_by else {})}
-        if by_owner and verdict == "approved":
+        if by_owner:
             detail["by_owner"] = True
         try:
             result = store.give({"card": a.id, "version": len(rec["versions"]), "what": "record",
                                  "via": "recorded", "key": f"record:{a.id}:{secrets.token_hex(8)}", "words": a.words,
-                                 "detail": detail})
+                                 "detail": detail,
+                                 # The record reads who is recording it from this, and shows it with the answer.
+                                 **({"proof": recorder["proof"]} if recorder.get("proof") else {})})
         except store.Refused as refused:
             _die(f"Not recorded: {refused}.")
         print(f"{a.id}: {result}" if result == store.ANSWER_BEING_APPLIED else said)
         return
     def record(r):
         return core.record_answer(r, verdict, a.words, a.where, a.part, a.choice, by_owner=by_owner,
-                                  said_by=said_by)
+                                  said_by=said_by, recorder={"member": recorder["member"], "name": recorder["agent"]} if recorder.get("proof") else {})
     r = store.update(a.id, record)
     if r != "ok":
         _die(f"Not recorded: {r}.")
@@ -2335,7 +2338,7 @@ def _history_button_answer(event, card_or_part):
     if label:
         return f'selected {json.dumps(label, ensure_ascii=False)} (stored as {verdict}, exact button label unavailable)'
     source = "Approve all, " if where == "Approve all" else ""
-    return f'recorded as {verdict} ({source}exact button label unavailable)'
+    return f'{verdict} it ({source}exact button label unavailable)'
 
 
 def _happened(rec):
@@ -2390,6 +2393,7 @@ def _happened(rec):
             elif card.get("title") and card["title"] != rec["title"]:
                 subject += f' {json.dumps(card["title"], ensure_ascii=False)}'
             answer = _history_button_answer(e, target)
+            kept = cards.recorded(rec, e)
             if answer is None:
                 where = e.get("where")
                 where = "recorded answer" if where in ("button", "Approve all") else core.where_said(where)
@@ -2397,7 +2401,8 @@ def _happened(rec):
                 extra = (f", picked {e['choice']}" if e.get("choice") else f", items {e['items']}" if e.get("items") is not None
                          else f", with {whose} edited words" if e.get("edited") else "")
                 answer = f"{e['verdict']} ({where}{extra})"
-            result = "expired at the deadline" if e.get("where") == "deadline" else f"{by} {answer}"
+            result = ("expired at the deadline" if e.get("where") == "deadline" else
+                      f"{answer}, {kept}" if kept else f"{by} {answer}")
             out.append(f"{at}  {subject} · {result}, "
                        f"{_took(version.get('posted_at') or rec['created'], e['at'])} after posting"
                        + (f': "{core.one_line(e["words"])}"' if e.get("words") else ""))

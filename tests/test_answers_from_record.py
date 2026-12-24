@@ -11,7 +11,7 @@ from io import StringIO
 
 import pytest
 
-from approvals import cli, config, core, digest, listener, slackapi, store
+from approvals import cards, cli, config, core, digest, listener, slackapi, store
 from test_deputy import to
 from test_hub import hubbox
 from test_kinds import press_payload, run, submit_payload
@@ -1777,7 +1777,7 @@ def test_recording_his_answer_acknowledges_what_was_sent(hub, record, slack, mon
     carried(hub, record, "comment", words="No dude. Don't introduce this complexity right now")
     deliver_reply()
     assert carried(hub, record, "record", via="recorded",
-                   detail={"verdict": "declined", "where": "Slack thread"},
+                   detail={"verdict": "declined", "where": "Slack thread", "by_owner": True},
                    words="No dude. Don't introduce this complexity right now") is None
     assert reply_item(store.load(RID))["acked_at"]
 
@@ -2033,6 +2033,85 @@ def test_only_the_agent_who_recorded_its_own_approval_already_knows(hub, record,
         [notice] = notices
         assert notice.get("acked_at") is None
         assert saved["events"][notice["decision_event"]]["kind"] == "decision"
+
+
+LINK = "https://example.slack.com/archives/C0AAAAAAA/p1768327839458919"
+
+
+@pytest.mark.parametrize("mine", [True, False])
+@pytest.mark.parametrize("flag, verdict", [("--approved", "approved"), ("--declined", "declined")])
+def test_a_recorded_answer_says_who_recorded_it_everywhere(hub, record, monkeypatch, capsys, mine, flag, verdict):
+    card()
+    rec = store.load(RID)
+    rec["reach"] = {"machine": "last", "session_id": "owner"}
+    store.save(rec)
+    monkeypatch.setattr(cli.reach, "capture", lambda: {"session_id": "owner" if mine else "other"})
+    monkeypatch.setattr(cli, "_approval_asker", lambda **_: {"proof": "signed", "member": "M-7", "agent": "Operations"})
+    monkeypatch.setattr(store, "keeps_answers", lambda: True)
+    given = []
+
+    def give(answer):   # the record opens the proof and keeps who it names
+        given.append(answer.pop("proof"))
+        answer["detail"]["recorded_by"] = {"member": "M-7", "name": "Operations"}
+        return hub.give(answer)
+
+    monkeypatch.setattr(store, "give", give)
+    cli.main(["record", RID, flag, "--words", "Get it going", "--where", LINK])
+    hub.carry_waiting()
+    saved = store.load(RID)
+    said = "recorded by Operations from Sam's words"
+    assert given == ["signed"]
+    assert saved["decision"]["recorded_by"] == {"member": "M-7", "name": "Operations"}
+    assert saved["decision"]["recorded"].startswith(said + " on Jan 13 at ")
+    notices = [x["text"] for x in saved["outbox"] if not x.get("to") and x["kind"] == "decision"]
+    assert len(notices) == int(not mine)   # a no reaches the card's maker as a yes does, unless they recorded it
+    for text in notices:
+        opening = text.split(f'"{saved["title"]}": ')[1]
+        assert opening.startswith(f"R{said[1:]}")
+        assert f'"Get it going" ({LINK}). That is recorded as a {"yes" if verdict == "approved" else "no"}.' in opening
+        assert f"Sam {verdict} it" not in text
+    assert core.approved_by_text(saved).startswith(f"{verdict}, {said}")
+    line = cards.decision_line(saved, core.card(saved))
+    assert said in line and "by Sam" not in line
+    assert any(said in row for row in cli._happened(saved))
+
+
+def test_an_answer_recorded_before_the_recorder_was_kept_leaves_the_name_out(record):
+    card()
+    rec = store.load(RID)
+    rec["decision"] = {"verdict": "approved", "version": 1, "by": "Sam", "where": "agent chat", "words": "Yes",
+                       "at": "2026-01-13T18:00:00+00:00"}
+    rec["status"] = "approved"
+    assert core.approved_by_text(rec) == "approved, recorded from Sam's words (agent chat)"
+    assert "✅ Approved, recorded from Sam's words, " in cards.decision_line(rec, core.card(rec))
+
+
+def test_a_recorder_nobody_can_verify_is_left_unnamed(monkeypatch):
+    card()
+    monkeypatch.setattr(store, "keeps_answers", lambda: False)
+    monkeypatch.setattr(core, "refresh_and_clear", lambda _: None)
+    monkeypatch.setattr(cli, "_approval_asker", lambda **_: {})
+    cli.main(["record", RID, "--approved", "--words", "Get it going", "--where", "phone call"])
+    assert store.load(RID)["decision"]["recorded"] == "recorded from Sam's words"
+
+
+def test_the_summary_names_the_part_an_agent_recorded_and_says_the_card_is_open(record):
+    card()
+    rec = store.load(RID)
+    rec["versions"][-1]["card"]["parts"] = [{"title": "Search"}, {"title": "Social"}]
+    assert core.record_answer(rec, "approved", "Yes to search", "phone call", 1, recorder={"name": "Operations"}) == "ok"
+    assert digest._what_he_did(rec, 1) == (
+        "✅ approved part 1, recorded by Operations from Sam's words; the card is still open", "B")
+
+
+def test_a_press_and_a_deputys_yes_are_not_recorded_answers(record):
+    card()
+    rec = store.load(RID)
+    assert core.decide(rec, 1, "approved", by=USER) == "ok"
+    assert "recorded" not in rec["decision"] and cards.recorded(rec, rec["decision"]) is None
+    assert core.approved_by_text(rec) == "approved by Sam (button)"
+    rec["decision"].update(where="deputy", by="Exec")
+    assert cards.recorded(rec, rec["decision"]) is None
 
 
 def test_carried_answer_wins_race_with_prepared_revision(hub, record, monkeypatch, slack):
