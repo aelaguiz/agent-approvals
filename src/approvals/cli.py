@@ -1820,7 +1820,7 @@ def cmd_record(a):
         return
     def record(r):
         return core.record_answer(r, verdict, a.words, a.where, a.part, a.choice, by_owner=by_owner,
-                                  said_by=said_by, recorder={"name": recorder.get("agent") or me.get("agent")})
+                                  said_by=said_by, recorder={"member": recorder["member"], "name": recorder["agent"]} if recorder.get("proof") else {})
     r = store.update(a.id, record)
     if r != "ok":
         _die(f"Not recorded: {r}.")

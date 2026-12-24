@@ -2086,6 +2086,24 @@ def test_an_answer_recorded_before_the_recorder_was_kept_leaves_the_name_out(rec
     assert "✅ Approved, recorded from Sam's words, " in cards.decision_line(rec, core.card(rec))
 
 
+def test_a_recorder_nobody_can_verify_is_left_unnamed(monkeypatch):
+    card()
+    monkeypatch.setattr(store, "keeps_answers", lambda: False)
+    monkeypatch.setattr(core, "refresh_and_clear", lambda _: None)
+    monkeypatch.setattr(cli, "_approval_asker", lambda **_: {})
+    cli.main(["record", RID, "--approved", "--words", "Get it going", "--where", "phone call"])
+    assert store.load(RID)["decision"]["recorded"] == "recorded from Sam's words"
+
+
+def test_the_summary_names_the_part_an_agent_recorded_and_says_the_card_is_open(record):
+    card()
+    rec = store.load(RID)
+    rec["versions"][-1]["card"]["parts"] = [{"title": "Search"}, {"title": "Social"}]
+    assert core.record_answer(rec, "approved", "Yes to search", "phone call", 1, recorder={"name": "Operations"}) == "ok"
+    assert digest._what_he_did(rec, 1) == (
+        "✅ approved part 1, recorded by Operations from Sam's words; the card is still open", "B")
+
+
 def test_a_press_and_a_deputys_yes_are_not_recorded_answers(record):
     card()
     rec = store.load(RID)
