@@ -54,6 +54,16 @@ def waiting(rec):
             and ((rec["status"] in WAITING and not cards.waiting_on(rec)) or bool(cards.on_you(rec))))
 
 
+def held_by(rec):
+    """The leader a card was handed to and still waits on, as their list's name (None is the default approver's), with
+    the hand-off: (target, send). None when it isn't handed, or went to a teammate with no list of their own."""
+    if not cards.handed(rec) or rec.get("reopened") or cards.waiting_on(rec):
+        return None
+    send = cards.also_on(rec, len(rec["versions"]))
+    return next(((name, send) for name, t in config.targets().items()
+                 if t["approver"] == send["user"] and name != rec.get("target")), None)
+
+
 def _put_off(rec, day):
     """The approver put it off until a day after the list's. On the day they chose it's back, from that morning's list,
     and a version posted since is back at once: they put off the one they saw."""
@@ -69,13 +79,24 @@ def _on_list(rec, day):
 def by_leader(records):
     """One short row for each card waiting on its approver, by the morning list's own rule and in its order: whichever
     comes first, the time its yes is needed or the time it closes. A card they put off keeps its note, so whoever counts
-    can leave it out. An approved card with a step only they can take has neither time, and comes last."""
+    can leave it out. An approved card with a step only they can take has neither time, and comes last. A card handed to
+    another leader is on that leader's list instead, and closes there when it goes back."""
     day = cards.local(store.now()).date()
     rows = [{"id": r["id"], "title": r["title"], "agent": r["agent"], "for": config.card_target(r)["approver_name"],
              "closes": r["deadline"] if r["status"] in WAITING else None, **({"open_ended": True} if cards.open_ended(r) else {}), **({"yes_by": r["yes_by"]} if r["status"] in WAITING and _yes_by(r) else {}),
              **({"put_off": core.put_off(r) or "put off"} if _put_off(r, day) else {})}
             for r in records if _ours(r) and waiting(r)]
+    for r in records:
+        if _ours(r) and (held := held_by(r)):
+            name, send = held
+            rows.append({"id": r["id"], "title": r["title"], "agent": r["agent"], "for": config.target(name)["approver_name"],
+                         "closes": store.iso(_goes_back(r, send)), "handed_by": config.card_target(r)["approver_name"]})
     return sorted(rows, key=lambda row: (not row["closes"], row["closes"] and store.parse(row.get("yes_by") or row["closes"])))
+
+
+def _goes_back(rec, send):
+    """When a handed card stops waiting on whoever has it: it goes back to its approver, or closes if that's sooner."""
+    return min(store.parse(send["return_at"]), store.parse(rec["deadline"]))
 
 
 def _in_workspace(rec):
@@ -256,6 +277,19 @@ def _line(rec, day, detail=None, team=False, *, dashboard_links=False):
     return [cards.md(f"{emoji} {link}  *{_title(rec)}*"), cards.ctx(f"{owner_prefix}{detail}{rlink_suffix}{view}")] + buttons
 
 
+def _handed_line(rec, target, day):
+    """A card another leader handed to this one. It links to the message they got, whose buttons answer it."""
+    held, by = held_by(rec), cards.esc(config.card_target(rec)["approver_name"])
+    send = next((s for s in reversed(rec.get("also", []))
+                 if s["user"] == config.target(target)["approver"] and s.get("handed")), {})
+    link = f"<{slackapi.message_url(send['ts'], channel_id=send['channel'])}|{rec['id']}>" if send.get("ts") else rec["id"]
+    emoji = cards.kind_mark(rec["versions"][-1]["card"])
+    if held and held[0] == target:
+        detail = f"since {_at(store.parse(send['at']), day)} · back to {by} {_at(_goes_back(rec, send), day)}"
+        return [cards.md(f"{emoji} {link}  *{_title(rec)}*"), cards.ctx(detail)]
+    return [cards.md(f"{emoji} ~{link}  {_title(rec)}~"), cards.ctx("No longer waiting on you")]
+
+
 def render(st, records):
     """The list's blocks, its notification text, and a hash of its content that ignores the 'updated' stamp."""
     day = datetime.fromisoformat(st["date"]).date()
@@ -264,9 +298,11 @@ def render(st, records):
     team = [by_id[i] for i in st.get("team", []) if i in by_id]
     listed += [r for r in team if _on_list(r, day)]
     closed = [by_id[i] for i in st["closed"] if i in by_id]
-    still = sum(1 for r in listed if _on_list(r, day))
-    with_team = sum(1 for r in records if cards.handed(r))
-    n = len(listed)
+    handed = [by_id[i] for i in st.get("handed", []) if i in by_id]
+    still = (sum(1 for r in listed if _on_list(r, day))
+             + sum(1 for r in handed if (h := held_by(r)) and h[0] == st.get("target")))
+    with_team = sum(1 for r in records if cards.handed(r) and r["id"] not in st.get("handed", []))
+    n = len(listed) + len(handed)
     if n and still == n:
         headline = f"{n} cards are waiting on you" if n > 1 else "1 card is waiting on you"
     elif still:
@@ -278,7 +314,7 @@ def render(st, records):
     else:
         headline = "Nothing is waiting on you"
     # A list the approver just asked for needs no ping.
-    mention = f"<@{config.target(st.get("target"))['approver']}> " if (listed or team or closed) and not st.get("asked") else ""
+    mention = f"<@{config.target(st.get("target"))['approver']}> " if (listed or handed or team or closed) and not st.get("asked") else ""
     icon = "📋" if st.get("asked") else "☀️"
 
     qurl = cards.waiting_queue_url() if st.get("dashboard_links") else None
@@ -286,7 +322,11 @@ def render(st, records):
     queue_link = f"<{qurl}|Open all waiting on dashboard>" if qurl else None
 
     # Each line in order, a heading riding with the first line under it so it never shows alone.
+    # Cards another leader handed over come first: there are few, and a long list is cut off at the end.
     chunks = []
+    for i, r in enumerate(handed):
+        chunks.append(("listed", ([cards.md("🤝 *Handed to you* · tap the number to answer")] if i == 0 else [])
+                       + _handed_line(r, st.get("target"), day)))
     for g, label in enumerate(GROUPS):
         rows = sorted((r for r in listed if _group(r, day) == g), key=_due)
         if g < 2 and any(_yes_by(r) for r in rows):
@@ -372,6 +412,8 @@ def _tick(now, asked, target=None):
     if not morning and not asked and st and _rendered.get(key) == (settings_key, st):
         return
     records = [r for r in all_records if _ours(r) and r.get("target") == target]
+    came = [r for r in all_records if _ours(r) and (held := held_by(r)) and held[0] == target]
+    shown = set((st or {}).get("handed", []))
     if morning or asked:
         since = datetime.fromisoformat(st["posted_at"]) if st else now - timedelta(days=1)
         new = {
@@ -381,9 +423,11 @@ def _tick(now, asked, target=None):
             "closed": [r["id"] for r in records if r["status"] == "expired" and (_last(r, "expired") or now) >= since],
             "posted_at": store.iso(now), "updated_at": None,
         }
+        if came:
+            new["handed"] = [r["id"] for r in came]
         if cards.waiting_queue_url() is not None:
             new["dashboard_links"] = True
-        blocks, text, content = render(new, records)
+        blocks, text, content = render(new, records + came)
         sender = config.settings().get("list_as")
         sender = config.sender(sender, "list_as") if sender is not None else None
         new["ts"] = slackapi.post(blocks, text, sender=sender, **kw) if sender else slackapi.post(blocks, text, **kw)
@@ -411,6 +455,7 @@ def _tick(now, asked, target=None):
     if added:
         st["listed"] += added
         st["closed"] = [rid for rid in st["closed"] if rid not in added]
+    records += [r for r in all_records if r["id"] in shown and r.get("target") != target]
     _, _, content = render(st, records)
     if content == st.get("content"):
         _rendered[key] = (settings_key, st)
