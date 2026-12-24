@@ -533,7 +533,7 @@ A push, email, in-app message or survey that reaches users or customers. The app
 Prices, offers, discounts, or the words on a paywall. The approver judges each change next to what's there today.
 
 - **Must include:** a `table` with today beside proposed, one row per thing changing.
-- **Good facts:** which stores. What it's expected to bring, with its range, belongs in `why`.
+- **Good facts:** which stores. What it's expected to bring, with its range, belongs in `why` ([Why is this worth doing?](writing-a-card.md#why-is-this-worth-doing)).
 
 ```json
 {"type": "price", "title": "Lower the yearly price in Brazil and Mexico",
@@ -573,13 +573,14 @@ Run `approvals read <card.json>` (or `approvals read --type feature <card.json>`
 
 - **Must include:** rendered mocks or screenshots (today beside proposed), exact player-facing wording, and — whenever a yes triggers software or host changes — the linked `PL-…` plan and `RQ-…` requirements list (pure design-direction picks without premature build plans and focused single-screen tweaks need no multi-step journey or build plan yet).
 - **Good facts:** what a yes covers vs does not cover. The evidence that drove it and its real downside belong in `why`.
+- **What it moves (at Poker Skill):** which goal it's for, how much of that goal you expect from it and what makes you think so, as [Why is this worth doing?](writing-a-card.md#why-is-this-worth-doing) says.
 
 ```json
 {"type": "feature", "title": "Add quick rematch button on post-game summary",
  "why": "38% of players who finish a Sit & Go start another within 60 seconds, and today that takes three taps through the lobby. I'd put a rematch button on the summary, keeping its layout. Some players who meant to stop will tap it by reflex.",
  "part_of": "Faster session loop after finished games",
  "stands": {"whole": "Post-game quick rematch", "his_latest": "No prior cards or threads on this surface; checked today with Product.", "state": "new-to-him"},
- "facts": [["Plan & requirements", "PL-900 and RQ-900"], ["Design", "https://share.fun.country/quick-rematch/index.html"]],
+ "facts": [["What it moves", "Our goal is 30 of every 100 players back the next day. It's 27, and we'd expect this to add 0.2, somewhere from none to 0.6: when we shortened the lobby in June, 3 more in 100 played again and next-day return went up 0.3."], ["Plan & requirements", "PL-900 and RQ-900"], ["Design", "https://share.fun.country/quick-rematch/index.html"]],
  "approves": "building and shipping the quick rematch button per PL-900 and RQ-900.", "does_not_approve": "changing tournament lobby navigation."}
 ```
 
@@ -588,7 +589,7 @@ Run `approvals read <card.json>` (or `approvals read --type feature <card.json>`
 A store listing, website page, directory listing or public profile. The approver judges each field next to what's there today.
 
 - **Must include:** a `table` with each field changing, today beside proposed. For a visual page, add a screenshot as `image`.
-- **Good facts:** when it goes live. What it's worth belongs in `why`.
+- **Good facts:** when it goes live. What it's worth belongs in `why` ([Why is this worth doing?](writing-a-card.md#why-is-this-worth-doing)).
 
 ```json
 {"type": "page", "title": "Test a new store listing title",
