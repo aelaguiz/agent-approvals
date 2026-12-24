@@ -494,6 +494,77 @@ def test_a_card_with_the_team_says_when_its_yes_is_needed_and_comes_first(slack,
     assert text.count("yes needed by") == 1
 
 
+@pytest.fixture
+def dan(monkeypatch):
+    """A second leader, with a list of their own."""
+    from approvals import config
+    settings = json.loads(config.CONFIG.read_text())
+    settings["approvers"] = {"dan": {"channel": "CDAN", "approver": "UDAN", "approver_name": "Dan"}}
+    config.CONFIG.write_text(json.dumps(settings))
+    posted, updated = [], []
+
+    def post(blocks, text, **kw):
+        posted.append((kw.get("channel_id"), text_of(blocks)))
+        return f"100.{len(posted)}"
+    monkeypatch.setattr(digest.slackapi, "post", post)
+    monkeypatch.setattr(digest.slackapi, "update", lambda ts, blocks, text, **kw: updated.append((kw.get("channel_id"), text_of(blocks))))
+    monkeypatch.setattr(digest.slackapi, "message_url", lambda ts, channel_id=None: f"https://x.slack.com/{channel_id}/p{ts}")
+    monkeypatch.setattr(digest.cards, "hand_menu", lambda rec, n: None)
+    return posted, updated
+
+
+def hand(rec, user, **more):
+    send = {"name": "Dan", "user": user, "version": 1, "ts": "9.9", "channel": "DDAN", "at": store.iso(MON_8AM),
+            "handed": {"by": "U", "at": store.iso(MON_8AM)}, "return_at": store.iso(MON_8AM + timedelta(days=2)), **more}
+    store.save(dict(rec, also=[send]))
+
+
+def test_a_card_handed_to_another_leader_is_on_their_list_until_it_goes_back(dan):
+    posted, updated = dan
+    hand(card(1, deadline=MON_8AM + timedelta(days=5)), "UDAN")
+    row, = digest.by_leader(store.all_records())
+    assert row["for"] == "Dan" and store.parse(row["closes"]) == MON_8AM + timedelta(days=2)
+
+    digest.tick(MON_8AM)
+    digest.tick(MON_8AM, target="dan")
+    assert "Nothing is waiting on you" in posted[0][1] and "With your team" in posted[0][1]
+    channel, text = posted[1]
+    assert channel == "CDAN" and "1 card is waiting on you" in text
+    assert "Handed to you" in text and "https://x.slack.com/DDAN/p9.9|AP-0001" in text and "Wed 8:00 am" in text
+
+    store.update("AP-0001", lambda r: r["also"][0].update(returned_at=store.iso(MON_8AM + timedelta(days=1))))
+    digest.tick(MON_8AM + timedelta(hours=1), target="dan")
+    assert "Nothing left waiting on you" in updated[-1][1] and "No longer waiting on you" in updated[-1][1]
+    row, = digest.by_leader(store.all_records())
+    assert row["for"] != "Dan"
+
+
+def test_a_card_handed_over_after_the_morning_list_joins_the_current_one(dan):
+    posted, updated = dan
+    rec, noon = card(1, deadline=MON_8AM + timedelta(days=5)), MON_8AM + timedelta(hours=4)
+    digest.tick(MON_8AM)
+    digest.tick(MON_8AM, target="dan")
+    assert "Nothing is waiting on you" in posted[1][1]
+    hand(rec, "UDAN", at=store.iso(noon), return_at=store.iso(noon + timedelta(hours=2)))
+    digest.tick(noon)
+    assert "You handed it to Dan" in updated[-1][1]
+    digest.tick(noon, target="dan")
+    assert updated[-1][0] == "CDAN" and "1 card is waiting on you" in updated[-1][1] and "2:00 pm" in updated[-1][1]
+    before = len(updated)
+    digest.tick(noon + timedelta(minutes=1), target="dan")
+    assert len(updated) == before
+
+    store.update("AP-0001", lambda r: r["also"][0].update(returned_at=store.iso(noon + timedelta(hours=2))))
+    digest.tick(noon + timedelta(hours=3), target="dan")
+    assert "Nothing left waiting on you" in updated[-1][1] and "No longer waiting on you" in updated[-1][1]
+    assert len(posted) == 2
+
+
+def test_a_card_handed_to_a_teammate_with_no_list_is_on_no_leaders(dan):
+    hand(card(1), "URILEY")
+    assert digest.by_leader(store.all_records()) == []
+
+
 def test_a_card_put_off_stays_off_the_list_until_the_day_chosen(slack):
     posted, updated = slack
     day = timedelta(days=1)
