@@ -539,6 +539,27 @@ def test_a_card_handed_to_another_leader_is_on_their_list_until_it_goes_back(dan
     assert row["for"] != "Dan"
 
 
+def test_a_card_handed_over_after_the_morning_list_joins_the_current_one(dan):
+    posted, updated = dan
+    rec, noon = card(1, deadline=MON_8AM + timedelta(days=5)), MON_8AM + timedelta(hours=4)
+    digest.tick(MON_8AM)
+    digest.tick(MON_8AM, target="dan")
+    assert "Nothing is waiting on you" in posted[1][1]
+    hand(rec, "UDAN", at=store.iso(noon), return_at=store.iso(noon + timedelta(hours=2)))
+    digest.tick(noon)
+    assert "You handed it to Dan" in updated[-1][1]
+    digest.tick(noon, target="dan")
+    assert updated[-1][0] == "CDAN" and "1 card is waiting on you" in updated[-1][1] and "2:00 pm" in updated[-1][1]
+    before = len(updated)
+    digest.tick(noon + timedelta(minutes=1), target="dan")
+    assert len(updated) == before
+
+    store.update("AP-0001", lambda r: r["also"][0].update(returned_at=store.iso(noon + timedelta(hours=2))))
+    digest.tick(noon + timedelta(hours=3), target="dan")
+    assert "Nothing left waiting on you" in updated[-1][1] and "No longer waiting on you" in updated[-1][1]
+    assert len(posted) == 2
+
+
 def test_a_card_handed_to_a_teammate_with_no_list_is_on_no_leaders(dan):
     hand(card(1), "URILEY")
     assert digest.by_leader(store.all_records()) == []

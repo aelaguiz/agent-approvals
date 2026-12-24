@@ -413,7 +413,6 @@ def _tick(now, asked, target=None):
         return
     records = [r for r in all_records if _ours(r) and r.get("target") == target]
     came = [r for r in all_records if _ours(r) and (held := held_by(r)) and held[0] == target]
-    shown = set((st or {}).get("handed", []))
     if morning or asked:
         since = datetime.fromisoformat(st["posted_at"]) if st else now - timedelta(days=1)
         new = {
@@ -455,7 +454,10 @@ def _tick(now, asked, target=None):
     if added:
         st["listed"] += added
         st["closed"] = [rid for rid in st["closed"] if rid not in added]
-    records += [r for r in all_records if r["id"] in shown and r.get("target") != target]
+    # A hand-off can be due back the same day, so it joins the current list rather than the next one.
+    if new_here := [r["id"] for r in came if r["id"] not in st.get("handed", [])]:
+        st["handed"] = st.get("handed", []) + new_here
+    records += [r for r in all_records if r["id"] in st.get("handed", []) and r.get("target") != target]
     _, _, content = render(st, records)
     if content == st.get("content"):
         _rendered[key] = (settings_key, st)
