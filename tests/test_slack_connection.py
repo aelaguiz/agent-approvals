@@ -119,3 +119,53 @@ def test_slacks_client_reads_each_connection_through_the_clearing_step(monkeypat
         sm.message_processor.event.set()
         sm.message_queue.put(None)      # wakes the message thread so close() doesn't wait out its 1 s poll
         sm.close()
+
+
+def test_two_forced_reconnects_at_once_leave_only_the_current_connection_open(monkeypatch):
+    opened, connecting = [], threading.Event()
+
+    class Connection:
+        """Opening takes a moment, so the second reconnect arrives during the first."""
+        last_ping_pong_time = None
+
+        def __init__(self, **kwargs):
+            self.session_id, self.open = str(len(opened)), False
+            opened.append(self)
+
+        def connect(self):
+            connecting.set()
+            time.sleep(0.3)
+            self.open = True
+
+        def is_active(self):
+            return self.open
+
+        def check_state(self):
+            pass
+
+        def run_until_completion(self, state):
+            while not state.terminated:
+                time.sleep(0.01)
+
+        def close(self):
+            self.open = False
+        disconnect = close
+
+    monkeypatch.setattr("slack_sdk.socket_mode.builtin.client.Connection", Connection)
+    sm = listener.SlackConnection(app_token="xapp-made-up", web_client=WebClient())
+    monkeypatch.setattr(sm, "issue_new_wss_url", lambda: "wss://made-up")
+    lock = threading.Lock()         # Slack's client gives up on its lock after 5 s; here at once
+    sm.connect_operation_lock = SimpleNamespace(acquire=lambda **_: lock.acquire(blocking=False), release=lock.release)
+    try:
+        sm.connect()
+        connecting.clear()
+        both = [threading.Thread(target=sm.connect_to_new_endpoint, kwargs={"force": True}) for _ in range(2)]
+        both[0].start()
+        assert connecting.wait(2)
+        both[1].start()
+        for t in both:
+            t.join(5)
+        assert [c for c in opened if c.open] == [sm.current_session]
+    finally:
+        sm.message_queue.put(None)
+        sm.close()
