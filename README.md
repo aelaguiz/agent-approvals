@@ -119,7 +119,7 @@ One Slack workspace can send cards to several approvers through the same app and
 Each card keeps its approver's short name as `target`; old cards without it still use the default. Its posts, updates and thread use that approver's channel. On a card with a named target, only that approver's buttons, pop-ups and replies count when `team_answers_any` is off. Each approver gets a separate morning list; posting in their channel asks for their list. Each approver's deputy gets notices for that approver's cards; `approvals deputy --for <name>` appoints a named approver's. Removing a named approver from config while their cards still exist makes commands on those cards fail with an error rather than send them to the default.
 
 Set `"compact_layout": true` on a named approver in the hub's `approvers` configuration to show a single picture
-above the proposal summary in Slack. Original gallery images stay in the thread, and the full card remains available
+above the proposal summary in Slack, followed by the card's quoted words. Original gallery images stay in the thread, and the full card remains available
 from the dashboard link. This applies to open cards and travels with the hub's approver list.
 
 ### A card sent to the approver's team

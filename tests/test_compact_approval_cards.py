@@ -103,6 +103,22 @@ def test_compact_card_keeps_a_custom_explanation_and_yes_consequence():
     assert "*If you start it:* Stop if orders fall." in sections
 
 
+def test_compact_card_shows_the_quoted_words_right_above_the_buttons():
+    enable_compact_layout()
+    reply = "Hi Sam,\n\n" + "Your refund is on its way. " * 40
+    card = dict(SAMPLES["reply"], quotes=[{"label": "Sam wrote", "text": "Where is my refund?"},
+                                          {"label": "Our reply", "text": reply}])
+    blocks = cards.card_blocks(make_rec(card, target="first"), 1)
+    buttons = next(i for i, b in enumerate(blocks) if b.get("block_id") == "ap|AP-0001|1")
+    assert blocks[buttons - 2:buttons] == [cards.quote_block(q) for q in card["quotes"]]
+    assert reply.splitlines()[-1].strip() in blocks[buttons - 1]["text"]["text"]
+
+    card["quotes"][0]["button"] = "Read Sam's message"   # opens from the button row instead
+    blocks = cards.card_blocks(make_rec(card, target="first"), 1)
+    assert cards.quote_block(card["quotes"][0]) not in blocks
+    assert "Read Sam's message" in str(blocks)
+
+
 def test_optional_comparison_failure_does_not_hold_the_card(monkeypatch):
     enable_compact_layout()
     card = dict(SAMPLES["money"], gallery=[{"label": "Today", "image": "before.png"},

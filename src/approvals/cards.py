@@ -1374,6 +1374,8 @@ def _compact_open_blocks(rec, n):
     elif card.get("approves"):
         blocks.append(md(f"*If you say yes:* {esc(card['approves'])}"))
 
+    # The card's quoted words, such as the email a yes sends. One with a button opens from the button row instead.
+    blocks += [quote_block(q) for q in card.get("quotes") or [] if not q.get("button")]
     if card.get("items"):
         blocks += _items(card)
     if card.get("parts"):
