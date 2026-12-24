@@ -241,8 +241,10 @@ def make_your_call(rec):
         also = also_instruction(rec.get("target"))
     call = f"approvals call {rid} --version {n}"
     return (f'Read v{n} with `approvals show {rid}` and save its pictures with `approvals pictures {rid}`. '
-            f'After reviewing it, use `{call} --approve --why "<why>"`, '
-            f'`{call} --bounce --why "<what is missing>"`, or `{call} --his --why "<why>"`. '
+            f'Then send it back to its maker with what {who(rec)} would ask, '
+            f'`{call} --bounce --why "<what they\'d ask, or what isn\'t ready>"`, say yes for them, '
+            f'`{call} --approve --why "<what made it a yes>"`, or leave it with them, '
+            f'`{call} --his --why "<the one thing only they can say>"`. '
             f'If the card has moved on, review the current version first.'
             + also + " " + one_line(cards.stands_line(cards.stands_for(rec, card(rec)))))
 
@@ -1326,8 +1328,10 @@ def call(rec, what, why, by, live, also=None, urgent=False, *, idempotency_key=N
         enqueue(
             rec,
             "bounced",
-            f'{head(rec)} Bounced back by {by} (deputy): "{why}" '
-            f'Fix the missing items and resubmit with `approvals revise {rec["id"]} <card.json>`.'
+            f'{head(rec)} {by}, who reads the cards for {who(rec)}, sent it back: "{why}" '
+            f'Answer it on the card, or fix what it names, and send the card again with '
+            f'`approvals revise {rec["id"]} <card.json>`. If the work isn\'t worth doing, or needs no yes, '
+            f'take the card down with `approvals withdraw {rec["id"]} "<why>"`.'
             + (" If it only needs to go to someone else, send it with `approvals submit --to <name> <card.json>` instead."
                if config.settings().get("approvers") else ""),
         )
