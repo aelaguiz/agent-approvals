@@ -6,7 +6,7 @@ Pictures, sections, links and the rest can go on any card.
 """
 import re
 import textwrap
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -1051,13 +1051,15 @@ def revision_summary(card):
 
 # ---------- what happened after the card went up ----------
 
-def answer_line(a, deadline=None, member=None):
+def answer_line(a, deadline=None, member=None, recorded=None):
     """One row's answer, as the row shows it."""
     at = clock(datetime.fromisoformat(a["at"]))
     where = f" · {esc(a['where'])}" if a.get("where") not in (None, "button", "Approve all", "pop-up") else ""
     if a.get("where") == "deputy":   # the deputy's yes on this row, in the approver's words for it
         where = f" · for you by {esc(a.get('by') or 'your deputy')}"
-    if member:
+    if recorded:
+        where = f" · {esc(recorded)}{where}"
+    elif member:
         where = f" · by {esc(member)}{where}"
     if a["verdict"] == "approved":
         return f"✅ *Approved* {at}{where}"
@@ -1139,6 +1141,34 @@ def responded(rec, send):
                  if e["kind"] in ("decision", "part", "feedback", "answer", "comment")
                  and e.get("version") == send["version"] and e.get("by") == send["user"]
                  and datetime.fromisoformat(e["at"]) >= at), None)
+
+
+# How an answer given on the card itself, by its deputy or by the clock says where. Any other place is one an agent
+# named when it recorded words said elsewhere, on cards from before `recorded_by` was kept.
+GIVEN_HERE = {None, "", "button", "pop-up", "Approve all", "rows", "deputy", "deadline", "Change button in Slack",
+              "took back the auto-approval"}
+SLACK_LINK = re.compile(r"/archives/[A-Z0-9]+/p([0-9]{10})[0-9]{6}")
+
+
+def recorded_from(name, whose, where, at):
+    """'recorded by Riley from Sam's words at 7:10 am'. A Slack link says when its message was sent."""
+    said = ""
+    if link := SLACK_LINK.search(where or ""):
+        spoken, kept = local(datetime.fromtimestamp(int(link[1]), UTC)), local(datetime.fromisoformat(at))
+        day = "" if spoken.date() == kept.date() else f" on {spoken:%b} {spoken.day}"
+        said = f"{day} at {clock(spoken)}"
+    return f"recorded{f' by {name}' if name else ''} from {whose}'s words{said}"
+
+
+def recorded(rec, answer):
+    """How an answer an agent recorded came to be here, or None for one given on the card, by the deputy or by the
+    clock. An answer from before the recorder was kept leaves the name out."""
+    answer = answer or {}
+    if answer.get("recorded"):
+        return answer["recorded"]
+    if answer.get("where") in GIVEN_HERE or answer.get("verdict") not in ("approved", "declined", "chose"):
+        return None
+    return recorded_from(None, teammate(rec, answer) or config.card_target(rec)["approver_name"], None, None)
 
 
 def teammate(rec, answer):
@@ -1714,7 +1744,8 @@ def _small_state(rec):
         mark, verb = ("✅", "Picked" if d.get("choice") else "Approved") if status == "approved" else ("❌", "Declined")
         at = when(datetime.fromisoformat(d["at"])) if d.get("at") else ""
         member = teammate(rec, d)
-        line = f"{mark} {verb} by {esc(member) if member else who}, {at}"
+        kept = recorded(rec, d)
+        line = f"{mark} {verb}{f', {esc(kept)}' if kept else f' by {esc(member) if member else who}'}, {at}"
         items = rec["versions"][-1]["card"].get("items") or []
         if d.get("items") is not None and items:
             held = [item_name(it) for i, it in enumerate(items, 1) if i not in d["items"]]
@@ -2134,7 +2165,7 @@ def _rows(rec, n, mode, compact=False):
         text = f"{'🆕 ' if new else ''}*{j} · {esc(title)}*" + (f"\n{esc(p['note'])}" if p.get("note") else "")
         if videos.get(f"part:{j}"):
             text += f"\n▶️ *<{videos[f'part:{j}']}|Play video>*"
-        under = ([answer_line(a, deadline if current else None, teammate(rec, a))] if a else [])
+        under = ([answer_line(a, deadline if current else None, teammate(rec, a), recorded(rec, a))] if a else [])
         if current:
             under += status_lines(rec, pid)
         if compact and under:
@@ -2263,7 +2294,8 @@ def _final_head(rec, card):
         return f"Reopened, waiting for a new version: {card['title']}"
     verdict = _verdict(rec)
     d = rec.get("decision") or {}
-    member = teammate(rec, d)
+    kept = recorded(rec, d)
+    member = None if kept else teammate(rec, d)   # the line under it says who recorded whose words
     if verdict in ("approved", None) and rec.get("headline"):
         return f"✅ {member} approved: {rec['headline']}" if member else f"✅ {rec['headline']}"
     if auto_approved(rec):
@@ -2271,7 +2303,7 @@ def _final_head(rec, card):
     if rec.get("taken_back"):
         return f"↩️ You took it back: {card['title']}"
     if verdict == "approved" and d.get("choice"):
-        return f"✅ {member or 'You'} picked {d['choice']}"
+        return f"✅ Picked {d['choice']}" if kept else f"✅ {member or 'You'} picked {d['choice']}"
     if verdict == "approved" and d.get("items") is not None and len(d["items"]) < len(card.get("items") or []):
         verb = f"{member} approved" if member else "Approved"
         return f"✅ {verb} {len(d['items'])} of {len(card['items'])}: {card['title']}"
@@ -2318,6 +2350,8 @@ def decision_line(rec, card):
     where = f" · {esc(d['where'])}" if d.get("where") not in (None, "button", "pop-up", "rows") else ""
     at = when(datetime.fromisoformat(d["at"])) if d.get("at") else ""
     verdict = _verdict(rec)
+    kept = recorded(rec, d)
+    by = f", {esc(kept)}" if kept else f" by {who}"
     approval = next((c for c in reversed(rec.get("calls") or []) if c["call"] == "approve" and c["live"]), None)
     if rec.get("taken_back") and approval:
         tb = rec["taken_back"]
@@ -2328,7 +2362,7 @@ def decision_line(rec, card):
         return f"🤖 Approved for you by {esc(d['by'])}{pick}, {at}: {esc(d.get('why') or '')}"
     elif verdict == "approved" and not card.get("parts"):
         verb = "Picked" if d.get("choice") else "Approved"
-        line = f"✅ {verb} by {who}, {at}{where}"
+        line = f"✅ {verb}{by}, {at}{where}"
         if d.get("items") is not None and card.get("items"):
             held = [item_name(it) for i, it in enumerate(card["items"], 1) if i not in d["items"]]
             line += f" · {len(d['items'])} of {len(card['items'])}" + (f" · held back: {esc(', '.join(held))}" if held else "")
@@ -2336,7 +2370,7 @@ def decision_line(rec, card):
             line += f", with {who}'s edited words" if member else ", with your edited words"
         return line
     elif verdict == "declined" and not card.get("parts"):
-        return f"❌ Declined by {who}, {at}{where}"
+        return f"❌ Declined{by}, {at}{where}"
     elif verdict == "expired":
         return f"⌛ No answer by {when(datetime.fromisoformat(rec['deadline']))}, so not approved. A reply in the thread reopens it."
     elif removed(rec):

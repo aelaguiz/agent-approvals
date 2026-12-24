@@ -183,7 +183,7 @@ approvals inbox --peek --session <session id>  # prints only the number waiting 
 approvals fork <session id>                    # register a new fork, whose family is its first session id
 approvals fork <new session id> --same-as <earlier session id>  # keep a moved or continued fork in its family
 approvals fork                                # list registered ids, one session and family per line
-approvals record AP-0001 --approved --words "yes do it" --where "phone call"   # the owner gets the decision if another session records it
+approvals record AP-0001 --approved --words "yes do it" --where "phone call"   # everyone who sees it sees who recorded it; the owner gets the decision if another session did
 approvals record AP-0001 --approved --by riley --words "yes, send it" --where "<the message's link>"   # a teammate already said yes to these words, so nobody taps
 approvals repoint <old session> <new session>   # hands a fresh session the old one's open cards; a pod member needs none, its tab decides
 approvals list --open
@@ -208,7 +208,7 @@ When the dashboard record is configured, `guide` and `read` also try to record t
 
 If you give your name using `--agent` on `submit`, pass the same option to `read` so both commands use the same name.
 
-`approvals show AP-0001` puts `approved_by` near the top of the card's JSON. `read` gives the cold reader the recorded decisions on any cards the draft cites and prints them after its read. `submit` and `revise` check that a draft credits a deputy or teammate who gave a cited approval and does not call the approver's own yes a deputy approval. An unreadable citation prints a warning.
+`approvals show AP-0001` puts `approved_by` near the top of the card's JSON. For an answer an agent recorded it names the agent and whose words they were. `read` gives the cold reader the recorded decisions on any cards the draft cites and prints them after its read. `submit` and `revise` check that a draft credits a deputy or teammate who gave a cited approval and does not call the approver's own yes a deputy approval. An unreadable citation prints a warning.
 
 `approvals history` shows the version and row that received each answer. It prints the selected answer from that version when the record establishes it, alongside the stored decision. History reports when the exact control label is unavailable and quotes written answers separately.
 

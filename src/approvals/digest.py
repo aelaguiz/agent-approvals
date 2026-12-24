@@ -176,6 +176,9 @@ def _outcome(rec, day):
         return f"🤖 Auto-approved by {cards.esc(d['by'])}, {_at(datetime.fromisoformat(d['at']), day)}"
     member = cards.teammate(rec, d)
     who = cards.esc(member) if member else "You"
+    if s in ("approved", "declined", "done") and (kept := cards.recorded(rec, d)):
+        verdict = "❌ Declined" if d["verdict"] == "declined" else "✅ Approved"
+        return f"{verdict}, {cards.esc(kept)}, {_at(datetime.fromisoformat(d['at']), day)}"
     if s in ("approved", "done"):
         return f"✅ {who} approved it, {_at(datetime.fromisoformat(d['at']), day)}" if d.get("at") else "✅ Approved"
     if s == "declined":
@@ -513,6 +516,9 @@ def _what_he_did(rec, n):
     his = [e for e in rec.get("events") or [] if e["at"] >= posted and (
         e["kind"] in ("feedback", "answer", "comment")
         or e["kind"] in ("decision", "part") and e.get("version") == n and e.get("verdict") != "expired")]
+    for e in his:
+        if e.get("version") == n and (kept := cards.recorded(rec, e)):
+            return f"{'❌ declined' if e['verdict'] == 'declined' else '✅ approved'}, {cards.esc(kept)}", "B"
     if config.settings()["team_answers_any"]:
         for e in his:
             if e.get("version") == n and (member := cards.teammate(rec, e)):
@@ -548,8 +554,11 @@ def _team_outcome(rec, send):
             if config.settings()["team_answers_any"] and (member := cards.teammate(rec, answers[0])):
                 return f"{cards.esc(member)} answered first"
             return "you answered first"
-        verdict = next((e["verdict"] for e in answers if e.get("by") == send["user"] and "verdict" in e), None)
-        return {"approved": "✅ approved it", "chose": "✅ approved it", "declined": "❌ declined it"}.get(verdict, "💬 replied")
+        answer = next((e for e in answers if e.get("by") == send["user"] and "verdict" in e), {})
+        outcome = {"approved": "✅ approved it", "chose": "✅ approved it", "declined": "❌ declined it"}.get(
+            answer.get("verdict"), "💬 replied")
+        kept = cards.recorded(rec, answer)
+        return f"{outcome}, {cards.esc(kept)}" if kept else outcome
     if n != len(rec["versions"]):
         return "A newer version replaced this one."
     if cards.removed(rec):
