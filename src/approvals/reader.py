@@ -513,6 +513,9 @@ def run(brief_text, reader, company=_NO_DISPATCH):
                "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}',
                "--permission-mode", "manual", "--permission-prompts", "none"]
         env.pop("CLAUDE_CODE_REMOTE_MEMORY_DIR", None)
+        # A read is one question, so nothing comes back to its stored text. Claude Code stores it for an hour by
+        # default on a subscription, at 1.6 times the five-minute price.
+        env.setdefault("CLAUDE_CODE_PROMPT_CACHE_TTL", "5m")
     else:
         cmd = ["codex", "exec", "--skip-git-repo-check", "-m", "gpt-6.1-terra",
                "-c", 'model_reasoning_effort="xhigh"', "-"]
