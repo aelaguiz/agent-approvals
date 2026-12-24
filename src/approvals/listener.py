@@ -62,7 +62,19 @@ class SlackConnection(SocketModeClient):
     reads. On November 8, 2026 a ping went to a connection that had already died, and from then on every new
     connection failed on its first read: the hub reconnected every 5 seconds for 42 minutes and heard no button
     presses until the service restarted.
+
+    One reconnect runs at a time. Slack's client waits 5 seconds for a reconnect already under way, then a forced one
+    goes ahead beside it. Each closes only the connection it started from, so the reader can stay on one nobody
+    replaces while nothing reads the current one. On December 24, 2026 a listener stayed that way for 40 minutes.
     """
+
+    def __init__(self, *args, **kwargs):
+        self._reconnecting = threading.RLock()     # closing the old connection can ask for a reconnect on this thread
+        super().__init__(*args, **kwargs)
+
+    def connect_to_new_endpoint(self, force=False):
+        with self._reconnecting:
+            super().connect_to_new_endpoint(force=force)
 
     def _run_current_session(self):
         clear_tls_errors()
