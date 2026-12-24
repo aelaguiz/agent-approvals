@@ -1192,9 +1192,8 @@ def call_line(rec, n):
             else:
                 line += f" · Also goes to {name}"
         return ctx(line)
-    if c["call"] == "bounce" and rec["id"].startswith("CJ-"):
-        # Cratejoy returns the card to its maker in either deputy mode.
-        return ctx(f"↩️ {esc(c['by'])} returned this to its maker for changes: {esc(c['why'])}")
+    if c["call"] == "bounce":   # it goes back in either deputy mode
+        return ctx(f"↩️ {esc(c['by'])} sent this back to its maker: {esc(c['why'])}")
     card = rec["versions"][n - 1]["card"]
     pick = f", taking the card's pick, {esc(card['pick'])}" if card.get("options") and card.get("pick") else ""
     return ctx(f"🤖 Dry run · {esc(c['by'])} would have approved this for you{pick}: {esc(c['why'])}")

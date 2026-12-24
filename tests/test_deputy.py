@@ -198,12 +198,9 @@ def test_a_dry_run_approve_is_recorded_and_shown_and_approves_nothing(monkeypatc
     assert f"{rid}|1|approve" in values(blocks)   # still his to answer
 
 
-@pytest.mark.parametrize("rid,live,label", [
-    ("CJ-0001", True, "↩️ Exec · approver returned this to its maker for changes"),
-    ("CJ-0001", False, "↩️ Exec · approver returned this to its maker for changes"),
-    ("AP-0001", True, "🤖 Dry run · Exec · approver would have approved this for you"),
-])
-def test_a_bounce_redraws_the_cratejoy_card_as_a_return_for_changes(monkeypatch, slack, rid, live, label):
+@pytest.mark.parametrize("rid", ["CJ-0001", "AP-0001"])
+@pytest.mark.parametrize("live", [True, False])
+def test_a_bounce_redraws_the_card_as_sent_back_to_its_maker(monkeypatch, slack, rid, live):
     why = "Build & test the change. Attach the test results."
     be_deputy(live=live)
     card(rid)
@@ -215,7 +212,8 @@ def test_a_bounce_redraws_the_cratejoy_card_as_a_return_for_changes(monkeypatch,
     core.refresh_and_clear(rid)
 
     [redrawn] = [message for message in slack if message.get("update") == rec["thread_ts"]]
-    assert redrawn["blocks"][-2] == cards.ctx(f"{label}: Build &amp; test the change. Attach the test results.")
+    assert redrawn["blocks"][-2] == cards.ctx("↩️ Exec · approver sent this back to its maker: Build &amp; test the change. "
+                                                 "Attach the test results.")
 
 
 def test_his_call_shows_one_line_and_changes_nothing_in_either_mode(monkeypatch, slack):
