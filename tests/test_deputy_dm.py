@@ -70,6 +70,19 @@ def test_an_answer_in_the_thread_redraws_the_copy(dm):
     assert "Approved" in update["blocks"][0]["text"]["text"]
 
 
+def test_a_press_redraws_the_copy_at_once(dm):
+    """On December 23, 2026 the copy waited for the next sweep, 30 to 80 seconds after each yes, and looked dead."""
+    rid = learning()
+    dm.hub.release_held()
+    dm.hub.later = lambda follow_up: follow_up()
+    assert dm.hub.carry({"id": 1, "card": rid, "version": 1, "what": "approve", "via": "slack", "slack_user": APPROVER,
+                         "detail": {"channel": "DLEADER"}}) is None
+    [update] = sent(dm, "update")
+    assert buttons(update["blocks"]) == [] and "Approved" in update["blocks"][0]["text"]["text"]
+    dm.hub.release_held()
+    assert len(sent(dm, "update")) == 1
+
+
 def test_a_new_round_redraws_the_copy_with_the_new_words(dm):
     rid = learning()
     dm.hub.release_held()

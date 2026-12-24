@@ -1772,6 +1772,9 @@ class Listener:
                                                          detail.get("channel"), detail.get("thread_ts"))
             if follow_up:
                 self.later(follow_up)
+            if via in ("slack", "dashboard") and rec.get("deputy_dm"):
+                # Its leader may be looking at the copy, so it's redrawn now rather than at the next sweep.
+                self.later(lambda: self.keep_deputy_dm(store.load(rid)))
             return None
         refused = self.REFUSED.get(r, r)
         self.mark_refused(a["id"], refused)   # a pass that lost the answer to another tells the presser nothing
