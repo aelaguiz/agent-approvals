@@ -44,7 +44,7 @@ One card is answered one way: plain yes or no, `options`, `parts` or `items`. Sl
 
 ## One card or a set
 
-A card is one decision he makes from what's on it, with the buttons right under what he just read. So for each thing you'd ask, the question is whether what decides it fits right above its buttons. A line or two (a store, a small change shown in its picture, a read with its cost) is a row. A reading of its own (a reply to a person, a design he judges whole, a plan, a spend whose case takes more than a few lines) is a card of its own. Proof that you did the work never settles it either way: it goes in `evidence`, in the thread. Things that belong together arrive together, as rows on one card or as a set of cards; things that don't belong together never share a card, whatever minute they're ready.
+A card is one decision he makes from what's on it, with the buttons right under what he just read. So for each thing you'd ask, the question is whether what decides it fits right above its buttons. A line or two (a store, a small change shown in its picture, a read with its cost) is a row. A reading of its own (the reply to one person, a design he judges whole, a plan, a spend whose case takes more than a few lines) is a card of its own. Proof that you did the work never settles it either way: it goes in `evidence`, in the thread. Things that belong together arrive together, as rows on one card or as a set of cards; things that don't belong together never share a card, whatever minute they're ready. Two emails to one person outside have their own answer: [Emails and replies](particular-cards.md#emails-and-replies).
 
 Where it went each way, all from cards in November 2026:
 
@@ -210,7 +210,7 @@ Four replies to four people, each with their words and yours. One file per card,
  "recipients": [{"place": "email thread", "handle": "19a8c4f2e07b3d61"}],
  "quotes": [{"label": "Their words", "text": "I cancelled my trial yesterday and was still charged for the year."},
             {"label": "Your reply", "text": "Hi,\n\nSorry this sat so long. …\n\nSam", "edit": true}],
- "facts": [["Why trial users get charged before they can cancel", "the store takes the first payment about 8 hours before a trial ends, and our reminder gives only the date; fixing the reminder is its own card"]],
+ "facts": [["What they've had from us", "Nothing since they wrote, 14 days ago."], ["Why trial users get charged before they can cancel", "the store takes the first payment about 8 hours before a trial ends, and our reminder gives only the date; fixing the reminder is its own card"]],
  "yes_label": "Send", "change_label": "Change",
  "approves": "sending this reply once.", "does_not_approve": "a refund from us: the store handles these."}
 ```
@@ -250,7 +250,7 @@ Many asks of one kind. One card; a yes covers all, and he can hold some back. Wh
  "why": "Creators who showcase our product on camera bring their audiences, and a free year is the cheapest way to get them using it.",
  "part_of": "Creators showcase our product",
  "stands": {"whole": "Free-year offers to creators", "his_latest": "\"Yes to offering creators a free year.\" Monday in chat with Partnerships; no open discussion about the plan.", "state": "yes-to-the-whole"},
- "facts": [["From", "you@company.example. The same email to each, with their name and their own link, every link tested on iPhone and Android"]],
+ "facts": [["What they've had from us", "Alex and Jordan had one email each in November and liked the idea. The other eight have had nothing"], ["From", "you@company.example. The same email to each, with their name and their own link, every link tested on iPhone and Android"]],
  "items": [["Alex Rivera", "Instagram Reels · follow-up"], ["Jordan Chen", "YouTube vlog"], "The Makers Podcast (Taylor)", "…"],
  "recipients": [{"place": "email", "handle": "alex@example.com"}, {"place": "email", "handle": "jordan@example.com"}, "…"],
  "quotes": [{"label": "The email", "text": "Hi {name}, …"}],
@@ -325,7 +325,7 @@ The chat as it will look, sent as him, with the words his to edit.
  "recipients": [{"place": "x", "handle": "@alexrivera"}],
  "quotes": [{"label": "Alex Rivera", "note": "Nov 3, 11:29 AM", "text": "Appreciate you setting that up, I'll take a look and see how it works."},
             {"label": "Your reply", "text": "Good news, no email needed anymore. …\n[their own free-year link]\nNo strings on it.", "edit": true, "hint": "Their link goes where the brackets are."}],
- "facts": [["✅ Their link tested", "App Store on iPhone, Google Play on Android"]], "yes_label": "Send as you",
+ "facts": [["What they've had from us", "Two messages since October. They answered the last one on November 3."], ["✅ Their link tested", "App Store on iPhone, Google Play on Android"]], "yes_label": "Send as you",
  "approves": "sending this reply once.", "does_not_approve": "follow-ups."}
 ```
 
@@ -622,6 +622,7 @@ Guides, lessons, articles or other content going live to users. The approver jud
 An email or Slack message sent in the approver's name. The approver judges the exact words and who receives them.
 
 - **Must include:** a `quote` with the exact text, facts for From (the address itself) and To (plus Subject for a new email; a reply takes both from its thread), and `recipients`: whom it goes to, exactly as the place writes it. The places: `email` (the address alone, for anyone who is not an end user); `instagram`, `x`, `youtube`, `tiktok`, `facebook`, `reddit`, `slack` (their handle there, alone); `contact form` (a site with no address: the form's web address); `support ticket` (a provider's own support desk: the ticket's or its page's web address); `forum` (the thread's web address); for an end user, never their address or phone: `email thread` (one who wrote to us by email: the thread's id), `player account` (one who didn't: their account's id in our app), `google play review`, `app store review` (the review's id), `testers' feedback` (whose note and when); `mailing` (one email to many: who, in a few words); `other` (none fits: where and whom, in a few words).
+- **Before you write it:** look at everything this person is getting from us ([Emails and replies](particular-cards.md#emails-and-replies)). The card's first fact is what we've sent them lately and what they answered.
 - **Good facts:** what the message answers, and whether a follow-up is planned.
 - **Before saying "never written" or "first email" (`C-65`):** Person records do not hold October's sends. Search Amir's Sent (`gws-fc gmail users messages list` with `in:sent to:<domain>`) and read the retired outreach sheet's Log tab (`W230`) first; state on the card what was sent, when, to which address, and what came back. Only a domain with no Sent mail and no Log row is a first email (with its person created before the card).
 - **Before writing in a vendor's or platform's support or review thread (`C-133`):** Open what that support case has actually sent back to us—one that returned only receipts, form replies, or a closing survey and never answered on substance is no lever. Put what the thread returned last time on the card, and do not post a card where nothing substantive came back; only a channel that has answered with substance before is worth carding, stating what it returned.
@@ -633,7 +634,7 @@ An email or Slack message sent in the approver's name. The approver judges the e
  "stands": {"whole": "nothing larger", "his_latest": "No words or open discussion on this email; checked today with Finance.", "state": "not-on-his-mind"},
  "recipients": [{"place": "email", "handle": "records@ouraccountants.example"}],
  "quotes": [{"label": "The email", "text": "Hi,\nCould you send us last year's full record, including the workpapers?\nThanks"}],
- "facts": [["From", "you@company.example"], ["To", "our outside accountants"], ["Subject", "Last year's records"]],
+ "facts": [["What they've had from us", "One email since the summer, on October 3. They answered it the same day."], ["From", "you@company.example"], ["To", "our outside accountants"], ["Subject", "Last year's records"]],
  "approves": "sending this exact email once.", "does_not_approve": "follow-ups."}
 ```
 
