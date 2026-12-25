@@ -26,7 +26,7 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote, urlencode, urlsplit
 
 from . import config
 
@@ -1015,7 +1015,9 @@ def _assert_not_html(data, content_type, source):
 
 
 # Sent every few seconds, each of these would otherwise make every reader work its answers out again from every card.
+LEARNING_DMS = "/api/pod/cards/learning-dms"
 CHANGES_NO_CARD = {"/api/pod/cards/" + name for name in ("read", "prep-runs", "decision-routes", "process-notices", "alarm")}
+CHANGES_NO_CARD.add(LEARNING_DMS)
 
 
 class Record:
@@ -1298,6 +1300,26 @@ class Record:
         if code != 200:
             raise StoreError(f"the record ({self.url}) runs a version without corrections; update it first")
         return body["corrections"]
+
+    def learning_dms(self, learning=None):
+        path = LEARNING_DMS + ("?" + urlencode({"learning": learning}) if learning else "")
+        code, body = self.call("GET", path, timeout=5, retry=False)
+        if code == 404:
+            return []  # an older record still handles ordinary learning cards
+        return body["drafts"]
+
+    def learning_dm_receipt(self, draft, channel, ts, *, card=None, missing=False):
+        body = {"id": draft["id"], "version": draft["version"], "channel": channel, "ts": ts}
+        if card:
+            body["card"] = card
+        if missing:
+            body["missing"] = True
+        code, reply = self.call("POST", LEARNING_DMS, body, timeout=5, retry=False)
+        if code == 409 and ts is None:
+            return {"ok": False}  # the draft or its route changed before the claim
+        if code != 200 or not reply.get("ok"):
+            raise StoreError(f"the record did not keep the learning DM {'receipt' if ts else 'claim'} ({code})")
+        return reply
 
     def changes(self, after=None):
         """The record's stream of changes: (event id, {"thing", "kind", "pod"}) as each is made, starting with

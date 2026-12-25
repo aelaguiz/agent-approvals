@@ -88,7 +88,9 @@ make install MACHINE=laptop
 
 Tokens stay in their own files (or in `SLACK_BOT_TOKEN` / `APPROVALS_RECORD_TOKEN` environment variables in a container); the config only points at them.
 
-A card of type `learning` is also sent to its approver as a direct message from that approver's deputy's own Slack app, with the card's words, its yes and no, and "Reply here to change it." The hub reads those apps' bot tokens from `APPROVALS_DEPUTY_SLACK_TOKENS`, a JSON object from a card's `target` (`""` for the workspace approver) to a token, and redraws the message as the card changes. With no token for a target, no message is sent. Each such app needs the `chat:write` and `im:write` bot scopes and interactivity on, and whatever holds its Socket Mode connection passes button presses to the pod dashboard's record, so this works where the record keeps the cards.
+When someone saves a new draft learning in Pod Base, its leader gets a DM from their deputy's Slack app. It shows the draft, **Use it**, **Drop it**, and a link to the learning in Pod Base. The hub edits that DM when the words or decision change. A later learning approval card about the same draft takes over the original message with the card's words and controls, including "Reply here to change it." Learning cards filed without a queued draft still get their own deputy DM.
+
+Each workspace's hub reads its deputies' bot tokens from `APPROVALS_DEPUTY_SLACK_TOKENS`, a JSON object keyed by approver target (`""` for the workspace approver). The apps need interactivity and the `chat:write`, `im:write` and `im:history` bot scopes. The hub uses DM history to recover a post if Slack's response was lost before Pod Base kept its timestamp. The hub logs delivery failures and retries the outstanding draft. Button presses reach the Pod Base record through the deputy app's Slack callback.
 
 ### When the record keeps the cards
 

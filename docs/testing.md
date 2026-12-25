@@ -153,6 +153,8 @@ A test hub must not connect to Slack: a second connection with the workspace's a
 
 **Continuity checks on a test hub:** start with a test card tied to a test record. Confirm a second submit is refused before posting anything in Slack. Transfer the card to a seat on the second machine, then check a reply reaches that seat, its acknowledgement appears in the original thread, and it can revise in place. Withdraw the card, confirm the unlinked submit is refused, then reopen and revise it. Backfill `--continues` on a test card and verify the same thread and version show the earlier approval in Slack and that the record reflects the update.
 
+**Draft learning DM on a test hub with a test record:** save a new draft for a test Slack recipient and confirm it reaches the recipient from their deputy app. Edit the draft and see the same Slack message change. Use or drop a draft in Pod Base and check the message loses its buttons. File a learning approval card about a different draft and verify that its card controls replace the draft controls in the same DM. `tests/test_deputy_dm.py` checks recovery when Slack accepted the post but its response was lost.
+
 **Clean-up:** `approvals purge-tests --only <ids>` with the test folder's settings, then stop both services, close the agent and any Herdr session the test started, and delete the scratch folders.
 
 ## Results

@@ -994,8 +994,22 @@ class Listener:
         try:
             deputy_dm.keep(rec)
         except Exception as e:
-            log.warning("%s: the deputy's direct message failed, will retry: %s", rid, e)
+            log.warning("%s: the deputy's direct message failed, will retry: %s", rid, deputy_dm.error_message(e))
             self.dm_after[rid] = time.monotonic() + 60
+
+    def keep_draft_dms(self):
+        """Read only the learning messages the record says still need delivery or an edit."""
+        record = store.record()
+        for draft in record.learning_dms():
+            rid = draft["id"]
+            if self.dm_after.get(rid, 0) > time.monotonic():
+                continue
+            try:
+                deputy_dm.keep_draft(record, draft)
+                self.dm_after.pop(rid, None)
+            except Exception as e:
+                log.warning("%s: the deputy's learning message failed, will retry: %s", rid, deputy_dm.error_message(e))
+                self.dm_after[rid] = time.monotonic() + 60
 
     def send_also(self, rec, send):
         rid, n = rec["id"], send["version"]
@@ -2451,6 +2465,7 @@ class Listener:
         log.info("hearing answers from the record; not connected to Slack")
         self.record_outage = RecordOutage((self.s.get("alarm") or {}).get("channel"))
         threads = [threading.Thread(target=self.hear, daemon=True), threading.Thread(target=self.carrier, daemon=True),
+                   threading.Thread(target=self.loop, args=(5, self.keep_draft_dms), daemon=True),
                    threading.Thread(target=self.loop, args=(0, self.record_outage.process_observation), daemon=True),
                    threading.Thread(target=self.loop, args=(0, self.read_record_notice), daemon=True),
                    threading.Thread(target=self.keep_views, daemon=True), *self.hub_threads()]
