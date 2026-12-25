@@ -1,6 +1,5 @@
 """Settled requests: replies after a decline, new versions after an approval, withdrawing; and evidence."""
 import json
-import shlex
 from datetime import timedelta
 
 import pytest
@@ -379,21 +378,18 @@ def test_managed_deputy_notices_cannot_call_a_replacement(tmp_path, slack, monke
     core.ensure_submitted(rec)
     store.save(rec)
 
-    def args_from_notice():
-        current = store.load(rid)
-        text = [item["text"] for item in current["outbox"] if item.get("to") == "deputy"][-1]
-        command = next(part for part in text.split("`")
-                       if part.startswith(f"approvals call {rid} ") and f"--{outcome} " in part)
-        return shlex.split(command)[1:]
+    def call_on(n):
+        """The call by hand, on the version the deputy's newest notice names."""
+        text = [item["text"] for item in store.load(rid)["outbox"] if item.get("to") == "deputy"][-1]
+        assert f"Read v{n} with" in text and f"`pd deputy answer {rid}`" in text
+        return ["call", rid, "--version", str(n), f"--{outcome}", "--why", "What I would say."]
 
-    first = args_from_notice()
-    assert first[first.index("--version") + 1] == "1"
+    first = call_on(1)
     for n in (2, 3):
         path = card_file(tmp_path, budget=str(n * 100), changes=f"Changed the budget to {n * 100}.",
                          answers=f"adjustment: The requested amount is now {n * 100}.")
         cli.main(["revise", rid, path])
-        revision = args_from_notice()
-        assert revision[revision.index("--version") + 1] == str(n)
+        revision = call_on(n)
         with monkeypatch.context() as session:
             session.delenv("PD_OWNER_SEAT", raising=False)
             session.setattr(reach, "capture", lambda *args: deputy["reach"])
