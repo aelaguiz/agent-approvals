@@ -1014,6 +1014,10 @@ def _assert_not_html(data, content_type, source):
     return data
 
 
+# Sent every few seconds, each of these would otherwise make every reader work its answers out again from every card.
+CHANGES_NO_CARD = {"/api/pod/cards/" + name for name in ("read", "prep-runs", "decision-routes", "process-notices", "alarm")}
+
+
 class Record:
     """The record's card routes. A card is the same document the files held; the record keeps it at a revision, and
     refuses a write on an older one (409) or one that breaks its rules (422, with the record's reason).
@@ -1040,7 +1044,7 @@ class Record:
         if answer_timeout is not None:
             timeout = min(timeout, answer_timeout)
             started = time.monotonic()
-        mutating = method != "GET" and path not in ("/api/pod/cards/read", "/api/pod/cards/prep-runs", "/api/pod/cards/decision-routes")
+        mutating = method != "GET" and path not in CHANGES_NO_CARD
         if mutating:
             self.writes += 1
             self.fresh = None

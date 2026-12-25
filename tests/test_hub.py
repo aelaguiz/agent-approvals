@@ -655,6 +655,27 @@ def test_asks_for_every_card_that_arrive_together_share_one_look_and_a_write_end
     assert record.all(shared=True) is not a   # a write ends the shared copy too
 
 
+def test_sending_notices_and_alarms_leaves_the_readers_copy_alone(monkeypatch):
+    record = store.Record("http://record.invalid", "token")
+
+    def urlopen(req, timeout):
+        card = {"rev": 1, "record": {"id": "AP-1", "versions": []}}
+        path = req.full_url.removeprefix("http://record.invalid").split("?")[0]
+        body = {"/api/pod/cards": {"cards": [{"id": "AP-1", "rev": 1}], "at": "now"},
+                "/api/pod/cards/read": {"cards": [card]}}.get(path, {})
+        answer = io.BytesIO(json.dumps(body).encode())
+        answer.status = 200
+        return answer
+
+    monkeypatch.setattr(store.urllib.request, "urlopen", urlopen)
+    first = record.all(shared=True)
+    record.call("POST", "/api/pod/cards/process-notices", {"items": []})
+    record.alarm({"target_seat": "system", "message": "x"})
+    assert first == [{"id": "AP-1", "versions": []}] and record.all(shared=True) is first
+    record.call("PUT", "/api/pod/cards/deputy", {})
+    assert record.all(shared=True) is not first
+
+
 def test_a_look_after_the_first_asks_only_for_cards_written_since(monkeypatch):
     record = store.Record("http://record.invalid", "token")
     kept = {"AP-1": 1, "AP-2": 1, "AP-3": 1}
