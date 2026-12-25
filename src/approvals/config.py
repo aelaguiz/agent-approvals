@@ -108,12 +108,23 @@ def folder_sender(cwd=None):
     return None
 
 
+_config_files = {}   # config.json's path -> (when and what size it was, its text)
+
+
 def file_settings(home=None):
     """This machine's own settings for the workspace, as its config.json has them."""
     s = dict(DEFAULTS)
     path = Path(home) / "config.json" if home else CONFIG
-    if path.exists():
-        s.update(json.loads(path.read_text()))
+    try:
+        at = path.stat()
+    except FileNotFoundError:
+        return s
+    # The hub's loops ask per card, thousands of times a pass, so the file is read again only once it has changed.
+    changed, text = _config_files.get(path, (None, None))
+    if changed != (at.st_mtime_ns, at.st_size, at.st_ino):
+        text = path.read_text()
+        _config_files[path] = (at.st_mtime_ns, at.st_size, at.st_ino), text
+    s.update(json.loads(text))
     return s
 
 

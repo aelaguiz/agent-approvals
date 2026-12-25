@@ -364,6 +364,30 @@ def test_the_approvers_own_post_in_the_channel_asks_for_a_list(monkeypatch):
     assert seen == {"since": "100.1", "asked": True}
 
 
+def test_a_look_for_an_ask_reads_only_what_came_since_the_last_one(monkeypatch):
+    me = config.settings()["approver"]
+    posts = [{"user": "UBOT", "bot_id": "B1", "ts": "100.5", "text": "a card"}]
+    since, asked = [], []
+    monkeypatch.setattr(listener.digest, "load_state", lambda: {"ts": "100.1"})
+    monkeypatch.setattr(listener.slackapi, "history",
+                        lambda oldest: since.append(oldest) or [p for p in posts if float(p["ts"]) > float(oldest)])
+
+    def tick(asked_for):
+        asked.append(asked_for)
+        if asked_for and asked.count(True) == 1:
+            raise RuntimeError("Slack didn't take the list")
+    monkeypatch.setattr(listener.digest, "tick", lambda asked: tick(asked))
+    L = listener.Listener()
+    L.lists()
+    posts.append({"user": me, "ts": "101.0", "text": "what's waiting?"})
+    with pytest.raises(RuntimeError):
+        L.lists()
+    L.lists()   # the ask whose list wasn't posted is seen again
+    L.lists()
+    assert since == ["100.1", "100.5", "100.5", "101.0"]
+    assert asked == [False, True, True, False]
+
+
 def test_polling_sends_each_reply_as_its_own_message(monkeypatch):
     """The approver correcting himself in a row reaches the agent every time, never joined or held back."""
     rec = make_rec(SAMPLES["price"])

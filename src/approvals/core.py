@@ -1064,8 +1064,10 @@ def held_over(rec):
     """What `hold_over` in the hub's settings moves on an open card, as (deadline, return_at), each None when it
     stays. A closing time the hub worked out moves from the held days to the end of them; one its maker set stays.
     So does a hand-back that would then come after the card closes."""
+    if rec.get("status") not in ("pending", "question") or not rec.get("deadline"):
+        return None, None
     held = config.settings().get("hold_over")
-    if not held or rec.get("status") not in ("pending", "question") or not rec.get("deadline"):
+    if not held:
         return None, None
     first, end, until = (store.parse(held[k]) for k in ("from", "to", "until"))
     deadline = store.parse(rec["deadline"])

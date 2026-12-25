@@ -180,6 +180,7 @@ class Listener:
         self.post_after = {}              # card id -> monotonic time a failed post of it is tried again
         self.dm_after = {}                # the same for its deputy's direct message
         self.next_poll = {}               # thread_ts -> monotonic time it is next due
+        self.asks_read = {}               # approver -> the newest message in their channel already looked at for an ask
         self.watched_snapshot = (None, [])  # shared snapshot, sorted thread activity
         self.stop = threading.Event()
         self.me = config.machine()
@@ -893,8 +894,13 @@ class Listener:
         for name, target in config.targets().items():
             kw = {"target": name} if name is not None else {}
             st = digest.load_state(**kw)
-            asked = bool(st) and any(is_ask(m, name) for m in slackapi.history(st["ts"], **({"channel_id": target["channel"]} if name is not None else {})))
-            digest.tick(asked=asked, **kw)
+            # Only what was posted since the last pass: the whole channel since the morning's list, cards and all, was
+            # read again every five seconds.
+            since = max(st["ts"], self.asks_read.get(name, "0"), key=float) if st else None
+            posted = slackapi.history(since, **({"channel_id": target["channel"]} if name is not None else {})) if st else []
+            digest.tick(asked=any(is_ask(m, name) for m in posted), **kw)
+            if st:   # once the list they asked for is out, or a failed post would lose the ask
+                self.asks_read[name] = max([since, *(m["ts"] for m in posted)], key=float)
 
     # ----- deadlines, card refreshes, deliveries -----
 
