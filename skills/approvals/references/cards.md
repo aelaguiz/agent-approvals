@@ -656,7 +656,7 @@ Deleting an account, removing someone's access, or cutting a seat. The approver 
 
 ## learning
 
-Something an approver taught, written down for them to approve. Their deputy sends it, addressed to them. The approver judges whether these words are what they meant: they approve, edit the words, ask for a change, or drop it. A learning is theirs alone to approve, and one they never answer stays proposed, with no closing time and no reminder.
+Something an approver taught, written down for them to approve. Their deputy sends it, addressed to them. While they have their deputy quiet, Pod Base refuses the card, and the learning waits on the Learnings page. The approver judges whether these words are what they meant: they approve, edit the words, ask for a change, or drop it. A learning is theirs alone to approve, and one they never answer stays proposed, with no closing time and no reminder.
 
 - **Must include:** the learning in one line as the `title`, its words as the first `quote` with `"edit": true`, and `about`, the learning's ID.
 
