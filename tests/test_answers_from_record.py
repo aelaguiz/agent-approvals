@@ -1337,6 +1337,24 @@ def test_the_summary_shows_the_switch_when_the_record_says_auto_approval_changed
     assert drawn[-2]["block_id"] == "deputy-mode" and "paused by Sam" in drawn[-2]["elements"][0]["text"]
 
 
+def test_waiting_cards_with_a_deputys_words_are_redrawn_when_its_leader_puts_it_quiet_or_back_on(hub, record, monkeypatch, slack):
+    for rid, target in (("AP-0001", None), ("AP-0002", None), ("AP-0003", None), ("AP-0004", "lee")):
+        card(rid)
+        said = [] if rid == "AP-0002" else [{"version": 1, "call": "his", "why": "New spend.", "by": "Sam's deputy", "at": store.iso(NOW)}]
+        store.update(rid, lambda r: r.update(target=target, calls=said, **({"status": "withdrawn"} if rid == "AP-0003" else {})))
+    monkeypatch.setattr(hub, "redraw_summary", lambda *a, **kw: None)
+    drawn = []
+    monkeypatch.setattr(hub, "try_refresh", lambda rid, **kw: drawn.append(rid))
+    hub.lists_changed()
+    assert not drawn   # the first look only learns where it stands
+    for quiet in (True, False):
+        record.deputies[""] = dict(record.deputies[""], quiet=quiet)
+        hub.lists_changed()
+        hub.lists_changed()
+        assert drawn == ["AP-0001"]
+        drawn.clear()
+
+
 def test_startup_reconciles_stale_deputy_summary_without_toggling(hub, record, monkeypatch, slack):
     """ST-20109: if the record saved live=True while the SSE stream was down, the first lists_changed() reconciles
     the stale Slack summary button in place and stays a no-op once it matches."""

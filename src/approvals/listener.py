@@ -197,6 +197,7 @@ class Listener:
         self.record_notices = set()
         self.outcomes = collections.OrderedDict()   # answer id -> None (carried out) or the refusal's words
         self.deputy_live = None           # auto-approval as last heard from the record
+        self.deputies_quiet = None        # whose deputy is quiet, as last heard from the record
 
     @staticmethod
     def later(follow_up):
@@ -2222,8 +2223,16 @@ class Listener:
 
     def lists_changed(self):
         """Who may answer is read again; when auto-approval was switched (or the morning summary is stale on
-        startup/reconnect), the morning summary shows the saved state."""
+        startup/reconnect), the morning summary shows the saved state. When a leader put their deputy quiet or turned
+        it back on, the cards waiting on them are redrawn without its words or with them."""
         config.forget_lists()
+        quiet = {target for target, deputy in store.local_deputies().items() if deputy.get("quiet")}
+        was_quiet, self.deputies_quiet = self.deputies_quiet, quiet
+        if was_quiet is not None and was_quiet != quiet:
+            for rec in store.all_records(shared=True):
+                if (rec.get("target") or "") in was_quiet ^ quiet and rec["status"] in ("pending", "question") \
+                        and rec.get("thread_ts") and cards.call_on(rec, len(rec["versions"])):
+                    self.try_refresh(rec["id"], background=True)
         d = store.deputy()
         live = bool(d and d.get("live"))
         was, self.deputy_live = self.deputy_live, live

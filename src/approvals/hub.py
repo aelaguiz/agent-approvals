@@ -433,7 +433,10 @@ class Handler(BaseHTTPRequestHandler):
             if method == "GET" and parts == ["who"]:
                 held = config.settings()
                 team = {key: {k: p[k] for k in ("user", "name") + config.HOURS if k in p} for key, p in held["team"].items()}
-                return self._send(200, {**{k: held[k] for k in config.LISTS}, "team": team, "team_order": list(team)})
+                # The deputies too: another machine that redraws a card has to know whose is quiet.
+                deputies = (config.lists() or {}).get("deputies") or {}
+                return self._send(200, {**{k: held[k] for k in config.LISTS}, "team": team, "team_order": list(team),
+                                        "deputies": deputies})
             if method == "POST" and parts == ["answers"]:
                 if not self.server.carrier:
                     return self._send(404, {"error": "this hub keeps no answers in a record"})

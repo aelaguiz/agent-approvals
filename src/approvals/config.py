@@ -173,6 +173,12 @@ def lists():
         return held
 
 
+def deputy_quiet(target=None):
+    """This leader has their deputy quiet: it works as before, and nobody is shown what it thinks."""
+    deputy = ((lists() or {}).get("deputies") or {}).get(target or "")
+    return bool(deputy and deputy.get("quiet"))
+
+
 def record_hours(person):
     """A teammate as the record gives them, with the hours it keeps for that person ("hours": days, from, to, zone;
     null when it keeps none) as the cards use them: working hours from to to, quiet hours to to from, on those days

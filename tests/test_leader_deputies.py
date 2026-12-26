@@ -1,5 +1,7 @@
 """Each person a card can be addressed to has their own deputy, which reads that person's cards and no one else's."""
 import json
+from datetime import datetime, timedelta
+from types import SimpleNamespace
 
 import pytest
 
@@ -89,3 +91,39 @@ def test_a_learning_never_names_a_closing_time(monkeypatch, slack):
     rec = store.load("AP-0001")
     assert "It waits for an answer" in json.dumps(cards.card_blocks(rec, 1, "open"))
     assert "expires" not in json.dumps(digest._line(rec, store.now().date()))
+
+
+def quiet_in_record(monkeypatch, quiet):
+    """The record saying whether Lee has their deputy quiet."""
+    s = config.file_settings()
+    held = {**{k: s[k] for k in config.LISTS}, "deputies": {"lee": {"quiet": quiet}}}
+    monkeypatch.setattr(store, "record", lambda: SimpleNamespace(who=lambda: dict(held)))
+    config.forget_lists()
+
+
+@pytest.mark.parametrize("quiet", [True, False])
+def test_a_quiet_deputys_words_are_not_drawn_and_where_the_card_went_still_is(monkeypatch, quiet):
+    def rec(call, **send):
+        return {"id": "AP-0001", "target": "lee", "versions": [{"card": {}}],
+                "calls": [{"version": 1, "call": call, "why": "New spend.", "by": "Morgan"}],
+                "also": [{"version": 1, "name": "Riley", **send}] if send else []}
+
+    quiet_in_record(monkeypatch, quiet)
+    said = "🤖 Morgan left this for you: New spend."
+    assert cards.call_line(rec("his"), 1) == (None if quiet else cards.ctx(said))
+    also = "Also goes to Riley"
+    assert cards.call_line(rec("his", send_after=None), 1) == cards.ctx(also if quiet else f"{said} · {also}")
+    assert (cards.call_line(rec("approve"), 1) is None) == quiet
+    assert "sent this back to its maker" in cards.call_line(rec("bounce"), 1)["elements"][0]["text"]
+
+
+def test_a_quiet_deputy_posts_no_morning_summary(monkeypatch):
+    monkeypatch.setattr(slackapi, "message_url", lambda ts, **kw: "u")
+    add("AP-0001", "lee")
+    at = store.iso()
+    store.update("AP-0001", lambda r: r.update(calls=[{"version": 1, "call": "approve", "why": "Routine.",
+                                                       "by": "Lee's deputy", "at": at, "live": True}]))
+    since = datetime.fromisoformat(at) - timedelta(hours=1)
+    d, records = store.deputy("lee"), store.all_records()
+    assert digest.summary(d, since, records, named=True)
+    assert digest.summary(dict(d, quiet=True), since, records, named=True) is None
