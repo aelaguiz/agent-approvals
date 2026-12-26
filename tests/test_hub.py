@@ -9,6 +9,7 @@ import json
 import threading
 from datetime import timedelta
 from contextlib import redirect_stdout
+from types import SimpleNamespace
 
 import pytest
 
@@ -617,6 +618,14 @@ def test_each_teammates_hours_travel_with_the_team_to_every_machine(hubbox):
     config.CONFIG.write_text(json.dumps(s))
     team = hub.Client().who()["team"]
     assert team["riley"] == s["team"]["riley"] and team["morgan"] == s["team"]["morgan"]
+
+
+def test_another_machine_is_told_which_deputy_is_quiet(hubbox, monkeypatch):
+    s = config.file_settings()
+    held = {**{k: s.get(k) for k in config.LISTS}, "approvers": {}, "deputies": {"lee": {"quiet": True}}}
+    monkeypatch.setattr(store, "record", lambda: SimpleNamespace(who=lambda: dict(held)))
+    config.forget_lists()
+    assert hub.Client().who()["deputies"] == {"lee": {"quiet": True}}
 
 
 def test_asks_for_every_card_that_arrive_together_share_one_look_and_a_write_ends_it(monkeypatch):

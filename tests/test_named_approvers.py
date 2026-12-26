@@ -133,6 +133,8 @@ def test_a_named_approvers_list_shows_the_deputys_view(named, monkeypatch, targe
     digest.tick(now, target=target)
     shown = json.dumps(posts[0][0], ensure_ascii=False)
     assert shown.count("Deputy left this for you: Costs &lt;$40&gt; a month.") == (1 if target else 0)
+    monkeypatch.setattr(config, "deputy_quiet", lambda target=None: True)
+    assert "left this for you" not in json.dumps(digest.render(digest.load_state(target), store.all_records())[0])
 
 
 def test_morning_and_requested_lists_are_separate(named, monkeypatch):

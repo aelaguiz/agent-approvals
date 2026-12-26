@@ -1202,28 +1202,34 @@ def auto_approved(rec):
 
 
 def call_line(rec, n):
-    """The deputy's call on a card still waiting on the approver, in one gray line above the footer."""
+    """The deputy's call on a card still waiting on the approver, in one gray line above the footer. A quiet deputy's
+    words aren't drawn; where the card went still is."""
     c = call_on(rec, n)
     if not c:
         return None
+    quiet = config.deputy_quiet(rec.get("target"))
     if c["call"] == "his":
-        line = f"🤖 {esc(c['by'])} left this for you: {esc(c['why'])}"
+        said = None if quiet else f"🤖 {esc(c['by'])} left this for you: {esc(c['why'])}"
+        sent = None
         send = also_on(rec, n)
         if send and not send.get("handed") and not send.get("skipped"):
             name = esc(send["name"])
             if send.get("handed_back_at"):
-                line += f" · {name} handed it back, {clock(datetime.fromisoformat(send['handed_back_at']))}"
+                sent = f"{name} handed it back, {clock(datetime.fromisoformat(send['handed_back_at']))}"
             elif send.get("sent_at"):
-                line += f" · Also sent to {name}, {clock(datetime.fromisoformat(send['sent_at']))}"
+                sent = f"Also sent to {name}, {clock(datetime.fromisoformat(send['sent_at']))}"
                 if send.get("urgent"):
-                    line += ", as urgent"
+                    sent += ", as urgent"
             elif send.get("send_after"):
-                line += f" · Also goes to {name} at {when(datetime.fromisoformat(send['send_after']))}"
+                sent = f"Also goes to {name} at {when(datetime.fromisoformat(send['send_after']))}"
             else:
-                line += f" · Also goes to {name}"
-        return ctx(line)
-    if c["call"] == "bounce":   # it goes back in either deputy mode
+                sent = f"Also goes to {name}"
+        line = " · ".join(filter(None, (said, sent)))
+        return ctx(line) if line else None
+    if c["call"] == "bounce":   # it goes back in either deputy mode, and the line says where the card is
         return ctx(f"↩️ {esc(c['by'])} sent this back to its maker: {esc(c['why'])}")
+    if quiet:
+        return None
     card = rec["versions"][n - 1]["card"]
     pick = f", taking the card's pick, {esc(card['pick'])}" if card.get("options") and card.get("pick") else ""
     return ctx(f"🤖 Dry run · {esc(c['by'])} would have approved this for you{pick}: {esc(c['why'])}")

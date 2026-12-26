@@ -275,7 +275,7 @@ def _line(rec, day, detail=None, team=False, *, dashboard_links=False):
         detail = f"{asked}since {_at(waiting_since(rec), day)}{needed}{expires}"
         buttons = [_buttons(rec)]
         call = cards.call_on(rec, n) if rec.get("target") is not None else None   # a named approver's list only
-        if call and call["call"] == "his":
+        if call and call["call"] == "his" and not config.deputy_quiet(rec.get("target")):
             view = f"\n🤖 {cards.esc(call['by'])} left this for you: {cards.esc(core.one_line(call['why']))}"
     return [cards.md(f"{emoji} {link}  *{_title(rec)}*"), cards.ctx(f"{owner_prefix}{detail}{rlink_suffix}{view}")] + buttons
 
@@ -594,12 +594,12 @@ def _summary_sections(chunks, room):
 
 def summary(d, since, records, until=None, named=False):
     """The deputy's calls since yesterday morning, posted right after the morning list as a snapshot, not kept
-    current: (blocks, text), or None when there's no deputy or it made no call. With auto-approval on, every card it
+    current: (blocks, text), or None when there's no deputy, it's quiet or it made no call. With auto-approval on, every card it
     approved; in a dry run, every card it would have approved and what the approver did instead. Only facts from the
     records, grouped by card owner. When `until` is given, only calls/sends in `[since, until)` are counted.
     A named approver's comes only when their deputy approved something for them, and without the switch, which is the
     default approver's."""
-    if not d:
+    if not d or d.get("quiet"):
         return None
     latest = {}
     team = {}
