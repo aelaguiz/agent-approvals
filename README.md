@@ -88,7 +88,7 @@ make install MACHINE=laptop
 
 Tokens stay in their own files (or in `SLACK_BOT_TOKEN` / `APPROVALS_RECORD_TOKEN` environment variables in a container); the config only points at them.
 
-When someone saves a new draft learning in Pod Base, its leader gets a DM from their deputy's Slack app. It shows the draft, **Use it**, **Drop it**, and a link to the learning in Pod Base. The hub edits that DM when the words or decision change. A later learning approval card about the same draft takes over the original message with the card's words and controls, including "Reply here to change it." Learning cards filed without a queued draft still get their own deputy DM.
+When someone saves a new draft learning in Pod Base, its leader gets a DM from their deputy's Slack app, unless they've turned that deputy quiet. Then no DM goes, and the draft waits on Pod Base's Learnings page. The DM shows the draft, **Use it**, **Drop it**, and a link to the learning in Pod Base. The hub edits that DM when the words or decision change. A later learning approval card about the same draft takes over the original message with the card's words and controls, including "Reply here to change it." Learning cards filed without a queued draft still get their own deputy DM.
 
 Each workspace's hub reads its deputies' bot tokens from `APPROVALS_DEPUTY_SLACK_TOKENS`, a JSON object keyed by approver target (`""` for the workspace approver). The apps need interactivity and the `chat:write`, `im:write` and `im:history` bot scopes. The hub uses DM history to recover a post if Slack's response was lost before Pod Base kept its timestamp. The hub logs delivery failures and retries the outstanding draft. Button presses reach the Pod Base record through the deputy app's Slack callback.
 
