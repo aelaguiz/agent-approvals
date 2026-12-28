@@ -571,7 +571,7 @@ A feature deck, design direction pick, or build go-ahead for a user-facing featu
 
 Run `approvals read <card.json>` (or `approvals read --type feature <card.json>`) before `approvals submit`. The cold reader checks the card's words: the problem and what shows it, the stakes and what a yes covers, and that a build ask names its `PL-…` and `RQ-…`. It can't open pictures. Those are judged earlier, while the design is made (at Poker Skill, `PROC-152`).
 
-- **Must include:** rendered mocks or screenshots (today beside proposed), exact player-facing wording, and — whenever a yes triggers software or host changes — the linked `PL-…` plan and `RQ-…` requirements list (pure design-direction picks without premature build plans and focused single-screen tweaks need no multi-step journey or build plan yet).
+- **Must include:** the full design deck as the first button in `links` ("Open the design deck") and as the first fact, whenever the feature isn't trivial (one screen's small tweak needs no deck); rendered mocks or screenshots (today beside proposed), exact player-facing wording, and — whenever a yes triggers software or host changes — the linked `PL-…` plan and `RQ-…` requirements list (pure design-direction picks without premature build plans and focused single-screen tweaks need no multi-step journey or build plan yet).
 - **Good facts:** what a yes covers vs does not cover. The evidence that drove it and its real downside belong in `why`.
 - **What it moves (at Poker Skill):** which goal it's for, how much of that goal you expect from it and what makes you think so, as [Why is this worth doing?](writing-a-card.md#why-is-this-worth-doing) says.
 
@@ -580,7 +580,8 @@ Run `approvals read <card.json>` (or `approvals read --type feature <card.json>`
  "why": "38% of players who finish a Sit & Go start another within 60 seconds, and today that takes three taps through the lobby. I'd put a rematch button on the summary, keeping its layout. Some players who meant to stop will tap it by reflex.",
  "part_of": "Faster session loop after finished games",
  "stands": {"whole": "Post-game quick rematch", "his_latest": "No prior cards or threads on this surface; checked today with Product.", "state": "new-to-him"},
- "facts": [["What it moves", "Our goal is 30 of every 100 players back the next day. It's 27, and we'd expect this to add 0.2, somewhere from none to 0.6: when we shortened the lobby in June, 3 more in 100 played again and next-day return went up 0.3."], ["Plan & requirements", "PL-900 and RQ-900"], ["Design", "https://share.fun.country/quick-rematch/index.html"]],
+ "facts": [["The design deck", "18 slides. 2 to 4 show a player finishing a game and starting the next one, today and with the button."], ["What it moves", "Our goal is 30 of every 100 players back the next day. It's 27, and we'd expect this to add 0.2, somewhere from none to 0.6: when we shortened the lobby in June, 3 more in 100 played again and next-day return went up 0.3."]],
+ "links": [["Open the design deck", "https://docs.google.com/presentation/d/…"], ["The build plan (PL-900)", "https://…"], ["What it must do (RQ-900)", "https://…"]],
  "approves": "building and shipping the quick rematch button per PL-900 and RQ-900.", "does_not_approve": "changing tournament lobby navigation."}
 ```
 
