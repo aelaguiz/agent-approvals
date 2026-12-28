@@ -119,6 +119,23 @@ def test_the_agent_is_given_the_cards_page_before_its_slack_thread(slack, tmp_pa
     assert store.load(RID)["link"] == "https://slack.test/p1.1"   # the saved card still knows its thread
 
 
+def test_show_links_a_card_asked_again_to_its_newest_message(slack, tmp_path, capsys):
+    submit(tmp_path)
+    config.CONFIG.write_text(json.dumps(dict(config.file_settings(), public_record_url="https://pod.test")))
+
+    def shown():
+        capsys.readouterr()
+        cli.main(["show", RID])
+        return json.loads(capsys.readouterr().out)["slack_thread"]
+
+    first = {"thread_ts": "1.1", "link": "https://slack.test/archives/C1/p11"}
+    v2 = {"n": 2, "card": store.load(RID)["versions"][0]["card"], "copy_ts": "2.5"}
+    store.update(RID, lambda r: r.update(first, versions=r["versions"] + [v2]))
+    assert shown() == first["link"]   # an ordinary new version is drawn in the first message too
+    store.update(RID, lambda r: r["versions"][-1].update(reopen_kind="revision"))
+    assert shown() == "https://slack.test/archives/C1/p25"
+
+
 @pytest.mark.parametrize("target", ["F-72", "PL-72", "X-72", "CR-72", "B-72"])
 def test_a_different_ask_about_the_same_thing_goes_up_beside_the_open_card(slack, tmp_path, capsys, target):
     submit(tmp_path, about=target)
