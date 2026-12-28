@@ -221,6 +221,23 @@ def targets():
     return {None: target(), **{name: target(name) for name in (settings().get("approvers") or {})}}
 
 
+def assignees(rec):
+    """Who a named approver's card can be assigned to, by key: the workspace's other approvers, each with the hours the
+    team list keeps for them. The default approver's key is "approver". A card for the default approver has none; it
+    is handed to the team instead."""
+    if rec.get("target") not in (settings().get("approvers") or {}):
+        return {}
+    own, team = card_target(rec)["approver"], list(settings()["team"].values())
+    return {name or "approver": {**next((p for p in team if p["user"] == t["approver"]), {}),
+                                 "user": t["approver"], "name": t["approver_name"]}
+            for name, t in targets().items() if t["approver"] != own}
+
+
+def own_channel(user):
+    """The channel where this approver gets their cards, or None for anyone else."""
+    return next((t["channel"] for t in targets().values() if t["approver"] == user), None)
+
+
 def homes():
     """The main workspace's folder, then each workspace folder inside it."""
     return [ROOT] + sorted(p.parent for p in ROOT.glob("*/config.json"))

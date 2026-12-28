@@ -1123,6 +1123,11 @@ def handed(rec):
                 and rec["status"] in ("pending", "question"))
 
 
+def assigned(send):
+    """A hand-off that stays with its person: a named approver's card given to another approver."""
+    return bool(send and send.get("handed") and not send.get("return_at"))
+
+
 def answers_late(rec):
     """A card that closed with no answer at its deadline still takes the approver's answer, as it would have before:
     it keeps its buttons, and its agent is told the answer came late. A set's rows close one by one, each beside rows
@@ -1287,6 +1292,10 @@ def their_answer(rec):
 # ---------- the card ----------
 
 def hand_menu(rec, n):
+    """How a card's approver gives it to someone else: Hand to for the default approver's team, or, on a named
+    approver's card, Assign, which opens the pop-up that takes who and a note."""
+    if config.assignees(rec):
+        return button("Assign", f"{rec['id']}|{n}|assign")
     team = config.settings()["team"]
     if team and rec.get("target") is None:
         base = f"{rec['id']}|{n}|hand"
@@ -1511,8 +1520,12 @@ def _card_blocks(rec, n, mode, compact=False, origin_quote=True, deputy=True):
     if mode == "handed":
         name = esc(send["name"])
         at = when(datetime.fromisoformat(send["at"]))
-        line = f"You handed this to {name}, {at}."
-        if response := responded(rec, send):
+        line = f"You {'assigned' if assigned(send) else 'handed'} this to {name}, {at}."
+        if assigned(send):
+            line += f" It stays with {name}."
+            if note := send["handed"].get("note"):
+                line += f"\nYour note: {esc(note)}"
+        elif response := responded(rec, send):
             at_response = when(datetime.fromisoformat(response["at"]))
             line += f" {name} responded {at_response}, so it stays with {name}."
         else:
@@ -1822,7 +1835,13 @@ def also_blocks(rec, send):
         if send.get("handed"):
             first = ctx(f"{approver} handed you this card. It's yours to answer.")
             end = []
-            if not send.get("returned_at") and not responded(rec, send):
+            if assigned(send):
+                note = send["handed"].get("note")
+                first = md(f"<@{send['user']}> {approver} assigned you this card. It's yours to answer."
+                           + (f"\n{quoted(note)}" if note else ""))
+                if not send.get("returned_at"):
+                    last = "It stays with you."
+            elif not send.get("returned_at") and not responded(rec, send):
                 due = when(datetime.fromisoformat(send["return_at"]))
                 last = f"If it's still waiting at {due}, it goes back to {approver}."
         else:
@@ -1831,7 +1850,7 @@ def also_blocks(rec, send):
                 intro += "\nSent outside your working hours because it can't wait for morning."
             first = ctx(intro)
             end = [md(f"*Why you:* {esc(send['why'])}")]
-        if send.get("handed") and ap_handoff(rec):
+        if send.get("handed") and ap_handoff(rec) and not assigned(send):
             if not send.get("returned_at"):
                 end.append(hand_actions(rec, send))
         else:
@@ -2450,6 +2469,26 @@ def hand_back_view(rec, n):
     ], f"{rec['id']}|{n}|send_to_approver", label)
 
 
+def assign_view(rec, n):
+    """Who a named approver's card goes to, and a short note for them."""
+    return _modal("Assign this card", [
+        ctx(esc(rec["versions"][n - 1]["card"]["title"])),
+        {"type": "input", "block_id": "person", "label": plain("Assign to"),
+         "element": {"type": "radio_buttons", "action_id": "person", "options": [
+             {"text": plain(person["name"], 75), "value": key} for key, person in config.assignees(rec).items()]}},
+        {"type": "input", "block_id": "words", "optional": True, "label": plain("Note (optional)"),
+         "element": {"type": "plain_text_input", "action_id": "words", "multiline": True, "max_length": HANDOFF_NOTE_MAX}},
+        ctx("It stays with them, and their answer counts as yours."),
+    ], f"{rec['id']}|{n}|assign", "Assign")
+
+
+def lacks_assign_view(rec):
+    """An open card whose newest version was kept before its Assign pop-up existed."""
+    versions = rec.get("versions") or []
+    return bool(versions and rec.get("status") in ("pending", "question", "revising") and "views" in versions[-1]
+                and "assign" not in versions[-1]["views"] and config.assignees(rec))
+
+
 def change_view(rec, n, j=None):
     """A box for what should change, on the card or one row of it."""
     card = rec["versions"][n - 1]["card"]
@@ -2539,6 +2578,8 @@ def views(rec, n):
         out[f"p{j}:change"] = change_view(rec, n, j)
     if editable_quote(card) is not None:
         out["edit"] = edit_view(rec, n)
+    if config.assignees(rec):
+        out["assign"] = assign_view(rec, n)
     if card.get("items"):
         out["items"] = items_view(rec, n)
         for k in range(len(card["items"]) + 1):
