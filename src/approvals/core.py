@@ -544,6 +544,12 @@ def card_ts(rec):
     return rec["versions"][-1].get("copy_ts") or rec["thread_ts"]
 
 
+def live_ts(rec):
+    """The message a link to the card opens: the first one, or the newest once the card was asked again, since the
+    first then still says how the last round ended."""
+    return card_ts(rec) if any(v.get("reopen_kind") for v in rec["versions"]) else rec["thread_ts"]
+
+
 def decide(rec, n, verdict, by, where="button", words=None, choice=None, items=None, edited=None, again=False, tell=False,
            recorder=None):
     """Returns 'ok', 'stale', 'withdrawn' or 'already'. A decision belongs to the version it was made on, so

@@ -2627,8 +2627,12 @@ def cmd_show(a):
         v["card"] = dict(v.get("card") or {}, continues=prior)
     out = {"id": rec["id"]}
     if url := cards.record_address(rec["id"]):
-        # Agents send people whatever "link" holds, so it's the card's page. The Slack thread gets a name of its own.
-        out.update(link=url, slack_thread=rec.get("link"))
+        # Agents send people whatever "link" holds, so it's the card's page. The Slack thread gets a name of its own,
+        # and opens the message that can be answered now: on a card asked again, not the first, which says it expired.
+        thread = rec.get("link")
+        if thread and rec.get("thread_ts") and (ts := core.live_ts(rec)) != rec["thread_ts"]:
+            thread = f"{thread.rsplit('/p', 1)[0]}/p{ts.replace('.', '')}"
+        out.update(link=url, slack_thread=thread)
     out["approved_by"] = core.approved_by_text(rec)
     if note := core.put_off(rec):
         out["put_off"] = note

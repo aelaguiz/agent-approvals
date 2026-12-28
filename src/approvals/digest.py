@@ -248,8 +248,7 @@ def _line(rec, day, detail=None, team=False, *, dashboard_links=False):
     emoji = cards.kind_mark(rec["versions"][-1]["card"])
     owner = cards.owner_line(rec, visual=True)
     owner_prefix = f"{owner}\n" if owner else ""
-    ts = core.card_ts(rec) if any(v.get("reopen_kind") for v in rec["versions"]) else rec["thread_ts"]
-    link = f"<{slackapi.message_url(ts, **config.channel_args(rec))}|{rec['id']}>"
+    link = f"<{slackapi.message_url(core.live_ts(rec), **config.channel_args(rec))}|{rec['id']}>"
     rlink = cards.review_link(rec) if dashboard_links else None
     rlink_suffix = f" · {rlink}" if rlink else ""
     if team and cards.handed(rec):
