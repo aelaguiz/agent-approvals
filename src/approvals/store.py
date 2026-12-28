@@ -1128,6 +1128,8 @@ class Record:
         for n, v in enumerate(rec.get("versions") or [], 1):
             if "views" not in v:
                 v["views"] = cards.views(rec, n)
+        if cards.lacks_assign_view(rec):
+            rec["versions"][-1]["views"]["assign"] = cards.assign_view(rec, len(rec["versions"]))
         if cards.ap_handoff(rec) and cards.handed(rec):
             v = rec["versions"][-1]
             if "send_to_approver" not in v["views"]:
@@ -1235,6 +1237,7 @@ class Record:
     def _look(self):
         """Bring the kept cards up to date and return each one's revision. The first look lists every card; a later one
         lists only those written since the last, with a card dropped from the record marked retired."""
+        from . import cards
         since = self.looked
         body = self.call("GET", "/api/pod/cards" + (f"?{urllib.parse.urlencode({'since': since})}" if since else ""))[1]
         listed = {c["id"]: c["rev"] for c in body["cards"] if not c.get("retired")}
@@ -1248,7 +1251,7 @@ class Record:
                 for c in self.call("POST", "/api/pod/cards/read", {"ids": moved[i:i + 50]})[1]["cards"]:
                     self.came_from(c)
                     versions = c["record"].get("versions") or []
-                    lacking = any("views" not in v for v in versions)
+                    lacking = any("views" not in v for v in versions) or cards.lacks_assign_view(c["record"])
                     for v in versions:
                         v.pop("views", None)
                     rid = c["record"]["id"]
@@ -1257,7 +1260,7 @@ class Record:
             return {rid: rev for rid, (rev, _, _) in self.cache.items()}
 
     def without_views(self):
-        """The cards a version of which isn't kept with its pop-ups yet, as of the last look at every card."""
+        """The cards a version of which isn't kept with all its pop-ups yet, as of the last look at every card."""
         with self.lock:
             return sorted(rid for rid, (_, _, lacking) in self.cache.items() if lacking)
 
