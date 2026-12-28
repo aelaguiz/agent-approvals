@@ -358,7 +358,7 @@ def test_the_offer_to_stop_asking_comes_after_the_yes_and_its_answer_reaches_the
     core.decide(rec, 1, "approved", "U")
     assert "AP-0001|1|offer:stop" in values(cards.card_blocks(rec, 1, "final"))
     assert core.press(rec, 1, "offer:stop", "U") == "ok"
-    assert "Stop asking for these" in rec["outbox"][-1]["text"] and "standing exception" in rec["outbox"][-1]["text"]
+    assert "Stop asking for these" in rec["outbox"][-1]["text"] and "on your role's page" in rec["outbox"][-1]["text"]
     assert core.press(rec, 1, "offer:keep", "U") == "already"
 
 
