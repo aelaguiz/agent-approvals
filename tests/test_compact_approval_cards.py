@@ -36,7 +36,10 @@ def test_compact_card_reorders_proposal_and_preserves_buttons_and_full_view():
     rec["compact_gallery"] = {"version": 1, "file": "FCOMPARISON"}
     enable_compact_layout()
     default = cards.card_blocks(rec, 1)
-    assert cards.card_blocks(dict(rec, target="second"), 1) == default
+    second = cards.card_blocks(dict(rec, target="second"), 1)
+    row = next(b for b in second if b.get("block_id") == "ap|AP-0001|1")
+    assert row["elements"].pop()["value"] == "AP-0001|1|assign"   # only a named approver's card has it
+    assert second == default
 
     rec["target"] = "first"
     blocks = cards.card_blocks(rec, 1)
@@ -45,6 +48,7 @@ def test_compact_card_reorders_proposal_and_preserves_buttons_and_full_view():
     assert blocks[1]["slack_file"] == {"id": "FCOMPARISON"}
     assert [b["text"]["text"].split(":*")[0] for b in blocks[2:5]] == ["*Why", "*How it works", "*If you ship it"]
     assert "Please confirm the date." in blocks[5]["elements"][0]["text"]
+    assert blocks[6]["elements"].pop()["value"] == "AP-0001|1|assign"
     assert blocks[6] == next(b for b in default if b.get("block_id") == "ap|AP-0001|1")
     assert "Open on dashboard" in blocks[-1]["elements"][0]["text"]
     full = cards.card_blocks(rec, 1, "view")

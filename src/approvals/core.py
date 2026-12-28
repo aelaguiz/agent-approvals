@@ -747,7 +747,7 @@ def press(rec, n, what, by, return_note=None):
     if what == "mine":
         return take_mine(rec, n, by)
     if what.startswith("hand:"):
-        return hand(rec, n, by, what[5:])
+        return hand(rec, n, by, what[5:], note=return_note)
     c = rec["versions"][n - 1]["card"] if 1 <= n <= len(rec["versions"]) else {}
     if what in ("approve", "decline"):
         return decide(rec, n, "approved" if what == "approve" else "declined", by=by)
@@ -970,6 +970,15 @@ def hand_warning_open(send, now):
     return local.isoweekday() in days and any(a <= local.time() < b for a, b in _work_spans(work, quiet))
 
 
+def full_day_deadline(start, person):
+    """The close of the first working window that gives this person a full working day after `start`."""
+    work, days = person.get("work", ["09:00", "18:00"]), person.get("days", WEEKDAYS)
+    zone, quiet = person.get("zone"), person.get("quiet")
+    day = datetime.combine(date(2000, 1, 1), time())
+    hours = sum((datetime.combine(day, b) - datetime.combine(day, a)).total_seconds() / 3600 for a, b in _work_spans(work, quiet))
+    return _snap_to_work_window_end(work_after(start, hours, work, days, zone, quiet), work, days, zone, quiet)
+
+
 def extend_card_deadline(rec, due):
     c = card(rec)
     hours = c.get("deadline_hours") or cards.TYPES[c["type"]]["hours"]
@@ -1076,7 +1085,7 @@ def held_over(rec):
     makers = c.get("deadline_hours") or rec.get("deadline_minutes")
     new_deadline = until.astimezone(deadline.tzinfo) if not makers and first <= deadline < end else None
     new_return = None
-    if cards.handed(rec):
+    if cards.handed(rec) and cards.also_on(rec, len(rec["versions"])).get("return_at"):
         return_at = store.parse(cards.also_on(rec, len(rec["versions"]))["return_at"])
         if first <= return_at < end and (not makers or deadline > until):
             new_return = until
@@ -1109,7 +1118,7 @@ ACTIVITY_EXTENSION_HOURS = 12
 
 def extend_hand_on_activity(rec, send, now=None):
     """Extend an active hand-off's return_at to at least 12 hours after the partner's latest activity."""
-    if not send or not send.get("handed") or send.get("returned_at") or send.get("handed_back_at"):
+    if not send or not send.get("handed") or send.get("returned_at") or send.get("handed_back_at") or cards.assigned(send):
         return False
     at = (now or store.now()).replace(microsecond=0)
     send["last_activity_at"] = store.iso(at)
@@ -1128,7 +1137,7 @@ def awaiting_hand_return(rec):
     """The current delivered hand-off, while it awaits the partner's decision."""
     if cards.handed(rec):
         send = cards.also_on(rec, len(rec["versions"]))
-        if not send.get("sent_at"):
+        if not send.get("sent_at") or cards.assigned(send):
             return None
         if send.get("last_activity_at"):
             return send if rec["status"] in ("pending", "question") else None
@@ -1203,20 +1212,65 @@ def add_hand(rec, n, by, person, *, hours=None, directive=None):
     return send
 
 
-def hand(rec, n, by, name, *, hours=None, directive=None):
+def add_assignment(rec, n, by, person, note=""):
+    """A named approver's card given to another approver. It stays theirs, so it has no return time, and it stays open
+    long enough to give them a full working day."""
+    now = store.now()
+    at = store.iso(now)
+    send = {"version": n, "name": person["name"], "user": person["user"], "why": "", "at": at, "send_after": None,
+            "handed": {"by": by, "at": at, **({"note": note} if note else {})}}
+    rec.setdefault("also", []).append(send)
+    end_sleep(rec)
+    deadline = store.parse(rec["deadline"])
+    rec["deadline"] = store.iso(max(deadline, full_day_deadline(now, person).astimezone(deadline.tzinfo)))
+    store.event(rec, "handed", version=n, name=send["name"], **({"text": note} if note else {}))
+    rec["card_dirty"] = True
+    return send
+
+
+def assign(rec, n, by, person, note=None):
+    note = " ".join((note or "").split())
+    if len(note) > cards.HANDOFF_NOTE_MAX:
+        return f"Keep the note to {cards.HANDOFF_NOTE_MAX} characters."
+    prior = cards.also_on(rec, n)
+    name, approver = person["name"], who(rec)
+    if cards.handed(rec) and prior["user"] == person["user"]:
+        return f"{name} already has this one."
+    send = add_assignment(rec, n, by, person, note)
+    if prior:
+        prior.update(closed_at=send["at"], closed_for=name)
+    when = cards.when(store.parse(send["at"]))
+    said = f' {approver}\'s note: "{note}".' if note else ""
+    enqueue(rec, "handed", f"{head(rec)} {approver} assigned this card to {name} ({when}).{said} "
+            f"It stays with {name}, and {name}'s answer counts as {approver}'s, for this card. "
+            f"With no answer by {cards.when(store.parse(rec['deadline']))}, it closes as before. Nothing to do or acknowledge.")
+    tell_deputy(rec, f"{approver} assigned it to {name} ({when}). It stays with {name}; there is nothing to call.")
+    return "ok"
+
+
+def tell_back(rec, name):
+    """The agent that asked was told who has an assigned card, so it is told when its approver has it again."""
+    enqueue(rec, "handed", f"{head(rec)} This card is back with {who(rec)} from {name} ({cards.when(store.now())}). "
+            "Nothing to do or acknowledge.")
+
+
+def hand(rec, n, by, name, *, hours=None, directive=None, note=None):
     target = config.card_target(rec)
     if by != target["approver"]:
         return f"Only {target['approver_name']} can decide approvals."
     bad = _check(rec, n)
     if bad:
         return bad
-    person = config.settings()["team"].get(name)
-    if rec.get("target") is not None or person is None:
+    named = rec.get("target") is not None
+    person = (config.assignees(rec) if named else config.settings()["team"]).get(name)
+    if person is None or named and directive:
         return "gone"
     if rec["status"] == "revising":
         return "It's back with its agent."
     if rec["status"] not in ("pending", "question"):
         return "already"
+    if named:
+        return assign(rec, n, by, person, note)
     if hours is not None and not valid_hand_hours(hours):
         return HAND_HOURS_ERROR
     prior = cards.also_on(rec, n)
@@ -1256,6 +1310,8 @@ def take_mine(rec, n, by, *, directive=None):
     provenance = {"via": "directive", **directive} if directive else {}
     store.event(rec, "mine", version=n, name=send["name"], **provenance)
     rec["card_dirty"] = True
+    if cards.assigned(send):
+        tell_back(rec, send["name"])
     if directive:
         tell_deputy(rec, f"{target['approver_name']} took this card back{directive_suffix(provenance)}. "
                     f"It waits on {target['approver_name']}.")
@@ -1444,6 +1500,8 @@ def hand_back(rec, n, by, note=None, require_hand=False):
     store.event(rec, "also_handed_back", version=n, name=send["name"], **({"text": note} if note else {}))
     rec["card_dirty"] = True
     name = send["name"]
+    if cards.assigned(send):
+        tell_back(rec, name)
     reason = f" as not {name}'s to answer" if not require_hand else ""
     why = f' Note: "{note}".' if note else ""
     tell_deputy(rec, f"{name} handed it back{reason} (button {said_in()}, {cards.when(now)}).{why} "

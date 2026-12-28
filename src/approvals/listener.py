@@ -296,7 +296,7 @@ class Listener:
         if user == target["approver"]:
             return None
         only = f"Only {target['approver_name']} can decide approvals."
-        if what in ("remove", "takeback", "mine", "sleep", "wake") or what.startswith("hand:"):
+        if what in ("remove", "takeback", "mine", "sleep", "wake", "assign") or what.startswith("hand:"):
             return only
         send = cards.also_on(rec, n)
         if n != len(rec["versions"]) and send and send["user"] == user and (send.get("sent_at") or send.get("handed")):
@@ -345,7 +345,7 @@ class Listener:
         refused = self.answer_refusal(rec, n, what, user)
         if refused:
             return lambda: slackapi.ephemeral(user, refused, thread_ts, channel_id=channel_id)
-        if what in ("change", "edit", "items", "send_to_approver") or what.endswith(":change"):
+        if what in ("change", "edit", "items", "send_to_approver", "assign") or what.endswith(":change"):
             return lambda: self.open_view(rid, n, what, trigger, user, thread_ts, channel_id, message_ts)
         r, follow_up = self.press(rec, n, what, user)
         if r != "ok":
@@ -417,8 +417,9 @@ class Listener:
                 return self.answer_refusal(r, n, what, user) or core.sleep(r, n, user, until), None
             if what == "wake":
                 return self.answer_refusal(r, n, what, user) or core.wake(r, n, user), None
-            return_note = words if what == "send_to_approver" else None
-            hand_action = what in ("notmine", "send_to_approver", "snooze_handoff")
+            handing = what.startswith("hand:")
+            return_note = words if what == "send_to_approver" or handing else None
+            hand_action = what in ("notmine", "send_to_approver", "snooze_handoff") or handing
             dm = core.conversation_send(r) if words and not hand_action and user == config.card_target(r)["approver"] else None
             result = self.answer_refusal(r, n, what, user) or core.press(r, n, what, by=user, return_note=return_note)
             if result == "ok" and words and not hand_action:
@@ -447,7 +448,7 @@ class Listener:
                 self.refresh_list()
 
             return r, after_hand_action
-        if words:
+        if words and not what.startswith("hand:"):
             name = core.answerer(rec, {"by": user, "version": n})
             return r, lambda: (self.after_submission(rid, "note", words, "dashboard:" + store.iso(), name, send),
                                self.refresh_list())
@@ -507,6 +508,8 @@ class Listener:
             view = cards.items_view(rec, n)
         elif what == "send_to_approver":
             view = cards.hand_back_view(rec, n)
+        elif what == "assign":
+            view = cards.assign_view(rec, n)
         else:
             view = cards.change_view(rec, n, int(what[1:].split(":")[0]) if what.startswith("p") else None)
         if what in ("edit", "items") and channel_id and (thread_ts or message_ts):
@@ -545,6 +548,9 @@ class Listener:
         first = next(iter(values), "words")
         rec = store.load(rid)
         what = self.hand_back_action(rec, what)
+        if what == "assign":
+            picked = ((values.get("person") or {}).get("person") or {}).get("selected_option") or {}
+            what = f"hand:{picked.get('value')}"
         refused = self.answer_refusal(rec, n, what, user)
         if refused:
             return {"response_action": "errors", "errors": {first: refused}}, None
@@ -566,7 +572,7 @@ class Listener:
         """A pop-up's answer saved, as (result, what follows it): the items he ticked, his own words, or his change,
         then the card redrawn and his words in the thread. The pod dashboard's Change and Edit the words come here
         too (`approvals press`)."""
-        if what == "send_to_approver":
+        if what == "send_to_approver" or what.startswith("hand:"):
             return self.press(rec, n, what, user, words=words)
         rid = rec["id"]
         if what == "items":
@@ -872,7 +878,7 @@ class Listener:
                 log.info("%s: reply from %s -> %s", rec["id"], name, kind)
                 if send:
                     try:
-                        copy = slackapi.note(rec["thread_ts"], f"💬 {cards.esc(name)} replied in a direct message:\n{cards.quoted(words)}",
+                        copy = slackapi.note(rec["thread_ts"], f"💬 {cards.esc(name)} replied {'on their copy' if cards.assigned(send) else 'in a direct message'}:\n{cards.quoted(words)}",
                                              **config.channel_args(rec))
                         # The reply's event keeps its copy's Slack id, so the pod dashboard draws the reply once.
                         def copied(r, ts=ts, kind=kind, copy=copy):
@@ -1017,7 +1023,8 @@ class Listener:
         index = rec["also"].index(send)
         try:
             if not core._not_callable(rec, n, send["at"]):
-                channel = slackapi.open_dm(send["user"])
+                channel = config.own_channel(send["user"]) if cards.assigned(send) else None
+                channel = channel or slackapi.open_dm(send["user"])
                 rec = store.load(rid)
                 if (n == len(rec["versions"]) and rec["also"][index] is cards.also_on(rec, n)
                         and not core._not_callable(rec, n, send["at"])):
@@ -2287,9 +2294,12 @@ class Listener:
                 self.stop.wait(30)
         else:
             return
+        def redraw(rec):
+            if cards.lacks_assign_view(rec):   # its pop-up is drawn by this write; the card then shows the button
+                rec["card_dirty"] = True
         for rid in sorted(lacking, reverse=True):
             try:
-                store.update(rid, lambda r: None)
+                store.update(rid, redraw)
             except store.StoreError as e:
                 log.warning("keeping %s's pop-ups failed: %s", rid, e)
         if lacking:

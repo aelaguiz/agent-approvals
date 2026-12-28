@@ -1611,10 +1611,15 @@ def cmd_revise(a):
         store.event(r, "revised", version=n)
         send = cards.also_on(r, n - 1)
         if not new_round and send and send.get("handed") and not (send.get("returned_at") or send.get("handed_back_at")):
-            person = next(p for p in config.settings()["team"].values() if p["user"] == send["user"])
             handed = send["handed"]
-            directive = {k: handed[k] for k in ("actor", "directive", "reason") if k in handed}
-            core.add_hand(r, n, handed["by"], person, hours=handed.get("hours"), directive=directive)
+            if cards.assigned(send):
+                person = next((p for p in config.assignees(r).values() if p["user"] == send["user"]), None)
+                if person:
+                    core.add_assignment(r, n, handed["by"], person, handed.get("note"))
+            else:
+                person = next(p for p in config.settings()["team"].values() if p["user"] == send["user"])
+                directive = {k: handed[k] for k in ("actor", "directive", "reason") if k in handed}
+                core.add_hand(r, n, handed["by"], person, hours=handed.get("hours"), directive=directive)
         author = r["versions"][n - 1].get("author") or r["agent"]
         core.tell_reviewer(r, f"{author} posted v{n}" + (f' ("{core.one_line(card["changes"])}")' if card.get("changes") else "")
                               + f". If it changes your read, post it with `approvals note {r['id']} --file <note.md>`.",
@@ -2366,7 +2371,8 @@ def _happened(rec):
         elif k == "also_handed_back":
             out.append(f"{at}  {e['name']} handed v{e['version']} back to {who}")
         elif k == "handed":
-            out.append(f"{at}  {who} handed v{e['version']} to {e['name']}, back to him {_stamp(e['return_at'])} if unanswered")
+            out.append(f"{at}  {who} handed v{e['version']} to {e['name']}, back to him {_stamp(e['return_at'])} if unanswered"
+                       if e.get("return_at") else f"{at}  {who} assigned v{e['version']} to {e['name']}{said}")
         elif k == "returned":
             out.append(f"{at}  back with {who}: {e['name']} hadn't answered")
         elif k == "mine":

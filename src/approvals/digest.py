@@ -95,8 +95,9 @@ def by_leader(records):
 
 
 def _goes_back(rec, send):
-    """When a handed card stops waiting on whoever has it: it goes back to its approver, or closes if that's sooner."""
-    return min(store.parse(send["return_at"]), store.parse(rec["deadline"]))
+    """When a handed card stops waiting on whoever has it: it goes back to its approver, or closes if that's sooner.
+    An assigned card only closes."""
+    return min(store.parse(t) for t in (send.get("return_at"), rec["deadline"]) if t)
 
 
 def _in_workspace(rec):
@@ -167,7 +168,7 @@ def _outcome(rec, day):
     """What happened to a card that no longer waits on the approver."""
     if cards.handed(rec):
         send = cards.also_on(rec, len(rec["versions"]))
-        return f"⏳ You handed it to {cards.esc(send['name'])}, {_at(store.parse(send['at']), day)}"
+        return f"⏳ You {'assigned' if cards.assigned(send) else 'handed'} it to {cards.esc(send['name'])}, {_at(store.parse(send['at']), day)}"
     if _put_off(rec, day):
         until = cards.local(store.parse(rec["sleep"]["until"]))
         return f"💤 You put it off until {until:%b} {until.day}"
@@ -259,7 +260,7 @@ def _line(rec, day, detail=None, team=False, *, dashboard_links=False):
             detail += f" · *yes needed by {_at(by, day)}*"
         if response := cards.responded(rec, send):
             detail += f" · {name} responded {_at(store.parse(response['at']), day)}"
-        else:
+        elif not cards.assigned(send):
             detail += f" · back to you {_at(store.parse(send['return_at']), day)}"
         return [cards.md(f"{emoji} {link}  *{_title(rec)}*"), cards.ctx(f"{owner_prefix}{detail}{rlink_suffix}"), _buttons(rec)]
     if team or (detail is None and not _on_list(rec, day)):
@@ -288,7 +289,10 @@ def _handed_line(rec, target, day):
     link = f"<{slackapi.message_url(send['ts'], channel_id=send['channel'])}|{rec['id']}>" if send.get("ts") else rec["id"]
     emoji = cards.kind_mark(rec["versions"][-1]["card"])
     if held and held[0] == target:
-        detail = f"since {_at(store.parse(send['at']), day)} · back to {by} {_at(_goes_back(rec, send), day)}"
+        since, ends = _at(store.parse(send["at"]), day), _at(_goes_back(rec, send), day)
+        detail = f"from {by} since {since} · expires {ends}" if cards.assigned(send) else f"since {since} · back to {by} {ends}"
+        if note := send["handed"].get("note"):
+            detail += f"\n{by}'s note: {cards.esc(note)}"
         return [cards.md(f"{emoji} {link}  *{_title(rec)}*"), cards.ctx(detail)]
     return [cards.md(f"{emoji} ~{link}  {_title(rec)}~"), cards.ctx("No longer waiting on you")]
 
@@ -573,6 +577,8 @@ def _team_outcome(rec, send):
     if rec["status"] == "expired":
         return "⌛ no answer by its deadline"
     if cards.handed(rec) and cards.also_on(rec, n) is send and not cards.responded(rec, send):
+        if cards.assigned(send):
+            return f"⏳ with {cards.esc(send['name'])}"
         return f"⏳ with {cards.esc(send['name'])}, back to you {cards.when(store.parse(send['return_at']))}"
     return "⏳ still open"
 
