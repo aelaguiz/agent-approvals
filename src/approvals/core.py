@@ -232,7 +232,20 @@ def ensure_submitted(rec):
     return changed
 
 
+def sort_it(rec):
+    """What the deputy of an approver whose list has groups of its own is asked besides their call."""
+    groups = config.card_target(rec).get("list_groups")
+    if not groups or rec.get("list_group") in groups:
+        return ""
+    return (f" Also sort it for {who(rec)}'s list with `approvals sort \"<group>\" {rec['id']}`, whichever you call. "
+            f"The groups: {'; '.join(groups)}. Unsorted, it shows under Other.")
+
+
 def make_your_call(rec):
+    return _make_your_call(rec) + sort_it(rec)
+
+
+def _make_your_call(rec):
     rid = rec["id"]
     n = len(rec["versions"])
     if appointed_deputy(store.deputy(rec.get("target"))):

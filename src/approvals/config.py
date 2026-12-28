@@ -161,8 +161,11 @@ def lists():
                 settings_file = file_settings()
                 for name, person in (held.get("approvers") or {}).items():
                     local = (settings_file.get("approvers") or {}).get(name) or {}
-                    if local.get("approver") == person["approver"] and local.get("compact_layout") is True:
-                        person["compact_layout"] = True
+                    if local.get("approver") == person["approver"]:
+                        if local.get("compact_layout") is True:
+                            person["compact_layout"] = True
+                        if local.get("list_groups"):
+                            person["list_groups"] = local["list_groups"]
                 for name, local in (settings_file.get("team") or {}).items():
                     person = held["team"].get(name)
                     if person and local.get("user") == person["user"] and "remind_open" in local:
