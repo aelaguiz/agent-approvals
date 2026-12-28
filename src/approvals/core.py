@@ -492,8 +492,9 @@ def msg_offer(rec, choice):
     t = cards.when(store.now())
     if choice == "stop":
         return (f'{head(rec)} {who(rec)} answered your offer ("{c["offer"]}") with "Stop asking for these" ({t}). '
-                f'{ack_step(rec, "what you will stop asking for")} Then record it as a standing exception in your own rules, with today\'s date and '
-                f'exactly what it covers, and from now on do that kind without a card. Anything outside it still gets a card.')
+                f'{ack_step(rec, "what you will stop asking for")} Then record it on your role\'s page in the words they gave, with today\'s date and '
+                f'exactly what it covers (with no role page, on the procedure those cards come from), and from now on do that kind without '
+                f'a card. Anything outside it still gets a card.')
     return (f'{head(rec)} {who(rec)} answered your offer ("{c["offer"]}") with "Keep asking" ({t}). '
             f'{ack_step(rec, "that you will keep asking")} Keep sending a card for each one.')
 
