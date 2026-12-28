@@ -248,8 +248,7 @@ def _line(rec, day, detail=None, team=False, *, dashboard_links=False):
     emoji = cards.kind_mark(rec["versions"][-1]["card"])
     owner = cards.owner_line(rec, visual=True)
     owner_prefix = f"{owner}\n" if owner else ""
-    ts = core.card_ts(rec) if any(v.get("reopen_kind") for v in rec["versions"]) else rec["thread_ts"]
-    link = f"<{slackapi.message_url(ts, **config.channel_args(rec))}|{rec['id']}>"
+    link = f"<{slackapi.message_url(core.live_ts(rec), **config.channel_args(rec))}|{rec['id']}>"
     rlink = cards.review_link(rec) if dashboard_links else None
     rlink_suffix = f" · {rlink}" if rlink else ""
     if team and cards.handed(rec):
@@ -388,6 +387,188 @@ def render(st, records):
     return top + [cards.ctx(sub)] + body, f"{mention}{icon} {headline}", content
 
 
+# ---------- a list in the approver's own groups ----------
+#
+# An approver whose settings name `list_groups` gets every waiting card under those headings, over as many messages as
+# that takes. What each message ("page") lists, and in what order, is settled when the list is posted, so a line never
+# moves while they work down it. A page is {"ts", "content", "sections": [[heading, [card ids]], ...]}.
+
+OTHER, TEAM, CLOSED = "Other", "⏳ With your team", "⏰ Closed with no answer since the last list"
+
+
+def _stays(rec, st, day):
+    """Still waiting on the approver whose list this is, whether it's their own card or one handed to them."""
+    if rec.get("target") != st.get("target"):
+        held = held_by(rec)
+        return bool(held) and held[0] == st.get("target")
+    return _on_list(rec, day)
+
+
+def _ends(rec, st):
+    """What a card is sorted by: when it's due, or when a card handed to this approver goes back or closes."""
+    held = held_by(rec) if rec.get("target") != st.get("target") else None
+    return _goes_back(rec, held[1]) if held else _due(rec)
+
+
+def _short(rec, st, heading, day):
+    """A card in two blocks instead of three: its line with its gray line under it, then its buttons."""
+    links = bool(st.get("dashboard_links")) and cards.waiting_queue_url() is not None
+    if rec.get("target") != st.get("target"):
+        line = _handed_line(rec, st.get("target"), day)
+    elif heading == TEAM and not _on_list(rec, day):
+        line = _line(rec, day, team=True, dashboard_links=links)
+    elif heading == CLOSED and rec["status"] == "expired":
+        closed = _last(rec, "expired") or store.parse(rec["deadline"])
+        line = _line(rec, day, f"closed {_at(closed, day)}", dashboard_links=links)
+    else:
+        line = _line(rec, day, dashboard_links=links)
+    mark = ""
+    if _stays(rec, st, day):
+        due = cards.local(_ends(rec, st)).date()
+        mark = "🔴 " if due <= day else "🟡 " if due == day + timedelta(days=1) else ""
+    detail, owner = line[1]["elements"][0]["text"], cards.owner_line(rec, visual=True)
+    if owner and detail.startswith(owner + "\n"):   # one line on a phone, not two
+        first, *rest = detail[len(owner) + 1:].split("\n")
+        detail = "\n".join([f"{first} · {owner}", *rest])
+    return [cards.md(f"{line[0]['text']['text']}\n{mark}{detail}")] + line[2:]
+
+
+def _lay_out(st, records, groups):
+    """The pages of a new list: a group stays in one message when it fits in one."""
+    by_id = {r["id"]: r for r in records}
+    waiting_ids = st["listed"] + st.get("handed", [])
+    sections = [(g, sorted((by_id[i] for i in waiting_ids if by_id[i].get("list_group") == g), key=lambda r: _ends(r, st)))
+                for g in groups]
+    sections.append((OTHER, sorted((by_id[i] for i in waiting_ids if by_id[i].get("list_group") not in groups),
+                                   key=lambda r: _ends(r, st))))
+    sections += [(TEAM, sorted((by_id[i] for i in st["team"]), key=_due)),
+                 (CLOSED, sorted((by_id[i] for i in st["closed"]), key=_due))]
+    pages = [{"ts": None, "sections": []}]
+    for heading, recs in sections:
+        if not recs:
+            continue
+        here = pages[-1]["sections"]
+        if here and not _fits(here + [[heading, recs]]) and _fits([[heading, recs]]):
+            here = []
+            pages.append({"ts": None, "sections": here})
+        here.append([heading, []])
+        for r in recs:
+            here[-1][1].append(r["id"])
+            if not _fits(here):
+                here[-1][1].pop()
+                if not here[-1][1]:
+                    here.pop()
+                here = [[heading, [r["id"]]]]
+                pages.append({"ts": None, "sections": here})
+    return pages
+
+
+def _fits(sections):
+    """Whether these fit in one message, at two blocks a card, since a crossed-off one can come back with its buttons.
+    Five blocks are kept for the test line, the headline, its two gray lines and the last line."""
+    return sum(1 + 2 * len(some) for _, some in sections) <= cards.BLOCKS_MAX - 5
+
+
+def _take_back(st, records):
+    """Cards under With your team or Closed that wait on the approver again leave those headings: their ids."""
+    day = datetime.fromisoformat(st["date"]).date()
+    again = {r["id"] for r in records if _stays(r, st, day)}
+    back = []
+    for page in st["pages"]:
+        for heading, ids in page["sections"]:
+            if heading in (TEAM, CLOSED):
+                back += [i for i in ids if i in again]
+                ids[:] = [i for i in ids if i not in again]
+        page["sections"] = [s for s in page["sections"] if s[1]]
+    return back
+
+
+def _add_late(st, rec, groups):
+    """A card that joins a posted list goes at its end: under its heading if the last message has it."""
+    heading = rec.get("list_group") if rec.get("list_group") in groups else OTHER
+    here = st["pages"][-1]["sections"]
+    ids = next((ids for h, ids in here if h == heading), None)
+    if ids is None:
+        ids = []
+        here.append([heading, ids])
+    ids.append(rec["id"])
+    if not _fits(here):
+        ids.pop()
+        if not ids:
+            here.pop()
+        st["pages"].append({"ts": None, "sections": [[heading, [rec["id"]]]]})
+
+
+def render_pages(st, records):
+    """Each message of a grouped list: its blocks, notification text and content hash, as render gives for one."""
+    day = datetime.fromisoformat(st["date"]).date()
+    by_id = {r["id"]: r for r in records}
+    ids = {}   # each heading's cards, over every message
+    for page in st["pages"]:
+        for heading, some in page["sections"]:
+            ids.setdefault(heading, []).extend(i for i in some if i in by_id)
+    left = {h: sum(_stays(by_id[i], st, day) for i in some) for h, some in ids.items()}
+    still = sum(left.values())
+    asked_for = sum(len(some) for h, some in ids.items() if h not in (TEAM, CLOSED))
+    if still:
+        headline = f"{still} card{' is' if still == 1 else 's are'} waiting on you"
+    elif asked_for:
+        headline = f"Nothing left waiting on you: all {asked_for} are answered or closed"
+    else:
+        headline = "Nothing is waiting on you"
+    icon = "📋" if st.get("asked") else "☀️"
+    mention = f"<@{config.target(st.get('target'))['approver']}> " if ids and not st.get("asked") else ""
+    counts = " · ".join(f"{h} {n}" for h, n in left.items() if n and h not in (TEAM, CLOSED))
+    sub = day.strftime("%A, %b ") + str(day.day) + (" · soonest deadline first in each group" if still else "")
+    if (qurl := cards.waiting_queue_url() if st.get("dashboard_links") else None) and still:
+        sub += f" · <{qurl}|Open all waiting on dashboard>"
+    out, seen = [], set()
+    for k, page in enumerate(st["pages"]):
+        body = []
+        for heading, some in page["sections"]:
+            n, w = len(ids[heading]), left[heading]
+            count = n if heading in (TEAM, CLOSED) or w == n else f"{w} of {n} left" if w else f"all {n} answered or closed"
+            body.append(cards.md(f"*{heading}* · {count}" + (" _(continued)_" if heading in seen else "")))
+            seen.add(heading)
+            for i in some:
+                if i in by_id:
+                    body += _short(by_id[i], st, heading, day)
+        if k and not body:   # Slack refuses a message with nothing in it
+            body.append(cards.ctx("These cards are waiting on you again, in the last message."))
+        if ids and k == len(st["pages"]) - 1:
+            body.append(cards.ctx("Approve, Deny or Remove answers a card right here; tap its number to read it first. "
+                                  "Each line crosses off when you answer it."))
+        top, stamp, text = [], [], f"{icon} {', '.join(h for h, _ in page['sections'])}"
+        if k == 0:
+            if config.is_test_run():
+                top.append(cards.ctx("🧪 *TEST list.* It covers TEST cards only and gets deleted after testing."))
+            top.append(cards.md(f"{mention}{icon} *{headline}*"))
+            if counts:
+                top.append(cards.ctx(cards.esc(counts)))
+            text = f"{mention}{icon} {headline}"
+            stamp = [cards.ctx(sub + (f" · updated {_at(store.parse(st['updated_at']), day)}" if st.get("updated_at") else ""))]
+        content = hashlib.sha256(json.dumps(top + [sub] + body, sort_keys=True).encode()).hexdigest()
+        out.append((top + stamp + body, text, content))
+    return out
+
+
+def _put_pages(st, records, target, sender=None, first_only=False, **kw):
+    """Post the messages Slack doesn't have yet and edit those that changed, saving after each so a failure is picked
+    up where it stopped."""
+    for page, (blocks, text, content) in zip(st["pages"], render_pages(st, records)):
+        if page["ts"] is None:
+            page["ts"] = slackapi.post(blocks, text, **({"sender": sender} if sender else {}), **kw)
+        elif content != page["content"]:
+            slackapi.update(page["ts"], blocks, text, **kw)
+        else:
+            continue
+        page["content"] = content
+        st["ts"] = st["pages"][0]["ts"]
+        _save_state(st, target)
+        if first_only:
+            return
+
+
 def tick(now=None, asked=False, target=None):
     """Post the morning list once it's due, or a fresh list when the approver asked for one; otherwise keep the
     newest list current. Called every few seconds, and right after a button press so its line crosses off at once.
@@ -433,17 +614,27 @@ def _tick(now, asked, target=None):
             new["handed"] = [r["id"] for r in came]
         if cards.waiting_queue_url() is not None:
             new["dashboard_links"] = True
-        blocks, text, content = render(new, records + came)
         sender = config.settings().get("list_as")
         sender = config.sender(sender, "list_as") if sender is not None else None
-        new["ts"] = slackapi.post(blocks, text, sender=sender, **kw) if sender else slackapi.post(blocks, text, **kw)
-        new["content"] = content
-        _save_state(new, target) if target is not None else _save_state(new)
-        _rendered[key] = (settings_key, new)
+        if groups := selected.get("list_groups"):
+            new["pages"] = _lay_out(new, records + came, groups)
+            _put_pages(new, records + came, target, sender, first_only=True, **kw)
+        else:
+            blocks, text, content = render(new, records + came)
+            new["ts"] = slackapi.post(blocks, text, sender=sender, **kw) if sender else slackapi.post(blocks, text, **kw)
+            new["content"] = content
+            _save_state(new, target) if target is not None else _save_state(new)
+            _rendered[key] = (settings_key, new)
         log.info("%s posted: %d waiting, %d closed with no answer", "morning list" if morning else "list asked for",
                  len(new["listed"]), len(new["closed"]))
         if st:
             _retire(st, new, **kw)
+        if new.get("pages"):
+            try:
+                _put_pages(new, records + came, target, sender, **kw)
+                _rendered[key] = (settings_key, new)
+            except Exception as e:
+                log.warning("the rest of the list wasn't posted, the next sweep will retry: %s", e)
         if morning:
             try:
                 summary_records = [r for r in all_records if _in_workspace(r) and r.get("target") == target]
@@ -465,6 +656,19 @@ def _tick(now, asked, target=None):
     if new_here := [r["id"] for r in came if r["id"] not in st.get("handed", [])]:
         st["handed"] = st.get("handed", []) + new_here
     records += [r for r in all_records if r["id"] in st.get("handed", []) and r.get("target") != target]
+    if st.get("pages"):
+        late = added + new_here + _take_back(st, records)
+        on = {i for page in st["pages"] for _, ids in page["sections"] for i in ids}
+        for r in records:
+            if r["id"] in late and r["id"] not in on:
+                _add_late(st, r, selected.get("list_groups") or [])
+        if any(p["ts"] is None or p["content"] != content for p, (_, _, content) in zip(st["pages"], render_pages(st, records))):
+            st["updated_at"] = store.iso(now)
+            sender = config.settings().get("list_as")
+            _put_pages(st, records, target, config.sender(sender, "list_as") if sender else None, **kw)
+            log.info("list of %s updated", st["posted_at"])
+        _rendered[key] = (settings_key, st)
+        return
     _, _, content = render(st, records)
     if content == st.get("content"):
         _rendered[key] = (settings_key, st)
@@ -486,6 +690,12 @@ def _retire(old, new, **kw):
         slackapi.update(old["ts"], [cards.ctx(text)], text, **kw)
     except Exception as e:
         log.warning("couldn't shrink the replaced list %s: %s", old["ts"], e)
+    for page in (old.get("pages") or [])[1:]:   # one line says it for the whole list
+        if page["ts"]:
+            try:
+                slackapi.delete(page["ts"], **kw)
+            except Exception as e:
+                log.warning("couldn't take down the replaced list's message %s: %s", page["ts"], e)
 
 
 # ---------- the deputy's summary ----------

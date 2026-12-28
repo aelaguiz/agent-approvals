@@ -1897,6 +1897,32 @@ def cmd_status(a):
                                           " and keeps it off the approver's morning list until a later line." if a.text and kind == "waiting" else "."))
 
 
+def cmd_sort(a):
+    """Only the approver's own list reads it: nothing is posted or redrawn, and the card's versions stay as they are."""
+    from . import digest
+    recs = [store.load(rid) for rid in a.ids]
+    clear = a.group.strip().casefold() == "none"
+    chosen = {}
+    for rec in recs:   # all are checked before any is saved
+        held = digest.held_by(rec)   # assigned to another approver, it's on that approver's list
+        target = config.target(held[0]) if held else config.card_target(rec)
+        groups = target.get("list_groups") or []
+        if not groups:
+            _die(f"{rec['id']}: {target['approver_name']}'s list has no groups of its own. Nothing was sorted.")
+        chosen[rec["id"]] = None if clear else next((g for g in groups if g.casefold() == a.group.strip().casefold()), None)
+        if not clear and not chosen[rec["id"]]:
+            _die(f"{target['approver_name']}'s list has no group {a.group!r}. Nothing was sorted. The groups: {'; '.join(groups)}.")
+
+    for rid, group in chosen.items():
+        def put(rec):
+            if group:
+                rec["list_group"] = group
+            else:
+                rec.pop("list_group", None)
+        store.update(rid, put)
+        print(f"{rid}: under {group or 'Other'} from the approver's next list.")
+
+
 def _row(rec, part):
     return core.row(rec, part)
 
@@ -2627,8 +2653,12 @@ def cmd_show(a):
         v["card"] = dict(v.get("card") or {}, continues=prior)
     out = {"id": rec["id"]}
     if url := cards.record_address(rec["id"]):
-        # Agents send people whatever "link" holds, so it's the card's page. The Slack thread gets a name of its own.
-        out.update(link=url, slack_thread=rec.get("link"))
+        # Agents send people whatever "link" holds, so it's the card's page. The Slack thread gets a name of its own,
+        # and opens the message that can be answered now: on a card asked again, not the first, which says it expired.
+        thread = rec.get("link")
+        if thread and rec.get("thread_ts") and (ts := core.live_ts(rec)) != rec["thread_ts"]:
+            thread = f"{thread.rsplit('/p', 1)[0]}/p{ts.replace('.', '')}"
+        out.update(link=url, slack_thread=thread)
     out["approved_by"] = core.approved_by_text(rec)
     if note := core.put_off(rec):
         out["put_off"] = note
@@ -2970,6 +3000,11 @@ def main(argv=None):
     s.add_argument("--yes-by", metavar="WHEN", help="when you need the yes, if that's before the card closes, e.g. '2026-12-24 12:00' (workspace time); the approver's morning list goes by it. 'none' takes it off")
     s.set_defaults(fn=cmd_status)
 
+    s = sub.add_parser("sort", help="put cards under one of their approver's own list groups; the next list shows it")
+    s.add_argument("group", help="the group's name as the approver's list has it, or none to take the cards out of one")
+    s.add_argument("ids", nargs="+", metavar="id")
+    s.set_defaults(fn=cmd_sort)
+
     s = sub.add_parser("inbox", help="answers waiting for you")
     s.add_argument("--agent")
     s.add_argument("--all", action="store_true")
@@ -3099,7 +3134,7 @@ def main(argv=None):
                 f"Pass them quoted, approvals {a.cmd} {a.id} '<your line>', or from a file, "
                 f"approvals {a.cmd} {a.id} \"$(cat FILE)\"")
     if not os.environ.get("APPROVALS_HOME"):   # the services and tests name their folder
-        rid = getattr(a, "id", None) or (getattr(a, "only", None) or [None])[0]
+        rid = getattr(a, "id", None) or (getattr(a, "only", None) or getattr(a, "ids", None) or [None])[0]
         try:
             config.use(config.choose(rid))
         except config.ConfigError as e:

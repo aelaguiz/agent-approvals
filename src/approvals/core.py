@@ -232,7 +232,20 @@ def ensure_submitted(rec):
     return changed
 
 
+def sort_it(rec):
+    """What the deputy of an approver whose list has groups of its own is asked besides their call."""
+    groups = config.card_target(rec).get("list_groups")
+    if not groups or rec.get("list_group") in groups:
+        return ""
+    return (f" Also sort it for {who(rec)}'s list with `approvals sort \"<group>\" {rec['id']}`, whichever you call. "
+            f"The groups: {'; '.join(groups)}. Unsorted, it shows under Other.")
+
+
 def make_your_call(rec):
+    return _make_your_call(rec) + sort_it(rec)
+
+
+def _make_your_call(rec):
     rid = rec["id"]
     n = len(rec["versions"])
     if appointed_deputy(store.deputy(rec.get("target"))):
@@ -543,6 +556,12 @@ def _check(rec, n):
 
 def card_ts(rec):
     return rec["versions"][-1].get("copy_ts") or rec["thread_ts"]
+
+
+def live_ts(rec):
+    """The message a link to the card opens: the first one, or the newest once the card was asked again, since the
+    first then still says how the last round ended."""
+    return card_ts(rec) if any(v.get("reopen_kind") for v in rec["versions"]) else rec["thread_ts"]
 
 
 def decide(rec, n, verdict, by, where="button", words=None, choice=None, items=None, edited=None, again=False, tell=False,
