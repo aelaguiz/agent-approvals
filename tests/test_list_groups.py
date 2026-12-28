@@ -114,15 +114,44 @@ def test_a_new_list_leaves_one_line_of_the_old_one(slack):
     assert len(live) == 3 and sum("Replaced by" in text_of(b) for b in live.values()) == 1
 
 
+@pytest.mark.parametrize("others", [0, 22])   # 22: the closed card is alone in the last message
+def test_a_closed_card_asked_again_leaves_the_closed_heading(slack, others):
+    live, _ = slack
+    for n in range(2, 2 + others):
+        mine(n, "Green")
+    rec = mine(1, "Red", status="expired", events=[{"kind": "expired", "at": store.iso(MON_8AM - timedelta(hours=1))}])
+    digest.tick(MON_8AM, target="first")
+    assert "Closed with no answer" in all_text(live)
+    rec.update(status="pending", versions=rec["versions"] + [{"n": 2, "card": {"type": "creative"}, "reopen_kind": "revision"}])
+    store.save(rec)
+    digest.tick(MON_8AM + timedelta(minutes=1), target="first")
+    text = all_text(live)
+    assert "Closed with no answer" not in text and "AP-0001" in text[text.index("*Red* · 1"):] and text.count("AP-0001") == 1
+
+
+def test_a_card_a_teammate_hands_back_returns_to_its_heading(slack):
+    live, _ = slack
+    rec = mine(1, "Red")
+    rec["also"] = [{"user": "USECOND", "name": "Second", "version": 1, "at": store.iso(MON_8AM), "sent_at": store.iso(MON_8AM),
+                    "return_at": None, "handed": {"by": "UFIRST", "assigned": True}}]
+    store.save(rec)
+    digest.tick(MON_8AM, target="first")
+    assert "With your team" in all_text(live)
+    rec["also"][0]["handed_back_at"] = store.iso(MON_8AM)
+    store.save(rec)
+    digest.tick(MON_8AM + timedelta(minutes=1), target="first")
+    assert "With your team" not in all_text(live) and "*Red* · 1" in all_text(live)
+
+
 def test_a_card_another_approver_assigned_is_under_its_heading_even_when_it_comes_late(slack):
     live, _ = slack
     mine(1, "Red")
     digest.tick(MON_8AM, target="first")
-    rec = mine(2, "Green", target="second")
+    rec = mine(2, target="second")
     rec["also"] = [{"user": "UFIRST", "name": "First", "version": 1, "at": store.iso(MON_8AM), "sent_at": store.iso(MON_8AM),
                     "ts": "9.9", "channel": "CFIRST", "return_at": None, "handed": {"by": "USECOND", "assigned": True}}]
     store.save(rec)
-    assert digest.held_by(rec)[0] == "first"
+    cli.main(["sort", "Green", "AP-0002"])
     digest.tick(MON_8AM + timedelta(minutes=1), target="first")
     text = all_text(live)
     assert "2 cards are waiting on you" in text and "AP-0002" in text[text.index("*Green* · 1"):]

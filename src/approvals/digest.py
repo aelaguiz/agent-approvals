@@ -470,6 +470,20 @@ def _fits(sections):
     return sum(1 + 2 * len(some) for _, some in sections) <= cards.BLOCKS_MAX - 5
 
 
+def _take_back(st, records):
+    """Cards under With your team or Closed that wait on the approver again leave those headings: their ids."""
+    day = datetime.fromisoformat(st["date"]).date()
+    again = {r["id"] for r in records if _stays(r, st, day)}
+    back = []
+    for page in st["pages"]:
+        for heading, ids in page["sections"]:
+            if heading in (TEAM, CLOSED):
+                back += [i for i in ids if i in again]
+                ids[:] = [i for i in ids if i not in again]
+        page["sections"] = [s for s in page["sections"] if s[1]]
+    return back
+
+
 def _add_late(st, rec, groups):
     """A card that joins a posted list goes at its end: under its heading if the last message has it."""
     heading = rec.get("list_group") if rec.get("list_group") in groups else OTHER
@@ -520,6 +534,8 @@ def render_pages(st, records):
             for i in some:
                 if i in by_id:
                     body += _short(by_id[i], st, heading, day)
+        if k and not body:   # Slack refuses a message with nothing in it
+            body.append(cards.ctx("These cards are waiting on you again, in the last message."))
         if ids and k == len(st["pages"]) - 1:
             body.append(cards.ctx("Approve, Deny or Remove answers a card right here; tap its number to read it first. "
                                   "Each line crosses off when you answer it."))
@@ -642,9 +658,10 @@ def _tick(now, asked, target=None):
         st["handed"] = st.get("handed", []) + new_here
     records += [r for r in all_records if r["id"] in st.get("handed", []) and r.get("target") != target]
     if st.get("pages"):
+        late = added + new_here + _take_back(st, records)
         on = {i for page in st["pages"] for _, ids in page["sections"] for i in ids}
         for r in records:
-            if r["id"] in added + new_here and r["id"] not in on:
+            if r["id"] in late and r["id"] not in on:
                 _add_late(st, r, selected.get("list_groups") or [])
         if any(p["ts"] is None or p["content"] != content for p, (_, _, content) in zip(st["pages"], render_pages(st, records))):
             st["updated_at"] = store.iso(now)

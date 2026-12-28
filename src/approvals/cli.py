@@ -1899,11 +1899,13 @@ def cmd_status(a):
 
 def cmd_sort(a):
     """Only the approver's own list reads it: nothing is posted or redrawn, and the card's versions stay as they are."""
+    from . import digest
     recs = [store.load(rid) for rid in a.ids]
     clear = a.group.strip().casefold() == "none"
     chosen = {}
     for rec in recs:   # all are checked before any is saved
-        target = config.card_target(rec)
+        held = digest.held_by(rec)   # assigned to another approver, it's on that approver's list
+        target = config.target(held[0]) if held else config.card_target(rec)
         groups = target.get("list_groups") or []
         if not groups:
             _die(f"{rec['id']}: {target['approver_name']}'s list has no groups of its own. Nothing was sorted.")
