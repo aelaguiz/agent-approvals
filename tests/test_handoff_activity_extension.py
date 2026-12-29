@@ -82,3 +82,34 @@ def test_explicit_take_mine_overrides_active_12h_extension_immediately(team, sla
     assert store.update(RID, lambda r: core.take_mine(r, 1, APPROVER)) == "ok"
     rec, _ = latest()
     assert not cards.handed(rec)
+
+
+def test_partner_replies_on_a_handed_card_send_the_asker_one_notice(team, slack, monkeypatch):
+    _hand_and_deliver()
+    store.update(RID, lambda r: core.take_replies(r, [("2.0", "Yes, go."), ("2.1", "Start today.")], by=USER))
+    rec, _ = latest()
+    assert rec["events"][-1]["kind"] == "handoff_extended"
+    [item] = [i for i in rec["outbox"] if i["kind"] == "feedback" and not i.get("to")]
+    assert "Yes, go." in item["text"] and "Start today." in item["text"]
+
+    # Pod Base takes the notice only when it names the reply; the hub then keeps it as received until it's answered.
+    key, sent = f"{RID}:{item['ref']}", []
+    route = {"continuing": True, "state": "ready", "ref": item["ref"]}
+
+    def submit(items):
+        taken = [i for i in items if core.process_comment_event(store.load(i["card"]), item)]
+        sent.extend(taken)
+        if taken:
+            route.update(state="received", receipt=41)
+        return {key: dict(route)} if taken else {}
+
+    monkeypatch.setattr(store, "decision_routes", lambda items, **kw: {key: dict(route)} if items else {})
+    monkeypatch.setattr(store, "submit_process_notices", submit)
+    hub = listener.Listener()
+    hub.deliver_due()
+    hub.deliver_due()
+    assert sent == [{"card": RID, "ref": item["ref"]}]
+    rec, _ = latest()
+    [item] = [i for i in rec["outbox"] if i["ref"] == item["ref"]]
+    assert core.process_comment_event(rec, item)["text"] == "Start today."
+    assert core.awaiting_reply(rec, item)
