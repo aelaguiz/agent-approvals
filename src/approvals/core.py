@@ -1668,6 +1668,7 @@ def take_replies(rec, replies, react_ts=None, by=None, pictures=(), comment_vers
         store.event(rec, kind, text=t, ts=ts, via=via, version=n,
                     **({"actor": by} if by else {}), **({"by": by} if member else {}),
                     **({"pictures": list(pictures)} if pictures else {}))
+    reply_event = len(rec["events"]) - 1   # a hand-off's extension is saved after it
     late = kind != "comment" and rec["status"] == "expired"
     if kind != "comment":
         if rec["status"] == "expired":
@@ -1687,7 +1688,7 @@ def take_replies(rec, replies, react_ts=None, by=None, pictures=(), comment_vers
         cmds = ", ".join(f"open with `pd picture {p.rsplit('/', 1)[-1]}`" for p in pictures)
         message += f" With it, {len(pictures)} picture{'s' if len(pictures) > 1 else ''} of his: {cmds}"
     enqueue(rec, kind, message, react_ts=last_ts, member=member, by=by,
-            decision_event=len(rec["events"]) - 1)
+            decision_event=reply_event)
     if conversation_only:
         return kind
     said = " / ".join(f'"{one_line(x)}"' for x in texts)
