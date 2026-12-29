@@ -2054,6 +2054,28 @@ def test_an_answer_pod_base_cannot_place_raises_one_alarm(hub, record, slack, mo
         assert not said
         route.pop("receipt", None)
         route["state"] = "unresolved"
+
+    # Pod Base sends it after the sweep read the route, before the hub saves the receipt.
+    hub.deliver_due()
+    route.update(state="handled", receipt=41)
+    hub.alarm()
+    assert not said
+    # The hub saves the receipt while the alarm is writing.
+    route.pop("receipt")
+    route["state"] = "unresolved"
+    hub.deliver_due()
+    before, write = store.load(RID), store.update
+
+    def receipt_first(rid, change):
+        write(rid, lambda r: next(i for i in r["outbox"] if i["ref"] == item["ref"]).update(process_route={"receipt": 41}))
+        return write(rid, change)
+
+    with monkeypatch.context() as racing:
+        racing.setattr(store, "update", receipt_first)
+        hub.alarm()
+    assert not said
+    store.save(before)
+
     sweep(91)
     sweep(120)
     [(ref, line, paragraph)] = said
