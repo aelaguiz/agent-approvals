@@ -2028,6 +2028,39 @@ def test_alarm_via_record_posts_to_record_and_raises_on_http_error(monkeypatch, 
     assert "alarm record post" in caplog.text
 
 
+def test_an_answer_pod_base_cannot_place_raises_one_alarm(hub, record, slack, monkeypatch):
+    card()
+    store.update(RID, lambda rec: core.take_replies(rec, [("2.0", "Yes, go.")], by=APPROVER))
+    [item] = [i for i in store.load(RID)["outbox"] if not i.get("to")]
+    key = f"{RID}:{item['ref']}"
+    route = {"continuing": True, "state": "unresolved", "kind": "feedback"}
+    monkeypatch.setattr(store, "decision_routes", lambda items, **kw: {key: dict(route)} if items else {})
+    monkeypatch.setattr(store, "submit_process_notices", lambda items: {})
+    said = []
+    monkeypatch.setattr(hub, "say_alarm", lambda alarm, rid, ref, line, paragraph, *a: said.append((ref, line(), paragraph)))
+    hub.s["alarm"] = {"via": "record", "channel": "COPS"}
+    at = store.now()
+
+    def sweep(seconds):
+        monkeypatch.setattr(store, "now", lambda: at + timedelta(seconds=seconds))
+        hub.deliver_due()
+        hub.alarm()
+
+    sweep(30)
+    assert not said
+    for sent in ({"receipt": 41}, {"state": "pending-owner"}):
+        route.update(sent)
+        sweep(90)
+        assert not said
+        route.pop("receipt", None)
+        route["state"] = "unresolved"
+    sweep(91)
+    sweep(120)
+    [(ref, line, paragraph)] = said
+    assert ref == item["ref"] and core.UNROUTED in line and core.UNROUTED in paragraph
+    assert "will be typed in" not in paragraph
+
+
 @pytest.mark.parametrize("by_owner", [True, False])
 def test_only_the_agent_who_recorded_its_own_approval_already_knows(hub, record, monkeypatch, by_owner):
     card()

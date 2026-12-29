@@ -2355,9 +2355,12 @@ class Listener:
             paragraph = (f"This is an alarm from the approvals service on the hub, not a person. "
                          f"{name}'s answer on {rid} ({core.one_line(r['title'])}) has not reached "
                          f"{core.one_line(r['agent'])} on {machine}: {core.one_line(reason)}. "
-                         f"The answer is safe on the hub and will be typed in as soon as delivery works, "
-                         f"or handed over when the agent runs `approvals inbox`. "
-                         f"Look at {machine}'s ~/.approvals/logs/listener.log.")
+                         + (f"The answer is safe on the card, and nothing sends it while that stays so. "
+                            f"Tell the agent to read {rid}, and find why Pod Base couldn't place it."
+                            if reason == core.UNROUTED else
+                            f"The answer is safe on the hub and will be typed in as soon as delivery works, "
+                            f"or handed over when the agent runs `approvals inbox`. "
+                            f"Look at {machine}'s ~/.approvals/logs/listener.log."))
             failure = self.say_alarm(alarm, rid, ref, line, paragraph, machine, core.alarm_decision_scope(r, i, route))
             if record_failure is None:
                 record_failure = failure

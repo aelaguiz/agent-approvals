@@ -2036,6 +2036,9 @@ ALARM_SECONDS = 60
 MOVING_SECONDS = 180   # a session or machine typed into this recently is still being delivered to
 
 
+UNROUTED = "Pod Base couldn't tell who it was for"
+
+
 def overdue(records, now, decision_routes=None):
     """Asker messages the tool has failed to deliver, as (record, item, reason). A decision the agent acknowledged
     is one it has, however it got it: three answers acted on weeks before raised an alarm the first time this ran."""
@@ -2066,14 +2069,19 @@ def overdue(records, now, decision_routes=None):
             route = decision_routes.get(f"{rec['id']}:{item['ref']}")
             if (route or {}).get("obsolete"):
                 continue
+            # Pod Base sends nothing for an unresolved route. With a receipt, the notice had already gone out.
+            unrouted = (needs_job_route(rec, item) and process_route_state(route) == "unresolved"
+                        and not route.get("receipt") and not item.get("sent_at") and not item.get("typed_at"))
             if (item.get("to") or in_role_inbox(rec, item) or replies_in_record(rec, item) and not item.get("job_decision_target")
-                    or needs_job_route(rec, item) and process_owns_route(route)
+                    or needs_job_route(rec, item) and process_owns_route(route) and not unrouted
                     or item.get("delivered_at") or item.get("seen_by_agent") or item.get("acked_at")
                     or item.get("waiting_for_agent") or item.get("alarmed_at") or item.get("job_decision_obsolete_at")
                     or now - store.parse(item["created"]) < timedelta(seconds=ALARM_SECONDS)):
                 continue
             error = item.get("last_error")
-            if error and error != "sent, but not seen in the transcript yet":
+            if unrouted:
+                reason = UNROUTED
+            elif error and error != "sent, but not seen in the transcript yet":
                 reason = error
             elif item.get("inbox_only"):
                 reason = error or "the answer can only be picked up from the agent's inbox"
