@@ -2319,6 +2319,11 @@ class Listener:
         record_failure = self.alarm_unposted(alarm, records, now)
         routes = self.due_routes(store.delivery_records(records))
         overdue = core.overdue(records, now, routes)
+        # The sweep's routes are a few seconds old, and Pod Base may have sent one of these since.
+        unrouted = [{"card": rec["id"], "ref": item["ref"]} for rec, item, reason in overdue if reason == core.UNROUTED]
+        if unrouted:
+            routes = {**routes, **store.decision_routes(unrouted)}
+            overdue = core.overdue(records, now, routes)
         decisions = store.decision_routes([
             {"card": rec["id"], "ref": item["ref"]} for rec, item, _ in overdue if item["kind"] == "decision"
         ], from_record=True, warnings=True)
@@ -2333,6 +2338,8 @@ class Listener:
 
             def mark(r):
                 i = next(i for i in r["outbox"] if i["ref"] == ref)
+                if reason == core.UNROUTED and ((i.get("process_route") or {}).get("receipt") or i.get("job_decision_obsolete_at")):
+                    return None   # the sweep saved its receipt while this looked
                 if (i.get("alarmed_at") or i.get("delivered_at") or i.get("seen_by_agent")
                         or i.get("acked_at") or i.get("waiting_for_agent")
                         or (not i.get("last_error") and not i.get("inbox_only")
@@ -2355,9 +2362,12 @@ class Listener:
             paragraph = (f"This is an alarm from the approvals service on the hub, not a person. "
                          f"{name}'s answer on {rid} ({core.one_line(r['title'])}) has not reached "
                          f"{core.one_line(r['agent'])} on {machine}: {core.one_line(reason)}. "
-                         f"The answer is safe on the hub and will be typed in as soon as delivery works, "
-                         f"or handed over when the agent runs `approvals inbox`. "
-                         f"Look at {machine}'s ~/.approvals/logs/listener.log.")
+                         + (f"The answer is safe on the card, and nothing sends it while that stays so. "
+                            f"Tell the agent to read {rid}, and find why Pod Base couldn't place it."
+                            if reason == core.UNROUTED else
+                            f"The answer is safe on the hub and will be typed in as soon as delivery works, "
+                            f"or handed over when the agent runs `approvals inbox`. "
+                            f"Look at {machine}'s ~/.approvals/logs/listener.log."))
             failure = self.say_alarm(alarm, rid, ref, line, paragraph, machine, core.alarm_decision_scope(r, i, route))
             if record_failure is None:
                 record_failure = failure
