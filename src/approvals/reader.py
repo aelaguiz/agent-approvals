@@ -219,7 +219,9 @@ FEATURE_PREFLIGHT_PROMPT = (
     "(3) if a yes starts building software or changing a host, the card names its `PL-…` plan and its `RQ-…` requirements. "
     "How it looks, and whether it is the right design, is judged before the card by someone who can open the pictures, so leave that alone. "
     "Do NOT block clean v1 work: settled premises already decided by the approver, pure design-direction picks "
-    "without premature build plans, or focused single-screen tweaks with no multi-step journey."
+    "without premature build plans, or a fix to a screen people already have (a cut-off word, a control put back), "
+    "or a piece the card says the approver has already seen drawn. "
+    "Something new on one screen isn't that fix: if its yes starts a build and the card links no design deck, say so in one line."
 )
 
 

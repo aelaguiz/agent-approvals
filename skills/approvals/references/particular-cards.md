@@ -34,7 +34,7 @@ When a card breaks a total into parts, pull the total and every part from canoni
 
 ## Feature cards
 
-For `feature` cards (`approvals guide feature` + `approvals read --type feature` or `"type": "feature"`), the reader also checks from the card's words that the problem is real and shown, that the stakes and what a yes covers are plain, and that a card asking to build names its `PL-…` and `RQ-…`. It can't open pictures, so whether the design is right is judged before the card, by the design process (at Poker Skill, `PROC-152`). Clean v1 work (settled premises, pure design picks, focused single-screen tweaks) passes unblocked.
+For `feature` cards (`approvals guide feature` + `approvals read --type feature` or `"type": "feature"`), the reader also checks from the card's words that the problem is real and shown, that the stakes and what a yes covers are plain, and that a card asking to build names its `PL-…` and `RQ-…`. It can't open pictures, so whether the design is right is judged before the card, by the design process (at Poker Skill, `PROC-152`). Clean v1 work (settled premises, pure design picks, a fix to a screen that already works this way) passes unblocked.
 
 ## Money cards
 
