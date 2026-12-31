@@ -1606,7 +1606,7 @@ def cmd_revise(a):
         elif new_round:
             r.pop("yes_by", None)   # it was for the last decision
         hold.restart(r)
-        r["title"] = card["title"]
+        r["title"], r["type"] = card["title"], card["type"]
         r["card_dirty"] = True
         store.event(r, "revised", version=n)
         send = cards.also_on(r, n - 1)

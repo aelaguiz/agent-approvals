@@ -204,6 +204,16 @@ def test_a_declined_card_can_be_revised_with_answers_as_its_change_summary(tmp_p
     assert "The smaller amount fits the budget." in json.dumps(cards.card_blocks(rec, 2))
 
 
+def test_a_card_revised_into_another_type_takes_the_new_type(tmp_path, slack):
+    before = saved()["type"]
+    path = tmp_path / "other.json"
+    path.write_text(json.dumps({**json.loads(open(card_file(tmp_path, answers="An email reaches them.", changes="Now a purchase.")).read()),
+                                "type": "purchase"}))
+    cli.main(["revise", "AP-0001", str(path)])
+    rec = store.load("AP-0001")
+    assert before != "purchase" and rec["type"] == rec["versions"][-1]["card"]["type"] == "purchase"
+
+
 def test_withdrawing_takes_the_buttons_away_and_presses_say_why(slack):
     saved()
     cli.main(["withdraw", "AP-0001", "I dropped this version; a new script is coming as a new card."])
