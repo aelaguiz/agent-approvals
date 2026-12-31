@@ -461,6 +461,8 @@ def cmd_read(a):
                 needs_newline = bool(result.stdout) and not result.stdout.endswith("\n")
                 if who := _who_decides(card):
                     print(who, file=sys.stderr)
+                if card.get("type") == "feature":
+                    print(_ONLY_THE_CARD, file=sys.stderr)
                 if reader_blocked:
                     failed = True
                     print(
@@ -765,6 +767,14 @@ def _check_human_routing(card: dict, a, target: dict) -> None:
         f"overriding (e.g., Amir explicitly named {target_name}, MC-100).",
         file=sys.stderr,
     )
+
+
+# Agents took a clean read of a feature card to mean the design behind it was what had been asked for.
+_ONLY_THE_CARD = (
+    "This reader saw only the card. If a big design is behind it, has somebody who didn't make it gone through what "
+    "was asked for, in the asker's own messages, beside the finished deck? If you were handed the deck and can't see "
+    "that anybody did, do that before you send it. A small fix can go as it is."
+)
 
 
 def _who_decides(card: dict) -> str | None:
