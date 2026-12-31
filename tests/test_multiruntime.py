@@ -101,9 +101,10 @@ def test_live_codex_sessions_skips_non_interactive_helpers_and_subagents(tmp_pat
     def fake_run(cmd, **kw):
         if cmd[0] == "ps":
             return SimpleNamespace(returncode=0, stdout=ps_out, stderr="")
-        assert cmd == ["lsof", "-p", "98138", "-Fn"]
+        assert cmd == ["lsof", "-nP", "-p", "98138", "-Fn"]
         return SimpleNamespace(returncode=0, stdout=lsof_out, stderr="")
 
+    monkeypatch.setattr(transcripts.sys, "platform", "darwin")
     monkeypatch.setattr(transcripts.subprocess, "run", fake_run)
     assert transcripts.live_sessions("codex") == [(98138, SID_A, "/tmp/work/codex-seat")]
 
@@ -117,34 +118,32 @@ def test_live_agy_sessions_skips_print_helpers_subagents_and_crashes(monkeypatch
         "89519 node /tmp/helper.js agy",
         "89520 /usr/local/bin/agy --model gemini-4-neon",
     ])
-    lsof_by_pid = {
-        "89518": "\n".join([
-            "p89518",
-            "fcwd",
-            "n/tmp/work/agy-one",
-            "f5",
-            f"n/Users/u/.gemini/antigravity-cli/crashes/crash_89518_{SID_CRASH}.log",
-            "f6",
-            f"n/Users/u/.gemini/antigravity-cli/brain/{SID_SUB}/.system_generated",
-            "f7",
-            f"n/Users/u/.gemini/antigravity-cli/conversations/{SID_A}.db-shm",
-            "f8",
-            f"n/Users/u/.gemini/antigravity-cli/presence/{SID_A}.lock",
-        ]),
-        "89520": "\n".join([
-            "p89520",
-            "fcwd",
-            "n/tmp/work/agy-two",
-            "f6",
-            f"n/Users/u/.gemini/antigravity-cli/conversations/{SID_B}.db",
-        ]),
-    }
+    lsof_out = "\n".join([
+        "p89518",
+        "fcwd",
+        "n/tmp/work/agy-one",
+        "f5",
+        f"n/Users/u/.gemini/antigravity-cli/crashes/crash_89518_{SID_CRASH}.log",
+        "f6",
+        f"n/Users/u/.gemini/antigravity-cli/brain/{SID_SUB}/.system_generated",
+        "f7",
+        f"n/Users/u/.gemini/antigravity-cli/conversations/{SID_A}.db-shm",
+        "f8",
+        f"n/Users/u/.gemini/antigravity-cli/presence/{SID_A}.lock",
+        "p89520",
+        "fcwd",
+        "n/tmp/work/agy-two",
+        "f6",
+        f"n/Users/u/.gemini/antigravity-cli/conversations/{SID_B}.db",
+    ])
 
     def fake_run(cmd, **kw):
         if cmd[0] == "ps":
             return SimpleNamespace(returncode=0, stdout=ps_out, stderr="")
-        return SimpleNamespace(returncode=0, stdout=lsof_by_pid[cmd[2]], stderr="")
+        assert cmd == ["lsof", "-nP", "-p", "89518,89520", "-Fn"]      # one lsof for every session
+        return SimpleNamespace(returncode=1, stdout=lsof_out, stderr="")    # 1: one of them had already ended
 
+    monkeypatch.setattr(transcripts.sys, "platform", "darwin")
     monkeypatch.setattr(transcripts.subprocess, "run", fake_run)
     assert transcripts.live_sessions("agy") == [
         (89518, SID_A, "/tmp/work/agy-one"),

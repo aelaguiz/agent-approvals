@@ -401,43 +401,55 @@ def _is_agy_cmd(cmd, interactive_only=False):
     return sub not in _AGY_NON_INTERACTIVE_SUBS
 
 
-def _lsof_lines(pid):
+def _lsof_by_pid(pids):
+    """{pid: its lsof lines}, from one lsof for all of them: one lsof each cost over a second of processor per look
+    at 47 sessions, every 30 s. -nP skips looking up host and port names, which nobody here reads."""
+    if not pids:
+        return {}
     try:
-        return subprocess.run(["lsof", "-p", str(pid), "-Fn"], capture_output=True, text=True, timeout=10).stdout
+        out = subprocess.run(["lsof", "-nP", "-p", ",".join(map(str, pids)), "-Fn"],
+                             capture_output=True, text=True, timeout=10).stdout
     except (OSError, subprocess.SubprocessError):
-        return ""
+        return {}
+    found, lines = {}, []
+    for line in out.splitlines():
+        if line.startswith("p"):
+            lines = found.setdefault(int(line[1:]), [])
+        lines.append(line)
+    return found
 
 
-def _cwd_from_lsof(out):
-    lines = out.splitlines()
+def _cwd_from_lsof(lines):
     for i, line in enumerate(lines):
         if line == "fcwd" and i + 1 < len(lines) and lines[i + 1].startswith("n/"):
             return lines[i + 1][1:]
     return None
 
 
-def _pid_files_and_cwd(pid):
-    """(open file paths, cwd) for pid, via /proc on Linux or lsof on macOS."""
-    proc = Path(f"/proc/{pid}")
-    if proc.is_dir():
-        cwd = None
-        try:
-            cwd = os.readlink(proc / "cwd")
-        except OSError:
-            pass
-        paths = []
-        try:
-            for entry in os.listdir(proc / "fd"):
-                try:
-                    paths.append(os.readlink(proc / "fd" / entry))
-                except OSError:
-                    pass
-        except OSError:
-            pass
-        return paths, cwd
-    out = _lsof_lines(pid)
-    cwd = _cwd_from_lsof(out)
-    paths = [line[1:] for line in out.splitlines() if line.startswith("n") and len(line) > 1]
+def _files_and_cwds(pids):
+    """{pid: (open file paths, cwd)}, via /proc on Linux or lsof on macOS."""
+    if sys.platform.startswith("linux"):
+        return {pid: _proc_files_and_cwd(Path(f"/proc/{pid}")) for pid in pids}
+    by_pid = _lsof_by_pid(pids)
+    return {pid: ([line[1:] for line in by_pid.get(pid, []) if line.startswith("n") and len(line) > 1],
+                  _cwd_from_lsof(by_pid.get(pid, []))) for pid in pids}
+
+
+def _proc_files_and_cwd(proc):
+    cwd = None
+    try:
+        cwd = os.readlink(proc / "cwd")
+    except OSError:
+        pass
+    paths = []
+    try:
+        for entry in os.listdir(proc / "fd"):
+            try:
+                paths.append(os.readlink(proc / "fd" / entry))
+            except OSError:
+                pass
+    except OSError:
+        pass
     return paths, cwd
 
 
@@ -510,42 +522,30 @@ def codex_model_effort(path):
 
 def codex_session_for_pid(pid):
     """The Codex thread a process is writing, from the session file it holds open."""
-    paths, _ = _pid_files_and_cwd(pid)
+    paths, _ = _files_and_cwds([pid])[pid]
     return _codex_session_from_paths(paths)
 
 
 def agy_session_for_pid(pid):
     """The Antigravity conversation a process holds open (presence lock or conversation DB, never subagent brain folders)."""
-    paths, _ = _pid_files_and_cwd(pid)
+    paths, _ = _files_and_cwds([pid])[pid]
     return _agy_session_from_paths(paths)
 
 
-def live_codex_sessions():
-    out = []
+def _live_sessions(is_cmd, session_from_paths):
     ps = subprocess.run(["ps", "-axo", "pid=,command="], capture_output=True, text=True).stdout
-    for line in ps.splitlines():
-        pid_s, _, cmd = line.strip().partition(" ")
-        if _is_codex_cmd(cmd, interactive_only=True):
-            pid = int(pid_s)
-            paths, cwd = _pid_files_and_cwd(pid)
-            sid = _codex_session_from_paths(paths)
-            if sid:
-                out.append((pid, sid, cwd))
-    return out
+    commands = (line.strip().partition(" ") for line in ps.splitlines())
+    pids = [int(pid) for pid, _, cmd in commands if is_cmd(cmd, interactive_only=True)]
+    found = ((pid, session_from_paths(paths), cwd) for pid, (paths, cwd) in _files_and_cwds(pids).items())
+    return [(pid, sid, cwd) for pid, sid, cwd in found if sid]
+
+
+def live_codex_sessions():
+    return _live_sessions(_is_codex_cmd, _codex_session_from_paths)
 
 
 def live_agy_sessions():
-    out = []
-    ps = subprocess.run(["ps", "-axo", "pid=,command="], capture_output=True, text=True).stdout
-    for line in ps.splitlines():
-        pid_s, _, cmd = line.strip().partition(" ")
-        if _is_agy_cmd(cmd, interactive_only=True):
-            pid = int(pid_s)
-            paths, cwd = _pid_files_and_cwd(pid)
-            sid = _agy_session_from_paths(paths)
-            if sid:
-                out.append((pid, sid, cwd))
-    return out
+    return _live_sessions(_is_agy_cmd, _agy_session_from_paths)
 
 
 def process_values(pid, names):
