@@ -94,7 +94,7 @@ _SKIP_KEYS = frozenset({
     "type", "id", "about", "part_of", "continues", "thread", "agent",
     "url", "href", "link", "image", "video", "file", "path", "pdf", "journey",
     "recipients", "corrections_seen", "primitive_check", "evidence", "meta_audit",
-    "model_audit", "no_funnel_model", "deadline_hours", "reopen_kind", "test",
+    "model_audit", "no_funnel_model", "design_run", "no_design_run", "deadline_hours", "reopen_kind", "test",
     "pick", "button", "buttons", "edit", "highlight_row", "place", "handle",
 })
 

@@ -394,3 +394,22 @@ def test_a_card_reopened_for_another_decision_starts_without_the_old_yes_by(slac
     settle("approved")
     revise(tmp_path)
     assert "yes_by" not in store.load(RID)
+
+
+def test_a_settled_feature_card_needs_its_design_run_to_come_back(slack, tmp_path, capsys):
+    small = "A cut-off word put right on one button."
+    draft = dict(SAMPLES["content"], type="feature", about="F-72")
+    cli.main(["submit", payload(tmp_path / "card.json", **draft, no_design_run=small)])
+    waiting = payload(tmp_path / "waiting.json", **draft, answers="correction: the word was wrong", changes="the word")
+    cli.main(["revise", RID, waiting])   # a version of a card still waiting isn't asked
+    settle("withdrawn")
+    with pytest.raises(SystemExit):
+        cli.main(["revise", RID, payload(tmp_path / "bare.json", **draft, addressed_changes=["Drawn again"], test=True)])
+    assert "no design run" in capsys.readouterr().err
+    assert store.load(RID)["status"] == "withdrawn"
+    again = "A control put back where it was before."
+    del draft["about"]   # a new version may leave it out
+    cli.main(["revise", RID, payload(tmp_path / "again.json", **draft, addressed_changes=["Drawn again"], no_design_run=again)])
+    rec = store.load(RID)
+    assert rec["status"] == "pending" and rec["no_design_run"] == again
+    assert "no_design_run" not in rec["versions"][-1]["card"]

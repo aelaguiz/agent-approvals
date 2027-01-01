@@ -2,10 +2,12 @@ from approvals import cli
 
 
 def test_prep_checks_i330_visual_only_when_visual_attachments_present():
-    # Guide (card=None) surfaces PROC-152 for experiment / player_message / feature
+    # Guide (card=None) surfaces PROC-152 for experiment / player_message. A feature's own guide text covers it, so
+    # its line comes only when a card is read.
     assert any("PROC-152" in line for line in cli._prep_check_lines("experiment"))
     assert any("PROC-152" in line for line in cli._prep_check_lines("player_message"))
-    assert any("PROC-152" in line for line in cli._prep_check_lines("feature"))
+    assert not any("PROC-152" in line for line in cli._prep_check_lines("feature"))
+    assert any("PROC-152" in line for line in cli._prep_check_lines("feature", card={"type": "feature"}))
 
     # Read (card provided) only fires PROC-152 when visual attachments exist
     text_only_exp = {"type": "experiment", "title": "Flag flip"}

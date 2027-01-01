@@ -282,6 +282,78 @@ def _enforce_submit_prep_gate(card, a):
               file=sys.stderr)
 
 
+_DESIGN_FIELDS = ("design_run", "no_design_run")
+_DESIGN_RUN_ASK = (
+    "A feature card carries one of two fields, and neither shows on the card:\n"
+    '- `"design_run": "RUN-123"`: the finished design run (PROC-152, steps 1 to 6 done) for the piece in `about`. '
+    "To start one: `pd run PROC-152 --for <about>`.\n"
+    '- `"no_design_run": "<why>"`: a sentence (20 characters or more) saying why it needs none. It\'s for a card that '
+    "changes nothing people see, a small fix (a cut-off word, a control put back, a piece the approver has already seen "
+    "drawn), or an early card that only asks which of several directions to draw. A new panel, row or picture on a "
+    "screen people already use is not a small fix."
+)
+
+
+def _needs_design_run(card_type):
+    """Only the main workspace has the design process (PROC-152)."""
+    try:
+        return card_type == "feature" and config.settings().get("id_prefix") == "AP"
+    except config.ConfigError:
+        return False
+
+
+def _enforce_design_run(card, a):
+    """Turn back a feature card whose piece hasn't been through its own design run. A card still goes up when
+    Pod Base can't be asked."""
+    if getattr(a, "test", False) or card.get("test") or config.is_test_run() or not _needs_design_run(card.get("type")):
+        return
+    run_id, why = (str(card.get(k) or "").strip() for k in _DESIGN_FIELDS)
+    if bool(run_id) == bool(why):
+        _die(f"Card not posted yet: it has {'both `design_run` and `no_design_run`' if run_id else 'no design run'}.\n\n"
+             + _DESIGN_RUN_ASK)
+    if why:
+        if len(why) < 20:
+            _die("Card not posted yet: `no_design_run` is too short to say why.\n\n" + _DESIGN_RUN_ASK)
+        return
+    if not re.fullmatch(r"RUN-\d+", run_id):
+        _die(f"Card not posted yet: `design_run` is {run_id!r}, not a run's id.\n\n" + _DESIGN_RUN_ASK)
+    about = str(card.get("about") or "").strip()
+    if not about:
+        _die("Card not posted yet: it has no `about`, so nothing says which piece the design run is for. "
+             "Set `about` to that piece's id.")
+    try:
+        proc = subprocess.run(["pd", "open", run_id], capture_output=True, text=True, timeout=30)
+        text, error = proc.stdout, proc.stdout + proc.stderr if proc.returncode else ""
+    except (OSError, subprocess.TimeoutExpired) as e:
+        text, error = "", str(e)
+    if f"{run_id} is not in the record" in error:
+        _die(f"Card not posted yet: no such run, {run_id}. Find the right one with `pd search PROC-152 --kind run`.")
+    if error or not text:
+        print(f"{run_id} wasn't checked: {core.one_line(error) or 'pd printed nothing'}. The card is going up anyway.",
+              file=sys.stderr)
+        return
+    if not re.search(r"^Procedure: PROC-152\b", text, re.M):
+        _die(f"Card not posted yet: {run_id} is not a run of the design process (PROC-152). "
+             f"If this piece has no run of its own, start one: `pd run PROC-152 --for {about}`.")
+    errs = []
+    # A step is "5. [its-name] Title", with its state first on the next line. Notes can have numbered lines too.
+    steps = {int(n): (name, state) for n, name, state in re.findall(r"^(\d+)\. \[([\w-]+)\] .*\n +(\w+)", text, re.M)}
+    undone = {n: steps.get(n, (str(n), "missing")) for n in range(1, 7) if steps.get(n, ("", ""))[1] != "Done"}
+    if undone:
+        errs.append(f"{run_id} isn't finished: " + ", ".join(f"step {n} is {state.lower()}" for n, (_, state) in undone.items())
+                    + ". Steps 1 to 6 all have to be done, and a skipped step doesn't count. Do the work, then mark each: "
+                    f"`pd run {run_id} done {next(iter(undone.values()))[0]} -`.")
+    # What the run is for, and what its last look (step 6) says. A mention anywhere else can be about another piece.
+    own = "\n".join(re.findall(r"^For: \S+", text, re.M) + re.findall(r"^6\. \[.*?(?=^7\. \[|\Z)", text, re.M | re.S))
+    if not re.search(rf"(?<!\w){re.escape(about)}(?!\w)", own):
+        errs.append(f"{run_id} isn't for {about}, the piece this card is about, and its last look doesn't name it. If this "
+                    f"run really designed it, say so on its last look, naming {about} and the finished pictures the judge looked at: "
+                    f"`pd run {run_id} note look-as-the-person-will -`. If it didn't, this piece needs its own run: "
+                    f"`pd run PROC-152 --for {about}`.")
+    if errs:
+        _die("Card not posted yet:\n- " + "\n- ".join(errs))
+
+
 _VISUAL_CHECK_TYPES = ("feature", "experiment", "player_message")
 _VOICE_CHECK_TYPES = ("player_message", "email", "reply")
 
@@ -301,7 +373,10 @@ def _prep_check_lines(card_type, *, card=None):
     """Lightweight 1-line prep checks for I-330 (PROC-152 visual surfaces) and I-331 (PROC-232 user voice).
     Advisory prep reminders only — never a hard-block in submit, and zero output for unrelated card types."""
     lines = []
-    if card_type in _VISUAL_CHECK_TYPES and (card is None or _has_visual_attachments(card)):
+    if _needs_design_run(card_type):
+        if card is not None:   # the guide says it already
+            lines.append("Submit will ask for its design run. " + _DESIGN_RUN_ASK)
+    elif card_type in _VISUAL_CHECK_TYPES and (card is None or _has_visual_attachments(card)):
         lines.append(
             "Visual surface check (PROC-152): for a new or redesigned visual surface, link the designer's PROC-152 "
             "run on the card; otherwise confirm this is a text-only/parameter edit inside an already-approved locked "
@@ -863,6 +938,7 @@ def cmd_submit(a):
             _die(which + ":\n- " + "\n- ".join(errs))
         _check_cited_attribution(card)
         _enforce_submit_prep_gate(card, a)
+        _enforce_design_run(card, a)
         # A learning goes to the leader who taught it, whatever its subject.
         if card["type"] != "learning":
             _check_human_routing(card, a, target)
@@ -927,6 +1003,7 @@ def _submit_one(card, a, set_pos, thread=None):
     card = dict(card)
     card.pop("corrections_seen", None)   # drafts from before learnings can still carry it
     primitive_check = card.pop("primitive_check", None)
+    design = {k: v for k in _DESIGN_FIELDS if (v := card.pop(k, None))}
     no_funnel_model = card.pop("no_funnel_model", None) or getattr(a, "no_funnel_model", None)
     unlinked_reason = card.pop("unlinked_reason", None) or getattr(a, "unlinked_reason", None)
     model_audit = card.pop("model_audit", None)
@@ -961,6 +1038,7 @@ def _submit_one(card, a, set_pos, thread=None):
         rec["allow_parallel"] = a.allow_parallel
     if primitive_check is not None:
         rec["primitive_check"] = primitive_check
+    rec.update(design)
     if no_funnel_model:
         rec["no_funnel_model"] = str(no_funnel_model).strip()
     if unlinked_reason:
@@ -1512,6 +1590,7 @@ def cmd_revise(a):
     rec, base_rev = store.read(a.id)
     about = (rec.get("decides") or {}).get("id") or store._decision_target(rec)
     card = _load_card(a.card, about=about)
+    design = {k: v for k in _DESIGN_FIELDS if (v := card.pop(k, None))}
     draft_hash = hashlib.sha256(json.dumps({k: v for k, v in card.items() if k != "about"},
                                           ensure_ascii=False, sort_keys=True).encode()).hexdigest()
     me = reach.capture()
@@ -1564,6 +1643,8 @@ def cmd_revise(a):
     if errs:
         _die("Card refused:\n- " + "\n- ".join(errs))
     _check_cited_attribution(card, skip_id=a.id)
+    if new_round:   # a settled card coming back is a new ask; a version of one still waiting isn't
+        _enforce_design_run({**design, "type": card["type"], "about": about, "test": rec.get("test")}, a)
     n = len(rec["versions"]) + 1
     version = _card_version(n, card, actor=asker.get("actor") or store.ACTOR.get(),
                             author=asker.get("agent"))
@@ -1594,6 +1675,10 @@ def cmd_revise(a):
                 next_version["round_label"] = label
             next_version["timeline_start"] = len(r.get("timeline") or [])
         r["versions"].append(next_version)
+        if new_round and design:
+            for field in _DESIGN_FIELDS:
+                r.pop(field, None)
+            r.update(design)
         r["status"] = "pending"
         r["open_question"] = None
         if r.get("decision"):
