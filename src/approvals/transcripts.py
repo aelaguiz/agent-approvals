@@ -105,11 +105,25 @@ def _is_external_volume_symlink(path):
         return False
 
 
+_PIECE = 4 * 1024 * 1024
+
+
 def contains(path, needle):
     if not path or _is_external_volume_symlink(path) or not os.path.exists(path):
         return False
+    # In pieces, newest first: a long session's transcript passes 1 GB, and reading it whole left the listener holding
+    # 3 GB of a shared Mac's memory (January 1, 2027). What we look for was nearly always typed a moment ago.
+    needle, later = needle.encode(), b""
     with open(path, "rb") as f:
-        return needle.encode() in f.read()
+        end = f.seek(0, os.SEEK_END)
+        while end > 0:
+            start = max(0, end - _PIECE)
+            f.seek(start)
+            piece = f.read(end - start) + later
+            if needle in piece:
+                return True
+            later, end = piece[:len(needle) - 1], start
+    return False
 
 
 def typed(path, ref):
