@@ -70,3 +70,15 @@ def test_mark_acked_supersedes_unsent_bounce_on_bounced_card():
     # Unsent feedback must still wait until actually sent/seen
     assert rec["outbox"][1]["acked_at"] is None
     assert rec["outbox"][1]["delivered_at"] is None
+
+
+def test_contains_finds_a_ref_anywhere_reading_in_pieces(tmp_path, monkeypatch):
+    monkeypatch.setattr(transcripts, "_PIECE", 8)
+    f = tmp_path / "t.jsonl"
+    for before in range(20):
+        for after in range(20):
+            f.write_bytes(b"x" * before + b"(ref abc123)" + b"y" * after)
+            assert transcripts.contains(str(f), "(ref abc123)")
+            assert not transcripts.contains(str(f), "(ref abc124)")
+    f.write_bytes(b"")
+    assert not transcripts.contains(str(f), "(ref abc123)")
